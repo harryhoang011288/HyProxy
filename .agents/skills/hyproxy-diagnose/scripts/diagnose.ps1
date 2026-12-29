@@ -35,7 +35,18 @@ function Get-HyProxyFolderSummary([string]$Name, [string]$Pattern) {
     try {
         $directory = Get-Item -LiteralPath (Join-Path $DataPath $Name) -Force
         if ($directory -isnot [System.IO.DirectoryInfo]) { return 'UnexpectedType' }
-        $files = @(Get-ChildItem -LiteralPath $directory.FullName -Filter $Pattern -File)
+        $backups = $Name -eq 'backups'
+        $files = @(Get-ChildItem -LiteralPath $directory.FullName -Filter $Pattern -File -Force:$backups)
+        if ($backups) {
+            # Match ConfigHistory.List in src/ReverseProxy/Config/ConfigBackup.cs.
+            $formats = [string[]]@("'config-'yyyyMMdd-HHmmss-fffffff'.json'", "'config-'yyyyMMdd-HHmmss-fff'.json'")
+            $created = [DateTimeOffset]::MinValue
+            $files = @($files | Where-Object {
+                !($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+                    [DateTimeOffset]::TryParseExact($_.Name, $formats, [Globalization.CultureInfo]::InvariantCulture,
+                        [Globalization.DateTimeStyles]::AssumeLocal, [ref]$created)
+            })
+        }
         $latest = $files | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
         return [pscustomobject]@{
             Count = $files.Count

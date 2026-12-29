@@ -1,4 +1,4 @@
 interface:
   display_name: "HyProxy Configuration"
-  short_description: "Evolve settings, reloads, backups and synchronization"
-  default_prompt: "Use $hyproxy-config to add a site setting with backward-compatible defaults and verify live reload."
+  short_description: "Evolve settings, change previews, recovery and synchronization"
+  default_prompt: "Use $hyproxy-config to add a site setting with backward-compatible defaults and verify its preview, reload and restore."

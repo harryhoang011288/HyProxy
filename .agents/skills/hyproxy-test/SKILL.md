@@ -5,22 +5,38 @@ description: Run HyProxy's targeted tests or full verification, diagnose failure
 
 # Verify HyProxy
 
-Run [verify.ps1](scripts/verify.ps1) with PowerShell 7.2 or later. It locates the solution from its own directory. The examples use repository-root paths.
+Run [verify.ps1](scripts/verify.ps1) with PowerShell 7.2 or later. It locates the solution from its own directory. Start at the repository root with the [development prerequisites](../../../README.md#development-checks).
 
 ```powershell
 $verify = '.agents/skills/hyproxy-test/scripts/verify.ps1'
 pwsh -NoProfile -File $verify -Suite DotNet -Filter 'FullyQualifiedName~ConfigStoreTests|FullyQualifiedName~RoutingTests'
-pwsh -NoProfile -File $verify
 ```
 
 ## Select checks by impact
 
-- For .NET changes, select a matching class from `tests/ReverseProxy.Tests`. Omit `-Filter` for the full .NET suite. A test run with no passing cases fails even if VSTest returns success.
-- For rule edits and polling races use `-Suite JavaScript`. For navigation, session or form changes use `-Suite Browser`. The latter rebuilds the embedded assets and launches an isolated Edge session against a temporary proxy.
-- For installation, certificate enrollment or the diagnostic helper use `-Suite PowerShell`. Windows PowerShell injects upgrade failures and uses mock service and enrollment providers and an offline folder. Never point a fixture at production data.
-- For reload and performance checks run `TrafficReloadTests` in isolation. The README development checks describe `HYPROXY_LOAD_SECONDS` and detailed output. Report successful throughput, 503 count, latency and sampled test-process memory separately.
-- For full verification run without arguments on Windows. See [development prerequisites](../../../README.md#development-checks). The script stops at the first failing suite. Run independent suites separately when needed.
-- Windows skips the TCP backlog timeout case. Use `-Suite LinuxTimeout` on Linux or verify the `linux-connect-timeout` job on the same GitHub commit before claiming full coverage. For release packaging see `$hyproxy-release`.
+For `-Suite DotNet`, select classes from `tests/ReverseProxy.Tests`. Omit `-Filter` to run them all. A run with no passing cases fails even if VSTest returns success.
+
+| Change | Focused checks |
+| --- | --- |
+| Trusted countries, groups and database updates | `CountryTests`, `GroupTests`, `CommandLineTests` |
+| Follower compatibility and rollback | `ConfigStoreTests`, `CountryRecoveryTests` |
+| Configuration comparisons and confirmation | `SettingsComparisonTests`, `AdminPageTests` |
+| Policies changing during requests | `InFlightCountryTests`, `CountryTrafficReloadTests`, `TrafficReloadTests` |
+| Backend certificates and probes | `HttpsTests`, `SharedHttpsTests`, `HealthCheckTests` |
+| Traffic privacy and denial reporting | `ForwardingTests`, `TrafficLogTests`, `TrafficCountryTests` |
+| Accounts and session expiry | `AdminSessionTests`, `AccountTests` |
+| Dashboard edits, polling and navigation | `-Suite JavaScript` for logic and races, `-Suite Browser` for Edge interactions |
+| Installer, certificate enrollment or diagnostics | `-Suite PowerShell` with mock services, enrollment providers and offline data |
+
+For sustained reload checks, `FullyQualifiedName~TrafficReloadTests` selects both the header and country tests. Run them separately from unrelated tests. Use the README's `HYPROXY_LOAD_SECONDS` example for detailed output. Report throughput, policy denials, reload 503s, latency and sampled process memory separately.
+
+## Verify platform coverage
+
+- **Skill changes** — Run `python tests/skills/validate.py` with `tests/skills/requirements.txt` installed. Check the index, frontmatter, interface prompts and links. Exercise modified helpers separately using temporary data.
+- **Linux** — Run `-Suite DotNet` and `-Suite JavaScript` separately. Use `-Suite LinuxTimeout` to reproduce the dedicated CI job. The full Linux .NET suite already includes this TCP backlog case. For diagnostics, `pwsh -NoProfile -File tests/scripts/diagnose.tests.ps1` exercises the offline and mocked fixtures. CLI validation needs `-ProxyPath` and Windows PowerShell coverage still requires Windows.
+- **Windows** — Run `pwsh -NoProfile -File $verify` for .NET, JavaScript, Windows PowerShell and Edge. The focused Browser suite rebuilds the embedded UI before starting an isolated proxy. Use `$hyproxy-release` for the separate packaging step. Windows skips the backlog case, so check Linux results for the same commit before claiming full coverage.
+
+The script stops at the first failure. Run independent suites separately when needed. Never point a fixture at production data.
 
 ## Investigate failures
 
