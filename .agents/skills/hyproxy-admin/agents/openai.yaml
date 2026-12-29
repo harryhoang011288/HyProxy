@@ -1,4 +1,4 @@
 interface:
   display_name: "HyProxy Administration"
   short_description: "Develop the embedded dashboard and management API"
-  default_prompt: "Use $hyproxy-admin to show backend health on the dashboard and verify updates in the browser."
+  default_prompt: "Use $hyproxy-admin to verify dashboard navigation, keyboard controls and session expiry during polling."

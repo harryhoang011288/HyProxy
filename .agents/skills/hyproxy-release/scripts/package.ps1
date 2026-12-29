@@ -63,6 +63,18 @@ try {
         throw 'The packaged executable did not preserve the requested listener settings.'
     }
 
+    # Read the embedded database from the published executable, isolated from any installed override.
+    $metadata = & $exe country-db --data $data
+    if ($LASTEXITCODE -ne 0) { throw 'The packaged executable could not open its country database.' }
+    $country = $metadata -join "`n" | ConvertFrom-Json
+    if ($country.source -cne 'Bundled' -or $null -ne $country.problem -or !$country.updated) {
+        throw 'Expected an available, dated, bundled country database.'
+    }
+    $resource = Join-Path $root 'src/ReverseProxy/Access/user-country.mmdb'
+    if ($country.sha256 -ne (Get-FileHash -LiteralPath $resource -Algorithm SHA256).Hash) {
+        throw 'The packaged country database does not match user-country.mmdb.'
+    }
+
     # Keep the installer at ZIP root and the guide at its README-relative path.
     $contents = [ordered]@{
         'ReverseProxy.exe'      = $exe

@@ -1,6 +1,6 @@
 ---
 name: hyproxy-diagnose
-description: Investigate HyProxy Windows service, port, TLS, upstream, configuration reload, logging or shared settings problems using read-only local evidence.
+description: Investigate HyProxy Windows service, port, TLS, access denial, country database, upstream, configuration reload, logging or synchronization problems using read-only local evidence.
 ---
 
 # Diagnose HyProxy
@@ -15,14 +15,29 @@ $diagnose = '.agents/skills/hyproxy-diagnose/scripts/diagnose.ps1'
 
 The default reads the standard data folder, service status, service-owned listeners and up to 20 recent Application events. `-DataPath` skips the machine checks. Neither mode contacts backends. Add `-ProxyPath` pointing to a **trusted** matching `ReverseProxy.exe` to run its `check` command. This validates the file on disk. Running traffic can still use an earlier configuration. Never execute a binary found inside an untrusted case folder.
 
+The backup summary counts names recognized by `ConfigHistory`, excluding reparse points. `LatestUtc` is the latest file modification time. Neither the count nor the timestamp establishes that a backup is valid.
+
+## Trace public requests
+
+Compare the **Traffic** result, denial reason and destination with the time of the incident. A forwarded response can carry the same status as a proxy failure. Use the directly connected client address observed by HyProxy. Forwarded headers do not identify the peer for access checks.
+
+1. Check the IP allowlist. HyProxy closes a denied new connection before TLS or HTTP. A revoked address on a reused connection gets 403 (`addressList`). If the client reports “connection refused”, check for a listener on the requested address and port.
+2. Check the global country list (`globalCountry`), then host and path selection (404 if unmatched), then the site's country list (`siteCountry`). A country must pass each enabled list, including its groups. Unknown locations, including private and loopback addresses, fail any enabled check with 403.
+3. Check for a destination leading back to this proxy (508, event 211), then HTTPS redirects. A redirect requires an open HTTPS listener on the incoming interface.
+4. Check the first matching rule per server (403 for `accessRule`), then the per-site, per-IP request limit (429 for `rateLimit`). Check `Retry-After` against the next UTC minute. Clients sharing a peer IP share quota on that proxy.
+
+Use **Access → Try it out** to compare current policy with the incident. The preview skips redirects, rate limits and backend health. An Allow rule cannot override a country denial.
+
 ## Narrow the cause
 
 | Symptom | Evidence and next check |
 | --- | --- |
 | Startup failure or port unavailable | Compare listener ports with Settings on this instance. Events 111 and 112 indicate bind failures and shared ports. Without a service process ID the helper reports `NotQueried` for listeners. The admin listener belongs on loopback. |
-| Connection closed, 403, 404 or 429 | Inspect the address allowlist, first matching rule, host and path in that order. Use Access > Try it out for rule decisions. A 429 can come from the per-site, per-IP limit. |
-| 502, 503 or repeated failures | Compare Traffic results with Sites health, events 200/201 and backend timestamps. Distinguish an upstream response from a proxy error. Event 210 indicates unsupported Windows sign-in and 211 indicates a loop. A brief 503 can accompany a routing revision change. |
+| 502 | Compare the destination and timestamp with Sites health, events 200/201 and existing backend records. Look for DNS errors, a refused backend connection, certificate name or trust failures, or unsupported Windows sign-in (event 210). Legacy `acceptAnyCertificate` settings leave verification enabled. |
+| 503 | Check for a routing revision change during reload, an unavailable HTTPS listener during redirect, or all destinations switched off. Unhealthy but enabled servers can still receive requests when all eligible servers appear down. |
 | TLS or renewal | Compare the requested host with Certificates and events 300 through 302. The service uses Local Computer > Personal. Check validity and key access under the service identity. |
-| Stale settings or missing logs | Correlate events 120, 121 and 500 with dashboard notices. A last-good file can keep the proxy running. Check publisher and follower roles in Settings against [the sync guide](../../../docs/sync.md). Followers retain local ports. CSV timestamps alone cannot establish traffic loss. |
+| Stale settings | Check events 120/121, dashboard notices and publisher or follower status against [the sync guide](../../../docs/sync.md). A last-good file can keep the proxy running. A manifest or fingerprint mismatch can leave followers serving cached settings with local ports. |
+| Country mismatches | Compare the active fingerprints in Settings → Country database on each proxy. A trusted matching `ReverseProxy.exe country-db --data <folder>` reports data for the next start. A damaged override at startup makes all enabled country checks deny access and suspends sync. |
+| Missing logs | Check event 500, logging settings, retention and numbered CSV parts. Dashboard history resets on restart. CSV timestamps alone cannot establish traffic loss. |
 
-Use [the operator guide](../../../README.md) for event meanings. Report observed facts, unavailable checks, likely cause and the smallest next step. Keep credentials, raw events, request URLs, headers and private configuration out of the report. Use an existing authorized session for dashboard checks. Diagnosis alone does not authorize changing settings, restarting services, testing remote destinations or enrolling certificates.
+Use [the operator guide](../../../README.md) for event meanings. Report observed facts, unavailable checks, likely cause and the smallest next step. Keep credentials, raw events, traffic rows, client addresses, request URLs, headers and private configuration out of the report. Older CSV files may contain query values. Use an existing authorized session for dashboard checks. Diagnosis alone does not authorize changing settings or country data, restarting services, testing remote destinations or enrolling certificates.

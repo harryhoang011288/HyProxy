@@ -1,6 +1,6 @@
 ---
 name: hyproxy-release
-description: Prepare and verify a HyProxy Windows x64 release, generate a ZIP and SHA-256 file, or carry out requested pull request, merge and GitHub release steps.
+description: Prepare a HyProxy Windows x64 release, verify the executable and bundled country database, generate a ZIP and checksum, or carry out requested pull request, merge and GitHub release steps.
 ---
 
 # HyProxy release
@@ -8,6 +8,13 @@ description: Prepare and verify a HyProxy Windows x64 release, generate a ZIP an
 ## Establish the version
 
 Check `git status --short --branch`, the target branch, and `Directory.Build.props`. Keep the existing version unless the task requests a bump. HyProxy prints a three-part version from the assembly. Check the diff against the previous release when writing release notes. Include new defaults, upgrade requirements and rollback instructions, especially when an older build would reject new JSON fields.
+
+## Check upgrade and rollback requirements
+
+- Follow [Upgrade and recovery](../../../README.md#upgrade-and-recovery). Check backend certificates and trust on every proxy. The legacy `acceptAnyCertificate` flag cannot bypass validation. Warn operators that older CSV files may contain query values.
+- For a database refresh, use `$hyproxy-country` to check the publisher's checksum before updating the source resource. Compare the date and digest in the [build instructions](../../../README.md#build-it-from-the-source-code) with the bundled snapshot. A local `country-db.bin` takes precedence across upgrades.
+- Include the [synchronized rollout](../../../docs/sync.md#country-database-compatibility) when applicable. Stage the same verified data everywhere, pause edits, restart the publisher first, then drain and restart followers. Verify active fingerprints, synchronization and local listeners before returning each machine to traffic.
+- Pair rollback instructions with the previous executable, matching renewal script and compatible settings backup. Rolling back JSON leaves the local country database unchanged. Specify how to restore matching data across the group if needed.
 
 ## Build and verify
 
@@ -23,7 +30,7 @@ Pass `-ExpectedVersion X.Y.Z` to check a requested version. Use `-OutputDirector
 
 The script checks the self-contained executable, installer, uninstaller, renewal script, README and synchronization guide. When changing the distribution, keep its manifest, installer and uninstaller in agreement. Report both output paths and the SHA-256 digest. Packaging leaves installed services untouched.
 
-The package check exercises the installer's version, init, check and show commands on isolated data. Keep the renewal script together with the executable providing the certificate lookup command. Verify the installer failure and rollback tests before publishing.
+The package check runs `version`, `init`, `check` and `show` on isolated data. It also runs `country-db --data` against that folder. Require a successful exit, a dated `Bundled` database without an error and a SHA-256 matching `src/ReverseProxy/Access/user-country.mmdb` before creating the ZIP. This checks packaging integrity. Verify source provenance separately when refreshing data. Keep the renewal script together with the executable providing the certificate lookup command. Verify the installer failure and rollback tests before publishing.
 
 ## Deliver only the requested changes
 

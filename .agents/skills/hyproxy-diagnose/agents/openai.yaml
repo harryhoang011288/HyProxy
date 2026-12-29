@@ -1,4 +1,4 @@
 interface:
   display_name: "HyProxy Diagnostics"
-  short_description: "Investigate Windows proxy and configuration problems"
-  default_prompt: "Use $hyproxy-diagnose to investigate why a HyProxy site returns HTTP 502 and summarize the evidence."
+  short_description: "Trace access denials and proxy failures with read-only checks"
+  default_prompt: "Use $hyproxy-diagnose to investigate HTTP 403 responses and distinguish address, country and rule denials."

@@ -382,7 +382,7 @@ pwsh -NoProfile -File tests/scripts/verify-iis.ps1 -IisExpressPath 'C:\Program F
 
 The script starts two temporary IIS Express processes with separate loopback HTTP ports. Two in-process TLS endpoints accept HyProxy's HTTPS connections and relay the HTTP bytes to those sites. Test clients trust their temporary certificates only in the test process. The check exercises certificate selection, backend SNI, health checks, per-site restrictions, rejection of a wrong-name certificate and recovery. It leaves existing IIS sites, machine trust and HTTPS bindings alone. Native Windows Server IIS bindings, DNS, firewalls and VM connectivity still require a staging check.
 
-To build a checked ZIP and SHA-256 file in `dist`, run the following from the source checkout. The script derives the version from `Directory.Build.props`, runs `version`, `init`, `check` and `show` on the packaged executable with isolated settings and verifies each ZIP entry. It preserves existing packages.
+To build a checked ZIP and SHA-256 file in `dist`, run the following from the source checkout on Windows. The script derives the version from `Directory.Build.props` and runs `version`, `init`, `check`, `show` and `country-db` on the packaged executable with isolated settings. It checks that the bundled database opens and matches the SHA-256 of the repository's `user-country.mmdb`, verifies each ZIP entry and preserves existing packages.
 
 ```powershell
 pwsh -NoProfile -File .agents/skills/hyproxy-release/scripts/package.ps1
@@ -390,6 +390,6 @@ pwsh -NoProfile -File .agents/skills/hyproxy-release/scripts/package.ps1
 
 ### Project skills
 
-The source repository includes a workflow index in `AGENTS.md` and eight Codex skills in `.agents/skills`. For example, ask `$hyproxy-review` to review a branch or `$hyproxy-config` to extend a setting. The verification, packaging and read-only diagnostic scripts also work directly from PowerShell without Codex.
+The source repository includes a workflow index in `AGENTS.md` and nine Codex skills in `.agents/skills`. For example, ask `$hyproxy-review` to review a branch, `$hyproxy-config` to extend a setting or `$hyproxy-country` to check a change to trusted countries, group membership or the offline database. After editing skills, run `python tests/skills/validate.py` with the development dependencies above. The verification, packaging and read-only diagnostic scripts also work directly from PowerShell without Codex.
 
 To inspect an offline data folder, use `pwsh -NoProfile -File .agents/skills/hyproxy-diagnose/scripts/diagnose.ps1 -DataPath 'C:\Cases\ProxyCopy'`. Omit `-DataPath` to inspect the local installation. The summary excludes raw settings, event messages and traffic records.

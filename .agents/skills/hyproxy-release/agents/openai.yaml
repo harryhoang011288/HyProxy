@@ -1,4 +1,4 @@
 interface:
   display_name: "HyProxy Release"
   short_description: "Build and verify a HyProxy Windows release"
-  default_prompt: "Use $hyproxy-release to package the current Windows build and verify the ZIP and SHA-256 file."
+  default_prompt: "Use $hyproxy-release to package the current Windows build and verify the bundled country database, ZIP and SHA-256 file."

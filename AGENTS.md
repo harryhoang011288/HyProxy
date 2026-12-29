@@ -18,6 +18,7 @@ Use only the workflows relevant to the request. Each entry lives under `.agents/
 | --- | --- |
 | `$hyproxy-feature` | Planning and delivering a change across multiple components |
 | `$hyproxy-proxy` | Request handling, forwarding, routing, access and failover |
+| `$hyproxy-country` | Trusted countries, groups, access previews, traffic by country and offline database updates |
 | `$hyproxy-config` | Settings, validation, versioning, recovery and synchronization |
 | `$hyproxy-admin` | Local admin API, sessions and embedded dashboard |
 | `$hyproxy-review` | Reviewing a diff or subsystem and prioritizing findings |
@@ -28,3 +29,5 @@ Use only the workflows relevant to the request. Each entry lives under `.agents/
 ## Verification
 
 For a .NET change, `dotnet test ReverseProxy.slnx -c Release --filter FullyQualifiedName~RoutingTests` illustrates a focused run. Choose the class that covers the change. For full verification use the commands in [README.md](README.md#development-checks). Report platform skips separately. The Windows suite and Linux-only TCP backlog test together cover the supported test matrix.
+
+When a workflow changes, update its skill and examples. For skill changes, run `python tests/skills/validate.py` from the repository root and exercise any changed helper scripts on their supported platforms.

@@ -7,7 +7,11 @@ $data = Join-Path ([System.IO.Path]::GetTempPath()) ('HyProxy offline ' + [guid]
 $files = @{
     'config.json' = '{"sites":[{"name":"private-name","hosts":["office.example"],"servers":[{"address":"app"}]}]}'
     'config.last-good.json' = '{}'
-    'backups/config-20261010.json' = '{"secret":"private-name"}'
+    'backups/config-20261010-100100-1234567.json' = '{"secret":"private-name"}'
+    'backups/config-20261010-100000-123.json' = '{}'
+    'backups/config-20261010.json' = '{}'
+    'backups/config-20260230-100000-123.json' = '{}'
+    'backups/config-20261010-100000-1234.json' = '{}'
     'logs/traffic-2026-10-10.csv' = 'private-name'
     'logs/other.csv' = 'another file'
     'admin-password.json' = 'private-name'
@@ -32,6 +36,10 @@ try {
         [System.IO.File]::WriteAllText((Join-Path $data $name), $files[$name])
     }
 
+    # Only the two history entries should contribute to the latest write time.
+    $latestBackup = [DateTime]::UtcNow.Date.AddDays(-1)
+    [IO.File]::SetLastWriteTimeUtc((Join-Path $data 'backups/config-20261010-100100-1234567.json'), $latestBackup)
+    [IO.File]::SetLastWriteTimeUtc((Join-Path $data 'backups/config-20261010-100000-123.json'), $latestBackup.AddDays(-1))
     $before = Get-FixtureState
     $status = & $diagnose -DataPath $data
     if ($status.Mode -ne 'Offline' -or $status.Service -ne 'NotQueried' -or
@@ -39,8 +47,27 @@ try {
         throw 'Offline mode included machine data.'
     }
     if ($status.Config -ne 'Present' -or $status.LastGood -ne 'Present' -or
-        $status.Backups.Count -ne 1 -or $status.TrafficLogs.Count -ne 1 -or !$status.TrafficLogs.LatestUtc) {
+        $status.TrafficLogs.Count -ne 1 -or !$status.TrafficLogs.LatestUtc) {
         throw 'Unexpected offline summary.'
+    }
+    if ($status.Backups.Count -ne 2 -or $status.Backups.LatestUtc -ne $latestBackup.ToString('o')) {
+        throw 'The backup summary must count only valid current and legacy history names.'
+    }
+    # Simulate a link without requiring Windows symlink privileges.
+    & {
+        function Get-ChildItem($LiteralPath, $Filter, [switch]$File, [switch]$Force) {
+            if ($Filter -eq 'config-*.json') {
+                [pscustomobject]@{
+                    Name = 'config-20261010-100100-1234567.json'
+                    Attributes = [IO.FileAttributes]::ReparsePoint
+                    LastWriteTimeUtc = [DateTime]::UtcNow
+                }
+            }
+        }
+        $links = & $diagnose -DataPath $data
+        if ($links.Backups.Count -ne 0 -or $links.Backups.LatestUtc) {
+            throw 'A reparse point appeared in the backup summary.'
+        }
     }
     if (($status | ConvertTo-Json -Depth 4) -match 'private-name|office\.example|HyProxy offline|admin-password') {
         throw 'The summary revealed sensitive values.'

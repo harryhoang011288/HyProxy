@@ -1,0 +1,4 @@
+interface:
+  display_name: "HyProxy Country Access"
+  short_description: "Verify country policies, traffic and offline database updates"
+  default_prompt: "Use $hyproxy-country to check how a country group change affects site access, previews and follower settings."

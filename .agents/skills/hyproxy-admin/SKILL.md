@@ -1,6 +1,6 @@
 ---
 name: hyproxy-admin
-description: Build or fix HyProxy's embedded admin dashboard and management API, including account and session flows, status polling, forms and configuration edits.
+description: Build or fix HyProxy's embedded admin dashboard and management API, including sessions, polling, mobile navigation, charts, access previews and reviewed configuration edits.
 ---
 
 # Change the admin experience
@@ -9,18 +9,30 @@ Map the user action to its page module in `src/ReverseProxy/Admin/Ui`, the reque
 
 ## Choose the owning component
 
-- `AdminApp.cs` hosts the loopback-only app and enforces Host, content policy and API session checks. `AccountApi.cs` maps account routes separately. Keep owner-only account operations enforced on the server and audit relevant mutations without passwords, bodies or session keys.
-- `AdminApi.cs` connects settings, status and diagnostics handlers. For access previews call `ActiveConfig.PreviewAccess`. For live status reuse a single configuration snapshot and keep the polling response bounded.
-- `Ui/app.js` registers pages. Follow the `title` and `open(page)` convention. Return an update callback that preserves active controls during polling. Use `dom.js` text nodes and local ES modules so embedded pages work under the existing content policy. Check the embedded resource glob when adding assets.
+- `AdminApp.cs` hosts the loopback-only app and enforces Host, content policy and API session checks. `AccountApi.cs` restricts account creation and removal to the built-in owner. Keep authorization on the server.
+- `AdminApi.cs` connects settings, status and diagnostics handlers. Reuse one configuration snapshot for live status and limit the size of polling responses. Display both `wanted` and `open` for listeners.
+- Register a page under `proxy` or `system` in `Ui/app.js` and add the matching `shapes` key in `dom.js`. A missing icon breaks menu rendering. Export `title` and `open(page)` and return an update callback that preserves focus and active controls during polling. Use text nodes and local ES modules. Check the embedded resource glob and MIME type when adding assets.
+
+## Protect sessions and audit records
+
+- Keep the bearer key in tab-local session storage. In `api.js`, fresh trusted input in a visible tab marks only the next request within five seconds with `X-HyProxy-Activity`. Idle GET polls must allow the session to expire. `AccountApi` also renews on POST, PUT and DELETE.
+- Exercise the one-hour idle and 12-hour absolute limits in `AdminSessions.cs` and invalidation on password change or account removal. Use the session abort signal to discard pending work across sign-out and re-login.
+- Check sign-in and current-password attempts together. Five consecutive failures lock one account for a minute. Success or 15 minutes without a failure clears the count. The proxy permits 30 password checks per rolling minute across all names.
+- For dashboard saves, imports and restores, record country and group changes from committed snapshots via `AccountApi.RecordSettingsChange`. Check that previews, cancellations and failed writes leave no change entry. Keep passwords, bodies, session keys and failed sign-in names out of logs.
 
 ## Handle edits
 
-- Use `form.js` to associate server field paths with controls. Use `state.js` to save a cloned configuration against its version. Capture every affected section with `remember` before editing. A 409 allows one refresh and retry when those sections are unchanged. Full imports and restores keep the operator's original version and never retry automatically.
-- Keep delayed polls from replacing newer saves. Use the session abort signal for pending work. Publish live data and settings together only when their versions agree. Exercise follower mode, interrupted responses, sign-out and re-login.
-- Display both `wanted` and `open` from live listener status. Send unsaved host aliases, original-host preference, path, validated request headers and strictness to the server test.
+- Use `form.js` for server field errors. Capture affected sections with `remember` and save a clone through `state.js`. An ordinary edit may refresh and retry once after HTTP 409 if the session and those sections are unchanged. Discard stale polls and publish live data with matching settings. Exercise follower mode and interrupted responses.
+- On HTTP 422 for newly inaccessible sites, show the affected sites and await explicit confirmation. Resubmit the exact draft with its original `basedOn` and the server's `reviewedVersion` only while the session and settings are unchanged. Never retry a rejected confirmation.
+- In `history.js`, preview imports and restores before committing. Show access changes, other settings and warnings with header values and probe queries hidden. Require fresh review if the active version or candidate changes. Never retry a replacement automatically.
+- In `DiagnosticsApi.cs`, use `ActiveConfig.PreviewAccess` for both active and draft checks. For `/api/test-site-access`, validate the remapped clone, base version and target site without saving or contacting a backend. Invalidate results after draft or version changes.
+- Use `$hyproxy-country` for country policy. In `country-groups.js`, update references on rename even for disabled checks and prevent deletion of groups in use. In `bulk-access.js`, review all targets together. Disabling keeps each selection. Copying replaces it. Check that one incompatible server restriction cancels the entire rule copy.
+- For `/api/test-server`, send unsaved host aliases, original-host preference, path, validated request headers and strictness. Preserve HTTPS certificate verification even for legacy configurations.
 - Compare effective site and server pairs for multi-site rules even when their address list stays unchanged.
 - Keep site and rule transformations in `site-edit.js`. Track original row addresses through insertions and deletions, preserve shared references and show affected rules before saving. Empty conditions mean any value, so losing the last reference must never silently expand a rule.
 
 ## Test the interaction
 
-Use `AdminPageTests`, `AccountTests` or `AdminSessionTests` for the API contract and authorization. Use `tests/ui/site-edit.test.mjs` for isolated edit and race cases. Rebuild Release before running `tests/ui/smoke.py` because the executable embeds the UI. Extend the Edge flow for the changed interaction and verify the result after a reload.
+Use `AdminPageTests`, `AccountTests` or `AdminSessionTests` for API and authorization changes. Use `tests/ui/site-edit.test.mjs` for edits, activity and races. On Windows, run the `$hyproxy-test` Browser suite to rebuild the embedded Release UI and exercise `tests/ui/smoke.py` in Edge. Extend the changed flow and verify persistence after reload.
+
+For navigation or charts, extend `check_dashboard`. Check keyboard period changes, accessible chart labels, pause and resume, and the Pages menu at 390 px in dark mode. Verify no horizontal overflow, menu collapse after navigation and the correct active page on return to desktop.
