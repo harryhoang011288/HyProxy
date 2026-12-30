@@ -103,6 +103,18 @@ try {
                 $override[$item.FullName] = @{ Owner = @{ Value = $PilotSid }; DiscretionaryAcl = $grants }
             }
             Assert-InstallationFolders
+            # Exercise byte-backed Windows ACE values as well as the plain integer test doubles.
+            foreach ($grant in $root) {
+                $grant.AceFlags = [Security.AccessControl.AceFlags]$grant.AceFlags
+                $grant.AceType = [Security.AccessControl.AceType]::AccessAllowed
+            }
+            Assert-InstallationFolders
+            $root[4].AceFlags = [Security.AccessControl.AceFlags]14
+            Assert-Refused 'Review nonstandard permissions' { Assert-InstallationFolders }
+            $root[4].AceFlags = [Security.AccessControl.AceFlags]10
+            $root[4].AceType = [Security.AccessControl.AceType]::AccessAllowedCallback
+            Assert-Refused 'Review nonstandard permissions' { Assert-InstallationFolders }
+            $root[4].AceType = [Security.AccessControl.AceType]::AccessAllowed
             & { $VirtualServiceAccount = $false; Assert-Refused $DataFolder { Assert-InstallationFolders } }
             $override[$DataFolder].Owner.Value = $PilotSid
             Assert-Refused $DataFolder { Assert-InstallationFolders }

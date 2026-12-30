@@ -266,14 +266,16 @@ function Assert-InstallationItem($Item, [bool] $PrivateData) {
         if ($entry.AceQualifier -ne 'AccessAllowed') { throw "Cannot verify permissions on $path." }
         $sid = $entry.SecurityIdentifier.Value
         if ($sid -in $trusted) { continue }
+        # AceFlags is byte-backed. Windows PowerShell 5.1 needs integer operands on both sides of -band.
+        $flags = [int]$entry.AceFlags
+        $template = $flags -band [int][Security.AccessControl.AceFlags]::InheritOnly
         if ($pilotData) {
-            if ($entry.AceType -ne 'AccessAllowed' -or
-                ($entry.AceFlags -band [Security.AccessControl.AceFlags]::NoPropagateInherit)) {
+            if ([string]$entry.AceType -ne 'AccessAllowed' -or
+                ($flags -band [int][Security.AccessControl.AceFlags]::NoPropagateInherit)) {
                 throw "Review nonstandard permissions on $path."
             }
-            $template = $entry.AceFlags -band [Security.AccessControl.AceFlags]::InheritOnly
             if ($sid -eq 'S-1-3-4' -and $entry.AccessMask -eq 0x20000 -and !$template) {
-                if ($Item.PSIsContainer -and ([int]$entry.AceFlags -band 3) -ne 3) {
+                if ($Item.PSIsContainer -and ($flags -band 3) -ne 3) {
                     throw "OWNER RIGHTS must apply to files and subfolders of $path."
                 }
                 $ownerLimited = $true # OWNER RIGHTS limits implicit owner access to READ_CONTROL.
@@ -281,17 +283,17 @@ function Assert-InstallationItem($Item, [bool] $PrivateData) {
             }
             if ($sid -eq $PilotSid -and !($entry.AccessMask -band (-bnot 0x1301bf))) {
                 if (!$template) { $pilotRights = $pilotRights -bor $entry.AccessMask }
-                if ($entry.AceFlags -band [Security.AccessControl.AceFlags]::ContainerInherit) {
+                if ($flags -band [int][Security.AccessControl.AceFlags]::ContainerInherit) {
                     $childFolders = $childFolders -bor $entry.AccessMask
                 }
-                if ($entry.AceFlags -band [Security.AccessControl.AceFlags]::ObjectInherit) {
+                if ($flags -band [int][Security.AccessControl.AceFlags]::ObjectInherit) {
                     $childFiles = $childFiles -bor $entry.AccessMask
                 }
                 continue
             }
         }
         # Program Files can inherit a CREATOR OWNER template. Only trusted accounts can create children.
-        if (!$PrivateData -and $sid -eq 'S-1-3-0' -and ($entry.AceFlags -band [Security.AccessControl.AceFlags]::InheritOnly)) {
+        if (!$PrivateData -and $sid -eq 'S-1-3-0' -and $template) {
             continue
         }
         # Permit only read/execute and synchronize (including generic read/execute) outside the trusted set.
