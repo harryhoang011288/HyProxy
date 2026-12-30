@@ -46,6 +46,7 @@ internal sealed class AccountApi(AdminPassword password, AdminSessions sessions,
     {
         var changes = ChangeReview.DescribeCountries(before, after).ToArray();
         audit.Record(Name(context), action, changes.Length > 0 ? changes : null);
+        log.LogInformation(AppEvents.SettingsCommitted, "Administrator {Name} completed an action. {Action}.", Name(context), action);
     }
 
     private static string Name(HttpContext context) => context.Features.GetRequiredFeature<Identity>().Name;
@@ -146,6 +147,7 @@ internal sealed class AccountApi(AdminPassword password, AdminSessions sessions,
             }
 
             audit.Record(Name(context), $"Created administrator {name}");
+            log.LogInformation(AppEvents.AccountChanged, "{Owner} created administrator {Name}.", Name(context), name);
             return Results.NoContent();
         });
     }
@@ -171,6 +173,7 @@ internal sealed class AccountApi(AdminPassword password, AdminSessions sessions,
             }
 
             audit.Record(Name(context), $"Removed administrator {name}");
+            log.LogInformation(AppEvents.AccountChanged, "{Owner} removed administrator {Name}.", Name(context), name);
             return Results.NoContent();
         });
     }

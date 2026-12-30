@@ -12,7 +12,7 @@ By default every server runs independently. To use one source of settings, desig
    | `HYPROXY_SYNC_ROLE` | `publisher` |
    | `HYPROXY_SYNC_DIRECTORY` | An absolute folder path, for example `\\fileserver\HyProxy\production` |
 
-3. In the admin page, check **Settings** for synchronization errors. The publisher writes `hyproxy.settings.json` and keeps an exclusive handle on `hyproxy.publisher.lock`. The empty lock file may remain on disk when the publisher stops.
+3. In the admin page, check **Settings** for synchronization errors. The publisher writes `hyproxy.settings.json` and keeps an exclusive handle on `hyproxy.publisher.lock`. The empty lock file may remain on disk when the publisher stops. Confirm a fresh [publisher heartbeat](#monitor-publisher-health) before admitting traffic.
 4. On each follower, verify the local listen address and ports in `config.json`. Before first use, keep it out of the traffic pool until it has received the shared settings. Set the same directory and set `HYPROXY_SYNC_ROLE` to `follower`. Restart the service, confirm the status and verify the sites and rules before sending traffic.
 5. Make all shared changes on the publisher. To roll back across the group, restore a backup on the publisher. To return a machine to independent operation, remove both variables and restart with its last locally cached settings.
 
@@ -26,6 +26,18 @@ $env:HYPROXY_SYNC_DIRECTORY = '\\fileserver\HyProxy\production'
 ```
 
 Variables set in an interactive shell only affect programs launched from that shell. A missing variable or unknown role when synchronization is configured prevents startup.
+
+## Verify share permissions
+
+On the file server, review both the SMB share and NTFS permissions before connecting followers. Both LocalSystem and the [virtual service account](../README.md#pilot-a-virtual-service-account) normally use the domain computer account for remote access. The virtual account isolates local permissions. Other services using the same computer account can share its network rights. Use separate staging machines for publisher and followers and verify the identity seen by the file server. List all approved additional writers. From a trusted checkout, run this read-only check for a dedicated local share.
+
+```powershell
+& .\scripts\check-sync-access.ps1 -ShareName HyProxy -Publisher 'CONTOSO\PROXY01$' -Follower 'CONTOSO\PROXY02$','CONTOSO\PROXY03$' -Operator 'CONTOSO\ProxyAdmins'
+```
+
+The check expects direct SMB Change and NTFS Modify for the publisher, and direct Read for each follower. The NTFS grants must cover the folder and inherit to files. It flags unexpected writers and denies for review. LocalSystem and built-in Administrators are trusted. Omit `-Operator` when no additional writers are approved.
+
+Check effective group membership, alternative shares, file-specific permissions and parent delete rights separately. Verify that only the publisher and trusted operators can create, replace or delete settings, manifests and the publisher lock. A successful read from the proxy cannot establish those restrictions. Record the reviewer, date and results for each identity.
 
 ## What is shared
 
@@ -45,6 +57,28 @@ Each machine verifies its own HTTPS backend connections. Configure certificate t
 
 Followers reject dashboard edits, imports and restores. To change a follower's local ports, stop the service, edit only `listen` in the local file and restart it. An active follower overwrites changes to its local file on the next successful synchronization.
 
+## Monitor publisher health
+
+Check both **Settings** and the Windows Application event log. A follower can still read and apply the last valid export after the publisher stops. A separate heartbeat lets it report this condition while keeping the existing settings, manifest and cache rules.
+
+The publisher writes `hyproxy.heartbeat.json` after successfully publishing the settings and country database manifest. The file contains a UTC timestamp and the SHA-256 digests of that exact settings export and country database. It refreshes about every 10 seconds, immediately on an export change and after recovery. Give only the publisher and trusted operators write access to this file and its temporary replacement. Keep clocks synchronized. A heartbeat is evidence from a trusted writer. It cannot prove that the proxy accepts traffic.
+
+On each node use the authenticated admin response from `/api/live`. Treat the fields in `sync` separately.
+
+| Field | Meaning |
+| --- | --- |
+| `problem` | The latest settings synchronization error, or null after a successful check. |
+| `countryDatabaseVerified` | On a follower, the latest successful check matched the country database manifest. |
+| `settingsSha256` | Digest of the last successfully published or applied export, before a follower substitutes local listeners. Compare this digest across nodes after a successful check. |
+| `publisherHeartbeatUtc` | Time of the last valid matching heartbeat, or null until one has been confirmed. |
+| `publisherProblem` | Missing, invalid, mismatched, stale or unavailable heartbeat, or null when no problem is known. Check the timestamp too, especially during startup. |
+
+The follower flags a missing or unreadable heartbeat, a different export or country fingerprint, a timestamp more than 5 seconds ahead, or a heartbeat older than 30 seconds. A separate local check also detects a missed deadline while the shared folder is unresponsive. The publisher reports a heartbeat write failure separately from settings publication. During a rolling upgrade older publishers can supply valid settings without a heartbeat. Upgrade the publisher first. A follower accepting an older export without a manifest cannot confirm the heartbeat.
+
+Collect events from the `ReverseProxy` source on each machine. ID 122 reports a publisher health problem and 123 reports a fresh matching heartbeat again. IDs 124 and 125 report settings synchronization failure and recovery separately. Repeated checks of the same unhealthy state do not repeat the alert. Monitor machine and service availability separately so that a stopped node cannot silently stop reporting.
+
+To test on isolated staging, record the matching digests and local ports. Stop only the staging publisher, leaving the export readable. After 30 seconds plus a polling interval, verify ID 122 on the follower, continued access to the cached sites and a successful settings read. Restart the publisher and check ID 123. Make a reviewed change, then confirm matching export and country digests, the expected access decisions and unchanged local ports on every follower. Rehearse a share outage separately and confirm IDs 124 and 125. If the interruption also affects heartbeat checks, both pairs of events may occur.
+
 ## Timing and recovery
 
 The publisher and followers check about every two seconds. Changes are eventually visible across the group. Check each follower's status after a change. If a file is unavailable or invalid, a follower continues with its last valid settings and retries. A stopped publisher leaves the latest file available. Successful reads alone do not prove that the publisher is running.
@@ -53,4 +87,4 @@ If the publisher's local `config.json` is missing or invalid at startup, it uses
 
 A follower with a missing local file uses its own safety copy to recover the last working sites and listener settings. The next successful synchronization rebuilds its cache. A follower with no valid local copy keeps shared sites offline. Restore a local backup with the correct listener settings and restart that machine.
 
-This setup requires a single trusted publisher and a consistent shared filesystem. It has no automatic leader election, cross-machine transaction, stale-publisher detection or shared rate-limit counters. Stop the old publisher before designating a replacement and confirm the new publisher has the intended settings. Its local configuration will replace the shared file.
+This setup requires a single trusted publisher and a consistent shared filesystem. It has no automatic leader election, cross-machine transaction or shared rate-limit counters. A stale heartbeat leaves the current policy in effect. Stop the old publisher before designating a replacement and confirm the new publisher has the intended settings. Its local configuration will replace the shared file.

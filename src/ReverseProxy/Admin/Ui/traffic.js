@@ -24,12 +24,14 @@ const results = {
   refused: () => ['blocked', 'Turned away'],
   noSite: () => ['blocked', 'No such site'],
   serverError: ({ status }) => ['error', `Failed (${status})`],
+  reloading: () => ['info', 'Reload (503)'],
   visitorLeft: () => [null, 'Visitor left'],
 };
 
 const filters = {
   all: () => true,
   failed: request => results[request.result](request)[0] === 'error',
+  reloading: request => request.result === 'reloading',
   blocked: request => results[request.result](request)[0] === 'blocked',
 };
 
@@ -47,7 +49,8 @@ export function open(page) {
   const nothing = h('div', { class: 'empty' });
   const search = h('input', { type: 'search', placeholder: 'Client, address or server', 'aria-label': 'Find requests', oninput: redraw });
   const kind = h('select', { 'aria-label': 'Which requests', onchange: redraw },
-    h('option', { value: 'all' }, 'All requests'), h('option', { value: 'failed' }, 'Only failed'), h('option', { value: 'blocked' }, 'Only blocked'));
+    h('option', { value: 'all' }, 'All requests'), h('option', { value: 'failed' }, 'Only failed'),
+    h('option', { value: 'reloading' }, 'Only reload 503s'), h('option', { value: 'blocked' }, 'Only blocked'));
   const website = h('select', { 'aria-label': 'Website', onchange: redraw });
   const country = h('select', { 'aria-label': 'Country', onchange: redraw });
   const reason = h('select', { 'aria-label': 'Denial reason', onchange: redraw },

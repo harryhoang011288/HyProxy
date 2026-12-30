@@ -26,6 +26,9 @@ public enum TrafficResult
 
     /// <summary>The visitor closed the connection before the answer was complete.</summary>
     VisitorLeft,
+
+    /// <summary>A settings change interrupted routing before dispatch. The proxy returned 503.</summary>
+    Reloading,
 }
 
 internal sealed class TrafficResultConverter() : JsonStringEnumConverter<TrafficResult>(System.Text.Json.JsonNamingPolicy.CamelCase);

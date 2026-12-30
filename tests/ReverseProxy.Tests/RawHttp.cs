@@ -12,13 +12,18 @@ internal static class RawHttp
     public static async Task<string> SendAsync(int port, string request, string from = "127.0.0.1")
     {
         using var client = new TcpClient(new IPEndPoint(IPAddress.Parse(from), 0));
-        await client.ConnectAsync(IPAddress.Loopback, port);
-        var stream = client.GetStream();
         try
         {
+            await client.ConnectAsync(IPAddress.Loopback, port);
+            var stream = client.GetStream();
             await stream.WriteAsync(Encoding.Latin1.GetBytes(request));
             using var reader = new StreamReader(stream, Encoding.Latin1);
             return await reader.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(20));
+        }
+        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.ConnectionReset)
+        {
+            // Admission can abort the connection before ConnectAsync returns, before the first read or write.
+            return "";
         }
         catch (IOException)
         {

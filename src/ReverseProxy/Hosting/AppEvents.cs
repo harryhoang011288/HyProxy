@@ -15,6 +15,10 @@ public static class AppEvents
     public static readonly EventId PortShared = new(112, nameof(PortShared));
     public static readonly EventId ConfigChanged = new(120, nameof(ConfigChanged));
     public static readonly EventId ConfigInvalid = new(121, nameof(ConfigInvalid));
+    public static readonly EventId PublisherUnhealthy = new(122, nameof(PublisherUnhealthy));
+    public static readonly EventId PublisherRecovered = new(123, nameof(PublisherRecovered));
+    public static readonly EventId SyncFailed = new(124, nameof(SyncFailed));
+    public static readonly EventId SyncRecovered = new(125, nameof(SyncRecovered));
     public static readonly EventId ServerDown = new(200, nameof(ServerDown));
     public static readonly EventId ServerUp = new(201, nameof(ServerUp));
     public static readonly EventId WindowsSignIn = new(210, nameof(WindowsSignIn));
@@ -25,5 +29,9 @@ public static class AppEvents
     public static readonly EventId SignedIn = new(400, nameof(SignedIn));
     public static readonly EventId SignInFailed = new(401, nameof(SignInFailed));
     public static readonly EventId PasswordChanged = new(402, nameof(PasswordChanged));
+    public static readonly EventId AccountChanged = new(403, nameof(AccountChanged));
+    public static readonly EventId AuditFailed = new(404, nameof(AuditFailed));
+    public static readonly EventId SettingsCommitted = new(405, nameof(SettingsCommitted));
     public static readonly EventId TrafficLogFailed = new(500, nameof(TrafficLogFailed));
+    public static readonly EventId TrafficDropped = new(501, nameof(TrafficDropped));
 }

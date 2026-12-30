@@ -7,10 +7,15 @@
 Installs the reverse proxy on this Windows server, or updates it.
 
 .DESCRIPTION
-First checks that the ports are free. If another program, such as IIS, already uses one of them, the script says
-which one it is and changes nothing.
+Use a verified release in an administrator-controlled folder. The script first checks permissions and ports.
+If another program such as IIS blocks installation, the script identifies it and changes nothing.
 
-To update, run the install.ps1 of the new version without any parameters. Settings, password and logs stay.
+To update, run install.ps1 of the new version. Repeat -VirtualServiceAccount for a pilot.
+Settings, password and logs stay.
+
+.PARAMETER VirtualServiceAccount
+Pilot NT SERVICE\ReverseProxy on a clean staging node. Repeat this switch on every check and upgrade.
+Never converts an existing service. Grant read access to each approved TLS key separately.
 
 .PARAMETER Allow
 Who may use the proxy: addresses (10.0.0.25), blocks (10.0.0.0/8) or ranges (10.0.0.10-10.0.0.50), separated by
@@ -29,22 +34,29 @@ The port of the admin page, which can only be opened on this server.
 The only IP address of this server to listen on, to leave the others to another program. * means all of them.
 
 .PARAMETER CheckPorts
-Only checks the ports and changes nothing.
+Checks existing folder permissions and ports without making changes.
+
+.PARAMETER CheckInstallation
+Compare an existing installation with this verified package and check local permissions, the service
+registration and process, listener bindings and the active ReverseProxy firewall rule. Expects LocalSystem
+unless -VirtualServiceAccount is supplied. Does not install, change settings or restart the service.
 
 .EXAMPLE
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -CheckPorts
+powershell -NoProfile -ExecutionPolicy AllSigned -File .\install.ps1 -CheckPorts
 
 .EXAMPLE
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Allow 10.0.0.0/8,192.168.1.20
+powershell -NoProfile -ExecutionPolicy AllSigned -File .\install.ps1 -Allow 10.0.0.0/8,192.168.1.20
 #>
-[CmdletBinding(PositionalBinding = $false)]
+[CmdletBinding(PositionalBinding = $false, DefaultParameterSetName = 'Ports')]
 param(
     [string[]] $Allow = @(),
     [ValidateRange(0, 65535)] [int] $HttpPort = 80,
     [ValidateRange(0, 65535)] [int] $HttpsPort = 443,
     [ValidateRange(1, 65535)] [int] $AdminPort = 9900,
     [string] $Address = '*',
-    [switch] $CheckPorts
+    [switch] $VirtualServiceAccount,
+    [Parameter(ParameterSetName = 'Ports')] [switch] $CheckPorts,
+    [Parameter(ParameterSetName = 'Installed')] [switch] $CheckInstallation
 )
 
 Set-StrictMode -Version 2
@@ -52,6 +64,9 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 $ServiceName = 'ReverseProxy'
+$PilotAccount = "NT SERVICE\$ServiceName"
+# Stable service SID for ReverseProxy. Check it against Windows before starting the pilot.
+$PilotSid = 'S-1-5-80-2403955503-325323481-1114525378-1819778719-2703670786'
 $PackageFolder = $PSScriptRoot
 $NewExe = Join-Path $PackageFolder 'ReverseProxy.exe'
 $ProgramFolder = Join-Path $env:ProgramFiles 'ReverseProxy'
@@ -60,6 +75,7 @@ $IncomingExe = Join-Path $ProgramFolder 'ReverseProxy.new.exe'
 $PreviousExe = Join-Path $ProgramFolder 'ReverseProxy.previous.exe'
 $DataFolder = Join-Path $env:ProgramData 'ReverseProxy'
 $ConfigFile = Join-Path $DataFolder 'config.json'
+$SupportFiles = 'uninstall.ps1', 'renew-certificate.ps1', 'README.md', 'docs\sync.md'
 
 function Stop-Installation([string] $Reason) {
     Write-Host ''
@@ -165,22 +181,172 @@ function Get-PortProblem([int] $Port, [string] $Address, [int] $OwnProcess) {
     }
 }
 
-# Creates the folder for settings, password and logs. Only administrators and the service itself get access.
-function Initialize-DataFolder {
-    $security = New-Object System.Security.AccessControl.DirectorySecurity
-    $security.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)', 'Owner, Group, Access')
-    if (-not (Test-Path $DataFolder)) {
-        [System.IO.Directory]::CreateDirectory($DataFolder, $security) | Out-Null
+function Get-PilotSid {
+    return [Security.Principal.NTAccount]::new($PilotAccount).Translate([Security.Principal.SecurityIdentifier]).Value
+}
+
+function Assert-ServiceAccount($Registration) {
+    if (!$Registration) {
+        if ($VirtualServiceAccount -and ((Test-Path -LiteralPath $ProgramFolder) -or (Test-Path -LiteralPath $DataFolder))) {
+            throw 'Start the virtual account pilot on a clean staging node. Review existing files separately.'
+        }
         return
     }
+    if (!$VirtualServiceAccount) {
+        if ($Registration.StartName -eq $PilotAccount) { throw 'Repeat -VirtualServiceAccount for this installation.' }
+        # Leave existing custom accounts alone during upgrades. Standard verification covers LocalSystem only.
+        if (!$CheckInstallation) { return }
+        if ($Registration.StartName -ne 'LocalSystem') { throw 'Expected LocalSystem. Review the custom service account separately.' }
+    } elseif ($Registration.StartName -ne $PilotAccount) {
+        throw "Expected $PilotAccount. The installer cannot convert an existing service."
+    }
+    if ($Registration.PathName -ne ('"' + $Exe + '"')) { throw 'Expected the exact quoted service executable path.' }
+    if ($VirtualServiceAccount -and (Get-PilotSid) -ne $PilotSid) { throw "Unexpected service SID for $PilotAccount." }
+}
 
-    # Every user of this server may create folders in ProgramData, and could have put settings of their own into this one.
-    $owner = (Get-Acl $DataFolder).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
-    if ($owner -notin 'S-1-5-18', 'S-1-5-32-544') {
-        Stop-Installation "The folder $DataFolder already exists and belongs to $((Get-Acl $DataFolder).Owner), not to the administrators. Look at what is in it, delete it, and run this script again."
+function New-PilotService {
+    # Create directly with a Windows-managed virtual account. No password or intermediate LocalSystem service.
+    $options = @{
+        Name = $ServiceName
+        DisplayName = 'Reverse proxy'
+        PathName = '"' + $Exe + '"'
+        ServiceType = [byte]16 # Own process
+        ErrorControl = [byte]1
+        StartMode = 'Manual'
+        DesktopInteract = $false
+        StartName = $PilotAccount
+    }
+    $result = Invoke-CimMethod -ClassName Win32_Service -MethodName Create -Arguments $options -ErrorAction Stop
+    if ($result.ReturnValue -ne 0) { throw "Cannot create $PilotAccount (service error $($result.ReturnValue))." }
+}
+
+function Assert-ServiceProcess($Registration) {
+    Assert-ServiceAccount $Registration
+    $expectedSid = if ($VirtualServiceAccount) { $PilotSid } else { 'S-1-5-18' }
+    $process = Get-CimInstance Win32_Process -Filter "ProcessId = $([uint32]$Registration.ProcessId)" -ErrorAction Stop
+    if (!$process -or $process.ExecutablePath -ne $Exe) {
+        throw [System.Security.SecurityException]::new('Cannot confirm the service process path.')
+    }
+    $owner = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -ErrorAction Stop
+    if ($owner.ReturnValue -ne 0 -or $owner.Sid -ne $expectedSid) {
+        throw [System.Security.SecurityException]::new('The running process does not have the expected service SID.')
+    }
+}
+
+function Get-InstallationDescriptor([string] $Path) {
+    $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+    return [System.Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+}
+
+# Inspect each child before descending. A secure parent alone does not rule out a link or a private grant on a file.
+function Assert-InstallationItem($Item, [bool] $PrivateData) {
+    $path = $Item.FullName
+    if (($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $Item.LinkType -eq 'HardLink') {
+        throw "Review the link at $path. Installation folders must contain only regular files and folders."
     }
 
-    (Get-Item $DataFolder).SetAccessControl($security)
+    $trusted = @('S-1-5-18', 'S-1-5-32-544') # LocalSystem and built-in Administrators
+    if (!$PrivateData) {
+        $trusted += 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464' # TrustedInstaller
+    }
+    $pilotData = $PrivateData -and $VirtualServiceAccount
+    $dataRoot = $path -eq $DataFolder
+    $descriptor = Get-InstallationDescriptor $path
+    $owners = $trusted
+    if ($pilotData -and !$dataRoot) { $owners += $PilotSid }
+    if (!$descriptor.Owner -or $descriptor.Owner.Value -notin $owners -or $null -eq $descriptor.DiscretionaryAcl) {
+        throw "Review the owner and permissions on $path before installing."
+    }
+    $pilotRights = 0
+    $childFolders = 0
+    $childFiles = 0
+    $ownerLimited = $false
+    foreach ($entry in $descriptor.DiscretionaryAcl) {
+        if (!$pilotData -and $entry.AceQualifier -eq 'AccessDenied') { continue }
+        if ($entry.AceQualifier -ne 'AccessAllowed') { throw "Cannot verify permissions on $path." }
+        $sid = $entry.SecurityIdentifier.Value
+        if ($sid -in $trusted) { continue }
+        # AceFlags is byte-backed. Windows PowerShell 5.1 needs integer operands on both sides of -band.
+        $flags = [int]$entry.AceFlags
+        $template = $flags -band [int][Security.AccessControl.AceFlags]::InheritOnly
+        if ($pilotData) {
+            if ([string]$entry.AceType -ne 'AccessAllowed' -or
+                ($flags -band [int][Security.AccessControl.AceFlags]::NoPropagateInherit)) {
+                throw "Review nonstandard permissions on $path."
+            }
+            if ($sid -eq 'S-1-3-4' -and $entry.AccessMask -eq 0x20000 -and !$template) {
+                if ($Item.PSIsContainer -and ($flags -band 3) -ne 3) {
+                    throw "OWNER RIGHTS must apply to files and subfolders of $path."
+                }
+                $ownerLimited = $true # OWNER RIGHTS limits implicit owner access to READ_CONTROL.
+                continue
+            }
+            if ($sid -eq $PilotSid -and !($entry.AccessMask -band (-bnot 0x1301bf))) {
+                if (!$template) { $pilotRights = $pilotRights -bor $entry.AccessMask }
+                if ($flags -band [int][Security.AccessControl.AceFlags]::ContainerInherit) {
+                    $childFolders = $childFolders -bor $entry.AccessMask
+                }
+                if ($flags -band [int][Security.AccessControl.AceFlags]::ObjectInherit) {
+                    $childFiles = $childFiles -bor $entry.AccessMask
+                }
+                continue
+            }
+        }
+        # Program Files can inherit a CREATOR OWNER template. Only trusted accounts can create children.
+        if (!$PrivateData -and $sid -eq 'S-1-3-0' -and $template) {
+            continue
+        }
+        # Permit only read/execute and synchronize (including generic read/execute) outside the trusted set.
+        if ($PrivateData -or ($entry.AccessMask -band (-bnot 0xA01200A9))) {
+            throw "Review the permissions granted to $sid on $path before installing."
+        }
+    }
+    if ($pilotData) {
+        $expected = if ($dataRoot) { 0x1201bf } elseif ($Item.PSIsContainer) { 0x1301bf } else { 0x13019f }
+        if (!$ownerLimited -or $pilotRights -ne $expected -or
+            ($Item.PSIsContainer -and ($childFolders -ne 0x1301bf -or $childFiles -ne 0x13019f)) -or
+            ($dataRoot -and !($descriptor.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclProtected))) {
+            throw "Review virtual account permissions on $path before installing."
+        }
+    }
+    if ($Item.PSIsContainer) {
+        foreach ($child in Get-ChildItem -LiteralPath $path -Force -ErrorAction Stop) {
+            Assert-InstallationItem $child $PrivateData
+        }
+    }
+}
+
+function Assert-InstallationFolders {
+    foreach ($path in $ProgramFolder, $DataFolder) {
+        try { $root = Get-Item -LiteralPath $path -Force -ErrorAction Stop }
+        catch [System.Management.Automation.ItemNotFoundException] { continue }
+        if (!$root.PSIsContainer) { throw "Expected an installation folder at $path." }
+        Assert-InstallationItem $root ($path -eq $DataFolder)
+    }
+}
+
+function Get-InstallationSddl([string] $Path) {
+    $sddl = 'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
+    if ($Path -eq $ProgramFolder) {
+        $sddl += '(A;OICI;0x1200a9;;;BU)'
+        if ($VirtualServiceAccount) { $sddl += "(A;OICI;0x1200a9;;;$PilotSid)" }
+    } elseif ($VirtualServiceAccount) {
+        # No delete on the root, no execute on files and no implicit WRITE_DAC for service-owned children.
+        $sddl += "(A;OICI;RC;;;OW)(A;;0x1201bf;;;$PilotSid)(A;CIIO;0x1301bf;;;$PilotSid)(A;OIIO;0x13019f;;;$PilotSid)"
+    }
+    return $sddl
+}
+
+function Initialize-InstallationFolders {
+    # Set protected permissions at creation, without changing existing permissions or following links.
+    foreach ($path in $ProgramFolder, $DataFolder) {
+        if (Test-Path -LiteralPath $path) { continue }
+        $sddl = Get-InstallationSddl $path
+        $security = New-Object System.Security.AccessControl.DirectorySecurity
+        $security.SetSecurityDescriptorSddlForm($sddl, 'Owner, Group, Access')
+        [IO.Directory]::CreateDirectory($path, $security) | Out-Null
+    }
+    Assert-InstallationFolders
 }
 
 function Set-AdminPassword {
@@ -216,33 +382,101 @@ function Get-ProxyVersion([string] $Program) {
     return "$version"
 }
 
-# Check ownership before contacting the admin page. The service can run even when a bind failed.
+# Never contact the admin endpoint until all its bindings belong to the expected service and are local.
+function Assert-ProxyRunning([string] $ExpectedVersion) {
+    $running = Get-CimInstance Win32_Service -Filter "Name = '$ServiceName'"
+    if (!$running -or $running.State -ne 'Running' -or !$running.ProcessId -or $running.PathName.Trim('"') -ne $Exe) {
+        throw 'The expected service is not running.'
+    }
+    if ($VirtualServiceAccount -or $CheckInstallation) { Assert-ServiceProcess $running }
+    $listeners = @(Get-NetTCPConnection -State Listen -OwningProcess $running.ProcessId -ErrorAction Stop)
+    foreach ($listener in $listeners) {
+        if ($listener.LocalPort -eq $listen.adminPort -and $listener.LocalAddress -notin '127.0.0.1', '::1') {
+            throw [System.Security.SecurityException]::new('The admin port has a non-loopback listener.')
+        }
+    }
+    foreach ($port in $ports | Where-Object { $_.Number -and $_.Name -notin $busy }) {
+        $addresses = if ($port.Address -eq '*') { '::', '0.0.0.0' } else { $port.Address }
+        if (!($listeners | Where-Object { $_.LocalPort -eq $port.Number -and $_.LocalAddress -in $addresses })) {
+            throw "The service did not open its $($port.Name) port $($port.Number)."
+        }
+    }
+
+    $hello = Invoke-RestMethod "http://127.0.0.1:$($listen.adminPort)/api/hello" -UseBasicParsing -TimeoutSec 5 -MaximumRedirection 0
+    if ($hello.version -ne $ExpectedVersion -or $hello.passwordSet -isnot [bool] -or !$hello.passwordSet) {
+        throw "Expected the ReverseProxy $ExpectedVersion admin page with a password set."
+    }
+}
+
 function Start-Proxy([string] $ExpectedVersion) {
+    if ($VirtualServiceAccount) {
+        $registration = Get-CimInstance Win32_Service -Filter "Name = '$ServiceName'" -ErrorAction Stop
+        if (!$registration) { throw 'Missing pilot registration.' }
+        Assert-ServiceAccount $registration
+    }
     Start-Service $ServiceName
     for ($i = 0; $i -lt 30; $i++) {
         try {
-            $running = Get-CimInstance Win32_Service -Filter "Name = '$ServiceName'"
-            if (!$running -or $running.State -ne 'Running' -or !$running.ProcessId -or $running.PathName.Trim('"') -ne $Exe) {
-                throw 'The expected service is not running.'
-            }
-            $listeners = @(Get-NetTCPConnection -State Listen -OwningProcess $running.ProcessId -ErrorAction SilentlyContinue)
-            foreach ($port in $ports | Where-Object { $_.Number -and $_.Name -notin $busy }) {
-                $addresses = if ($port.Address -eq '*') { '::', '0.0.0.0' } else { $port.Address }
-                if (!($listeners | Where-Object { $_.LocalPort -eq $port.Number -and $_.LocalAddress -in $addresses })) {
-                    throw "The service did not open its $($port.Name) port $($port.Number)."
-                }
-            }
-
-            $hello = Invoke-RestMethod "http://127.0.0.1:$($listen.adminPort)/api/hello" -UseBasicParsing -TimeoutSec 5 -MaximumRedirection 0
-            if ($hello.version -ne $ExpectedVersion -or $hello.passwordSet -isnot [bool]) {
-                throw "The admin page did not identify itself as ReverseProxy $ExpectedVersion."
-            }
+            Assert-ProxyRunning $ExpectedVersion
             return
         }
+        catch [System.Security.SecurityException] { throw }
         catch {
             if ($i -eq 29) { throw }
             Start-Sleep -Seconds 1
         }
+    }
+}
+
+function Assert-PackageCopy([string] $File, [string] $Target) {
+    $source = Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $PackageFolder $File)
+    $installed = Get-FileHash -Algorithm SHA256 -LiteralPath $Target
+    if (!$source.Hash -or $installed.Hash -ne $source.Hash) { throw "Installed file differs from the package: $File." }
+}
+
+# Migrate only our old all-port TCP rule. Never enable a disabled rule or expand a customized port list.
+function Confirm-ProxyFirewall([switch] $Configure) {
+    $public = @($ports | Where-Object { $_.Name -in 'HTTP', 'HTTPS' -and $_.Number } |
+        ForEach-Object { [string]$_.Number } | Sort-Object -Unique)
+    if (!$public.Count -or [string]$listen.adminPort -in $public) {
+        throw 'Expected public ports separate from the admin port.'
+    }
+    $store = if ($Configure) { 'PersistentStore' } else { 'ActiveStore' }
+    try {
+        $rule = Get-NetFirewallRule -PolicyStore $store -Name $ServiceName -ErrorAction Stop
+    }
+    catch {
+        if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { throw }
+        $rule = $null
+    }
+    if (!$rule -and $Configure) {
+        # Return only a newly-created rule, so rollback can remove exactly that rule.
+        $options = @{
+            PolicyStore = $store
+            Name = $ServiceName
+            DisplayName = 'Reverse proxy'
+            Direction = 'Inbound'
+            Action = 'Allow'
+            Protocol = 'TCP'
+            LocalPort = $public
+            Program = $Exe
+        }
+        return New-NetFirewallRule @options -ErrorAction Stop
+    }
+    if (!$rule -or @($rule).Count -ne 1 -or $rule.Direction -ne 'Inbound' -or $rule.Action -ne 'Allow' -or $rule.Enabled -ne 'True') {
+        throw "Check the $ServiceName inbound firewall rule in $store. It must be enabled and allow the proxy."
+    }
+    $app = Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $rule -ErrorAction Stop
+    $filter = Get-NetFirewallPortFilter -AssociatedNetFirewallRule $rule -ErrorAction Stop
+    if (@($app).Count -ne 1 -or @($filter).Count -ne 1 -or
+        [Environment]::ExpandEnvironmentVariables($app.Program) -ne $Exe -or $filter.Protocol -notin 'TCP', '6') {
+        throw "The $ServiceName firewall rule does not match the proxy executable and TCP protocol."
+    }
+    if ($Configure -and ($filter.LocalPort -join ',') -eq 'Any') {
+        Set-NetFirewallPortFilter -InputObject $filter -LocalPort $public -ErrorAction Stop | Out-Null
+    }
+    elseif ((($filter.LocalPort | Sort-Object) -join ',') -ne ($public -join ',')) {
+        throw "Review the $ServiceName firewall rule. Expected only the public TCP ports $($public -join ', ')."
     }
 }
 
@@ -251,12 +485,13 @@ function Start-Proxy([string] $ExpectedVersion) {
 function Install-SupportFiles {
     $previous = @{}
     try {
-        foreach ($file in 'uninstall.ps1', 'renew-certificate.ps1', 'README.md', 'docs\sync.md') {
+        foreach ($file in $SupportFiles) {
             $target = Join-Path $ProgramFolder $file
             if (Test-Path -LiteralPath $target) { $previous[$target] = [IO.File]::ReadAllBytes($target) }
             else { $previous[$target] = $null }
             Copy-Item -LiteralPath (Join-Path $PackageFolder $file) -Destination $target -Force
             Unblock-File -LiteralPath $target
+            Assert-PackageCopy $file $target
         }
     }
     catch {
@@ -272,9 +507,12 @@ function Install-SupportFiles {
 }
 
 function Install-Program {
+    Assert-PackageCopy 'ReverseProxy.exe' $IncomingExe
     $next = Get-ProxyVersion $IncomingExe
     if ($service) { $original = Get-ProxyVersion $Exe }
     $saved = $false
+    $created = $false
+    $createdRule = $null
     try {
         if ($service) { Stop-Service $ServiceName }
         if (Test-Path -LiteralPath $Exe) {
@@ -283,29 +521,40 @@ function Install-Program {
         }
         Move-Item -LiteralPath $IncomingExe -Destination $Exe
         if (!$service) {
-            New-Service $ServiceName -BinaryPathName "`"$Exe`"" -DisplayName 'Reverse proxy' -StartupType Automatic -Description 'Receives web requests and passes them on to the servers behind it.' | Out-Null
+            if ($VirtualServiceAccount) {
+                New-PilotService
+            } else {
+                New-Service $ServiceName -BinaryPathName ('"' + $Exe + '"') -DisplayName 'Reverse proxy' -StartupType Manual -Description 'Receives web requests and passes them on to the servers behind it.' | Out-Null
+            }
+            $created = $true
         }
 
         Invoke-Tool sc.exe 'failure', $ServiceName, 'reset=', '86400', 'actions=', 'restart/5000/restart/30000/restart/60000'
         Start-Proxy $next
+        $createdRule = Confirm-ProxyFirewall -Configure
+        Confirm-ProxyFirewall
         Install-SupportFiles
+        if ($created) { Set-Service $ServiceName -StartupType Automatic }
     }
     catch {
-        if (!$service) { throw }
         $problem = $_.Exception.Message
         try {
+            if ($created -or ($service -and $saved)) { Stop-Service $ServiceName }
+            if ($createdRule) { Remove-NetFirewallRule -InputObject $createdRule -ErrorAction Stop }
+            if ($created) { Invoke-Tool sc.exe 'delete', $ServiceName }
             if ($saved) {
-                Stop-Service $ServiceName
                 if (Test-Path -LiteralPath $Exe) {
                     Move-Item -LiteralPath $Exe -Destination $IncomingExe -Force
                 }
                 Move-Item -LiteralPath $PreviousExe -Destination $Exe
             }
-            if ($service.State -eq 'Running') { Start-Proxy $original }
+            if ($service -and $service.State -eq 'Running') { Start-Proxy $original }
         }
         catch {
-            throw "Upgrade failed. $problem Rollback also failed. $($_.Exception.Message) Check $Exe and $PreviousExe before restarting $ServiceName."
+            if ($service) { Stop-Service $ServiceName -ErrorAction SilentlyContinue }
+            throw "Installation failed. $problem Rollback also failed. $($_.Exception.Message) Check $Exe and $PreviousExe before restarting $ServiceName."
         }
+        if (!$service) { throw "Installation failed. $problem" }
         throw "Upgrade failed. $problem Restored the previous version $original and service state."
     }
 }
@@ -316,7 +565,7 @@ if (-not [Environment]::Is64BitProcess) {
     Stop-Installation 'Please run this script in the normal (64-bit) Windows PowerShell on 64-bit Windows.'
 }
 
-if (-not (Test-Path $NewExe)) {
+if (-not (Test-Path -LiteralPath $NewExe -PathType Leaf)) {
     Stop-Installation 'ReverseProxy.exe is missing. Extract the whole zip file first, then run install.ps1 from that folder.'
 }
 
@@ -329,6 +578,9 @@ if ($service -and $service.PathName.Trim('"') -ne $Exe) {
     Stop-Installation "There already is a service called $ServiceName that belongs to another program: $($service.PathName)"
 }
 
+# Check the existing trees before reading configuration or executing an installed binary.
+Assert-ServiceAccount $service
+Assert-InstallationFolders
 $hasConfig = Test-Path -LiteralPath $ConfigFile
 if (!$hasConfig -and (Test-RecoveryNeeded)) {
     Stop-Installation "Missing $ConfigFile. Restore the last good settings or a backup before upgrading. Nothing was changed."
@@ -361,6 +613,16 @@ $ports = @(
     }
 )
 $busy = @()
+if ($CheckInstallation) {
+    if (!$service -or !$hasConfig) { Stop-Installation 'Expected an installed service with an existing configuration.' }
+    foreach ($file in @('ReverseProxy.exe') + $SupportFiles) {
+        Assert-PackageCopy $file (Join-Path $ProgramFolder $file)
+    }
+    Assert-ProxyRunning (Get-ProxyVersion $NewExe)
+    Confirm-ProxyFirewall
+    Write-Host 'Local package files, folder permissions, service identity, listeners and ReverseProxy firewall rule verified.'
+    exit 0
+}
 foreach ($port in $ports | Where-Object { $_.Number }) {
     $problem = Get-PortProblem -Port $port.Number -Address $port.Address -OwnProcess $ownProcess
     if ($problem) {
@@ -400,7 +662,7 @@ if ($CheckPorts) {
 
 # --- Settings and password ---
 
-Initialize-DataFolder
+Initialize-InstallationFolders
 if (-not (Test-Path (Join-Path $DataFolder 'admin-password.json'))) {
     Set-AdminPassword
 }
@@ -424,9 +686,8 @@ if (-not $hasConfig) {
 # --- Program and service ---
 
 Write-Host "Installing to $ProgramFolder..."
-New-Item $ProgramFolder -ItemType Directory -Force | Out-Null
-Copy-Item $NewExe $IncomingExe -Force
-Unblock-File $IncomingExe
+Copy-Item -LiteralPath $NewExe -Destination $IncomingExe -Force
+Unblock-File -LiteralPath $IncomingExe
 New-Item (Join-Path $ProgramFolder 'docs') -ItemType Directory -Force | Out-Null
 
 if (-not (Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\$ServiceName")) {
@@ -438,16 +699,6 @@ try {
 }
 catch {
     Stop-Installation "$($_.Exception.Message) See Windows Logs, Application in Event Viewer (ReverseProxy or .NET Runtime)."
-}
-
-try {
-    if (-not (Get-NetFirewallRule -Name $ServiceName -ErrorAction SilentlyContinue)) {
-        # Firewall commands don't follow this script's $ErrorActionPreference, so they need the parameter.
-        New-NetFirewallRule -Name $ServiceName -DisplayName 'Reverse proxy' -Direction Inbound -Action Allow -Protocol TCP -Program $Exe -ErrorAction Stop | Out-Null
-    }
-}
-catch {
-    Write-Warning "The Windows firewall could not be set up: $($_.Exception.Message) If a firewall is active on this server, open the ports there."
 }
 
 Write-Host ''

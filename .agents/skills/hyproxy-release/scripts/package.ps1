@@ -2,15 +2,23 @@
 <#
 .SYNOPSIS
 Build the Windows distribution in isolation and verify its ZIP and checksum.
+.DESCRIPTION
+Default builds are unsigned and intended for testing. For a release, supply both the approved
+code signing certificate SHA-256 (DER) and the timestamp server URL. Sign only staged copies.
 #>
 [CmdletBinding()]
 param(
     [ValidateNotNullOrEmpty()][string]$OutputDirectory,
-    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')][string]$ExpectedVersion
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')][string]$ExpectedVersion,
+    [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ReleaseSignerSha256,
+    [ValidateNotNullOrEmpty()][uri]$TimestampServer
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if ($PSBoundParameters.ContainsKey('ReleaseSignerSha256') -ne $PSBoundParameters.ContainsKey('TimestampServer')) {
+    throw 'For a signed release supply both -ReleaseSignerSha256 and -TimestampServer.'
+}
 if (!$IsWindows) { throw 'Run on Windows to verify the published executable.' }
 
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../../..')).ProviderPath
@@ -44,6 +52,27 @@ try {
         throw "Expected one self-contained ReverseProxy.exe in $publish."
     }
     $exe = $files[0].FullName
+
+    # Keep the installer at ZIP root and the guide at its README-relative path.
+    $support = [ordered]@{
+        'install.ps1'           = Join-Path $root 'scripts/install.ps1'
+        'uninstall.ps1'         = Join-Path $root 'scripts/uninstall.ps1'
+        'renew-certificate.ps1' = Join-Path $root 'scripts/renew-certificate.ps1'
+        'README.md'             = Join-Path $root 'README.md'
+        'docs/sync.md'          = Join-Path $root 'docs/sync.md'
+    }
+    [void][IO.Directory]::CreateDirectory((Join-Path $publish 'docs'))
+    foreach ($item in $support.GetEnumerator()) {
+        Copy-Item -LiteralPath $item.Value -Destination (Join-Path $publish $item.Key)
+    }
+    $policy = @{}
+    if ($ReleaseSignerSha256) {
+        . (Join-Path $root 'scripts/package-signatures.ps1')
+        Set-PackageSignatures $publish $ReleaseSignerSha256 $TimestampServer
+        $policy = @{ Promotion = $true; ExpectedSignerSha256 = $ReleaseSignerSha256 }
+    }
+
+    # Exercise the exact executable to be shipped, after any Authenticode signing.
     $actual = & $exe version
     if ($LASTEXITCODE -ne 0 -or "$actual" -cne $version) {
         throw "Expected executable version $version but received '$actual'."
@@ -63,6 +92,23 @@ try {
         throw 'The packaged executable did not preserve the requested listener settings.'
     }
 
+    # Check that the actual single-file build can validate its settings in a clean recovery directory.
+    # These local fixture hashes prove consistency only. Operators use previously approved hashes.
+    $backup = Join-Path $data 'config.json'
+    $recovery = @{
+        ProxyPath = $exe
+        ConfigPath = $backup
+        ExpectedProxySha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+        ExpectedConfigSha256 = (Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash
+        ExpectedVersion = $version
+        ExpectedAddress = '127.0.0.1'
+        ExpectedHttpPort = 18080
+        ExpectedHttpsPort = 0
+        ExpectedAdminPort = 19900
+    }
+    $validation = & (Join-Path $root 'scripts/test-rollback.ps1') @recovery
+    if ($validation.Validation -ne 'Passed') { throw 'Isolated rollback check failed.' }
+
     # Read the embedded database from the published executable, isolated from any installed override.
     $metadata = & $exe country-db --data $data
     if ($LASTEXITCODE -ne 0) { throw 'The packaged executable could not open its country database.' }
@@ -75,46 +121,22 @@ try {
         throw 'The packaged country database does not match user-country.mmdb.'
     }
 
-    # Keep the installer at ZIP root and the guide at its README-relative path.
-    $contents = [ordered]@{
-        'ReverseProxy.exe'      = $exe
-        'install.ps1'           = Join-Path $root 'scripts/install.ps1'
-        'uninstall.ps1'         = Join-Path $root 'scripts/uninstall.ps1'
-        'renew-certificate.ps1' = Join-Path $root 'scripts/renew-certificate.ps1'
-        'README.md'             = Join-Path $root 'README.md'
-        'docs/sync.md'          = Join-Path $root 'docs/sync.md'
-    }
     $zipPath = Join-Path $scratch $name
     $zip = [IO.Compression.ZipFile]::Open($zipPath, 'Create')
     try {
-        foreach ($entry in $contents.GetEnumerator()) {
-            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $entry.Value, $entry.Key, 'Fastest')
+        foreach ($entry in @('ReverseProxy.exe') + $support.Keys) {
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Join-Path $publish $entry), $entry, 'Fastest')
         }
     } finally {
         $zip.Dispose()
     }
 
-    $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
-    try {
-        if ($zip.Entries.Count -ne $contents.Count) { throw 'Unexpected ZIP entry count.' }
-        foreach ($item in $contents.GetEnumerator()) {
-            $entry = $zip.GetEntry($item.Key)
-            if (!$entry -or !$entry.Length) { throw "Missing or empty ZIP entry $($item.Key)." }
-            $stream = $entry.Open()
-            try {
-                $actual = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash
-            } finally {
-                $stream.Dispose()
-            }
-            if ($actual -ne (Get-FileHash -LiteralPath $item.Value -Algorithm SHA256).Hash) {
-                throw "ZIP verification failed for $($item.Key)."
-            }
-        }
-    } finally {
-        $zip.Dispose()
-    }
-
+    # Verify the ZIP against the final staged bytes before publishing any output.
     $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $verified = & (Join-Path $root 'scripts/verify-package.ps1') -Archive $zipPath -ExpectedSha256 $hash -PackageFolder $publish @policy
+    if ($verified.ExecutableSha256 -ne $validation.ProxySha256) {
+        throw 'The packaged executable differs from the one used for the rollback rehearsal.'
+    }
     Set-Content -LiteralPath "$zipPath.sha256" -Value "$hash  $name" -Encoding ascii
     [void][IO.Directory]::CreateDirectory($destination)
     $archive = Join-Path $destination $name
@@ -126,6 +148,9 @@ try {
         Bytes = (Get-Item -LiteralPath $archive).Length
         Checksum = "$archive.sha256"
         SHA256 = $hash
+        ExecutableSha256 = $verified.ExecutableSha256
+        SignaturesVerified = $verified.SignaturesVerified
+        SignerCertificateSha256 = $verified.SignerCertificateSha256
     }
 } finally {
     if (Test-Path -LiteralPath $scratch -PathType Container) {

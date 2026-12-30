@@ -19,6 +19,15 @@ internal sealed class AdminAccounts(AdminPassword owner)
 
     public string[] Names() => [Owner, .. Read().Keys.Order(StringComparer.Ordinal)];
 
+    // Check local enrollment without testing passwords or returning credential records to the caller.
+    internal bool MatchesRoster(string[] expected)
+    {
+        static bool Present(Stored? item) => item is { Iterations: > 0, Salt.Length: > 0, Hash.Length: > 0 };
+        var named = Read();
+        return Present(owner.Read()) && named.Count == expected.Length &&
+            expected.All(name => Present(named.GetValueOrDefault(Normalize(name))));
+    }
+
     public Stored? Find(string name)
     {
         if (name == Owner)

@@ -24,6 +24,10 @@ internal static class CommandLine
           ReverseProxy.exe set-password    Sets the password of the admin page
           ReverseProxy.exe check           Checks config.json and lists what is wrong with it
           ReverseProxy.exe show            Shows the settings the way the proxy understands them
+          ReverseProxy.exe verify-access --cases <json> --traffic <csv> --data <folder>
+                                           Checks staged allow and deny results offline for each active site
+          ReverseProxy.exe review-operations --plan <json> --traffic <folder> --data <folder>
+                                           Reviews local settings, administrators, quotas and reload 503s
           ReverseProxy.exe country-db      Shows the country database for the next start
               --file <mmdb> --sha256 <hex> Verifies and installs a local update for the next start
           ReverseProxy.exe country-db-reset
@@ -60,6 +64,12 @@ internal static class CommandLine
             return 2;
         }
 
+        if (command is "review-operations" or "verify-access" && string.IsNullOrWhiteSpace(options.GetValueOrDefault("data")))
+        {
+            Console.Error.WriteLine("Specify a local --data folder.");
+            return 2;
+        }
+
         var paths = new AppPaths(options.GetValueOrDefault("data") ?? AppPaths.DefaultData);
         try
         {
@@ -69,6 +79,24 @@ internal static class CommandLine
                     CountryDatabase.Configure(paths);
                     await RunServerAsync(paths);
                     return 0;
+                case "verify-access":
+                    if (!options.TryGetValue("cases", out var cases) || !options.TryGetValue("traffic", out var traffic) ||
+                        !options.ContainsKey("data"))
+                    {
+                        Console.Error.WriteLine("Specify --cases, --traffic and --data for offline verification.");
+                        return 2;
+                    }
+
+                    return AccessVerification.Run(paths, cases, traffic);
+                case "review-operations":
+                    if (!options.TryGetValue("plan", out var plan) || !options.TryGetValue("traffic", out var logs) ||
+                        !options.ContainsKey("data"))
+                    {
+                        Console.Error.WriteLine("Specify --plan, --traffic and --data for a local operations review.");
+                        return 2;
+                    }
+
+                    return OperationsReview.Run(paths, plan, logs);
                 case "country-db":
                     return CountryData(paths, options.GetValueOrDefault("file"), options.GetValueOrDefault("sha256"));
                 case "country-db-reset":
@@ -115,8 +143,13 @@ internal static class CommandLine
             if (args[i].StartsWith("--", StringComparison.Ordinal))
             {
                 var name = args[i][2..];
-                var known = KnownOptions.Contains(name) || (command == "certificate" && name == "host") ||
-                    (command == "country-db" && name is "file" or "sha256");
+                var known = command switch
+                {
+                    "verify-access" => name is "data" or "cases" or "traffic",
+                    "review-operations" => name is "data" or "plan" or "traffic",
+                    _ => KnownOptions.Contains(name) || (command == "certificate" && name == "host") ||
+                        (command == "country-db" && name is "file" or "sha256"),
+                };
                 if (!known || i + 1 == args.Length)
                 {
                     error = known ? $"{args[i]} needs a value." : $"{args[i]} is not a known option.";
@@ -125,7 +158,8 @@ internal static class CommandLine
 
                 options[name] = args[++i];
             }
-            else if (i == 0 && args[i] is "run" or "set-password" or "check" or "show" or "init" or "version" or "certificate" or "country-db" or "country-db-reset")
+            else if (i == 0 && args[i] is "run" or "set-password" or "check" or "show" or "init" or "version"
+                     or "certificate" or "country-db" or "country-db-reset" or "verify-access" or "review-operations")
             {
                 command = args[i];
             }
@@ -205,6 +239,11 @@ internal static class CommandLine
 
         // Does nothing in a console window. As a service, it also sends the log to the Windows event log.
         builder.Services.AddWindowsService(service => service.ServiceName = "ReverseProxy");
+        if (OperatingSystem.IsWindows() && WindowsServiceHelpers.IsWindowsService())
+        {
+            // Keep informational changes and recoveries visible to the Application log collector.
+            builder.Logging.AddFilter<Microsoft.Extensions.Logging.EventLog.EventLogLoggerProvider>("ReverseProxy", LogLevel.Information);
+        }
         builder.Services.Configure<HostOptions>(host => host.ShutdownTimeout = TimeSpan.FromSeconds(20));
         builder.Services.AddSingleton(provider =>
             new ProxyServer(paths, events, provider.GetRequiredService<ILoggerFactory>(), TimeProvider.System));

@@ -53,6 +53,11 @@ internal sealed class ProxyPipeline(ConfigStore store, TrafficMonitor monitor, T
             if (!context.Response.HasStarted)
             {
                 context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+                if (note.Result == TrafficResult.Reloading)
+                {
+                    // Writing the retry page failed before a 503 could be sent.
+                    note.Result = TrafficResult.ServerError;
+                }
             }
 
             throw;
@@ -196,7 +201,6 @@ internal sealed class ProxyPipeline(ConfigStore store, TrafficMonitor monitor, T
     /// <summary>Applies the allow/block rules, server by server.</summary>
     public Task CheckRulesAsync(HttpContext context, RequestDelegate next)
     {
-        var proxy = context.GetReverseProxyFeature();
         var note = RequestNote.Of(context);
         if (!ReferenceEquals(store.Current, note.Snapshot))
         {
@@ -204,6 +208,7 @@ internal sealed class ProxyPipeline(ConfigStore store, TrafficMonitor monitor, T
             return Reloading(context);
         }
 
+        var proxy = context.GetReverseProxyFeature();
         var rules = note.Snapshot.Active.Rules;
         var (result, allowed) = rules.CheckServers(ClientOf(context), note.Site, note.Path,
             proxy.AllDestinations, static server => server.DestinationId);
@@ -237,7 +242,7 @@ internal sealed class ProxyPipeline(ConfigStore store, TrafficMonitor monitor, T
     }
 
     private static Task Reloading(HttpContext context) =>
-        Stop(context, StatusCodes.Status503ServiceUnavailable, TrafficResult.ServerError, "Site settings changed during routing",
+        Stop(context, StatusCodes.Status503ServiceUnavailable, TrafficResult.Reloading, "Site settings changed during routing",
             "Site settings changed", "Please try again.");
 
     public static IPAddress ClientOf(HttpContext context) =>

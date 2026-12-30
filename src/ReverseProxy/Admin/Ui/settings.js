@@ -18,7 +18,7 @@ export function open(page) {
       port.problem && `. ${port.problem} The proxy keeps trying.`, port.warning && `. ${port.warning}`)))));
   return () => {
     drawPorts(state.live.ports);
-    const { role, problem, countryDatabaseVerified } = state.live.sync;
+    const { role, problem, countryDatabaseVerified, publisherProblem, publisherHeartbeatUtc } = state.live.sync;
     const labels = {
       standalone: 'This server manages its own settings.',
       publisher: 'Publisher. Other servers use these settings with their own listeners.',
@@ -28,8 +28,9 @@ export function open(page) {
     const check = follower && (countryDatabaseVerified
       ? 'Country database matches the publisher.'
       : 'No database fingerprint from the publisher. Only settings without country checks can sync.');
-    sync.textContent = [labels[role], problem, check].filter(Boolean).join(' ');
-    sync.className = problem || (follower && !countryDatabaseVerified) ? 'problem' : 'quiet-text';
+    const heartbeat = publisherHeartbeatUtc && 'Last publisher heartbeat ' + new Date(publisherHeartbeatUtc).toLocaleString() + '.';
+    sync.textContent = [labels[role], problem, check, heartbeat, publisherProblem].filter(Boolean).join(' ');
+    sync.className = problem || publisherProblem || (follower && !countryDatabaseVerified) ? 'problem' : 'quiet-text';
   };
 }
 

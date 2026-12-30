@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging.Abstractions;
 using ReverseProxy.Admin;
+using ReverseProxy.Hosting;
 
 namespace ReverseProxy.Tests;
 
@@ -90,6 +91,31 @@ public sealed class AccountTests
         Assert.DoesNotContain(editor.DefaultRequestHeaders.Authorization!.Parameter!, history);
         Assert.DoesNotContain("salt", history);
         Assert.DoesNotContain("hash", history);
+
+        var events = proxy.Server.Events.Latest;
+        Assert.Equal(2, events.Count(item => item.Id == AppEvents.AccountChanged.Id));
+        var change = Assert.Single(events, item => item.Id == AppEvents.SettingsCommitted.Id);
+        Assert.Contains("operator", change.Message);
+        Assert.DoesNotContain(events, item => item.Message.Contains(First) || item.Message.Contains(Second) ||
+            item.Message.Contains(editor.DefaultRequestHeaders.Authorization!.Parameter!));
+    }
+
+    [Fact]
+    public async Task An_unreadable_audit_emits_one_redacted_alert_and_failed_sign_in_never_logs_the_name()
+    {
+        const string sensitive = "private-fixture-value";
+        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig(), prepare: folder =>
+            File.WriteAllText(Path.Combine(folder.FullName, "admin-audit.json"), """[{"private-fixture-value":0}]"""));
+        using var browser = Browser(proxy);
+        using var failure = await browser.PostAsJsonAsync("/api/sign-in", new { name = sensitive, password = First }, Token);
+        Assert.Equal(HttpStatusCode.Unauthorized, failure.StatusCode);
+        await SignInAsync(browser);
+        var history = JsonNode.Parse(await browser.GetStringAsync("/api/accounts", Token))!;
+        Assert.NotNull(history["audit"]!["problem"]);
+        var events = proxy.Server.Events.Latest;
+        Assert.Single(events, item => item.Id == AppEvents.AuditFailed.Id);
+        Assert.Single(events, item => item.Id == AppEvents.SignInFailed.Id);
+        Assert.DoesNotContain(events, item => item.Message.Contains(sensitive) || item.Message.Contains(First));
     }
 
     [Fact]

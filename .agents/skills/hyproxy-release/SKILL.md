@@ -18,6 +18,8 @@ Check `git status --short --branch`, the target branch, and `Directory.Build.pro
 
 ## Build and verify
 
+Use the [Windows verification entry point](../../../tests/scripts/verify-windows.ps1) with the full reviewed commit ID to reproduce CI in a clean checkout. Confirm that the unsigned test ZIP is rejected for promotion. During release packaging, signing precedes CLI validation and rollback. Match `ExecutableSha256` in the final archive verification to the rehearsal and keep that digest with the recovery record.
+
 Use the development checks in `README.md` when preparing a release. Verify the separate Linux connection-timeout check in CI since Windows skips it. Keep test results separate from the packaging result.
 
 From the repository root on Windows with PowerShell 7.2+ and .NET 10, run
@@ -30,7 +32,15 @@ Pass `-ExpectedVersion X.Y.Z` to check a requested version. Use `-OutputDirector
 
 The script checks the self-contained executable, installer, uninstaller, renewal script, README and synchronization guide. When changing the distribution, keep its manifest, installer and uninstaller in agreement. Report both output paths and the SHA-256 digest. Packaging leaves installed services untouched.
 
-The package check runs `version`, `init`, `check` and `show` on isolated data. It also runs `country-db --data` against that folder. Require a successful exit, a dated `Bundled` database without an error and a SHA-256 matching `src/ReverseProxy/Access/user-country.mmdb` before creating the ZIP. This checks packaging integrity. Verify source provenance separately when refreshing data. Keep the renewal script together with the executable providing the certificate lookup command. Verify the installer failure and rollback tests before publishing.
+Default and CI builds are unsigned test packages. Windows CI checks that promotion rejects the unsigned executable. For authorized release signing follow [Sign and promote a Windows release](../../../docs/signing.md). Pass `-ReleaseSignerSha256` and `-TimestampServer` together on the protected signing host. Preserve the final archive, checksum and reviewed signer fingerprint. Keep private keys away from untrusted builds.
+
+The packager uses the [package verifier](../../../scripts/verify-package.ps1) against the final staged files. Before promotion, follow the [install steps](../../../README.md#install) with a separately approved final ZIP digest and signer certificate SHA-256. Use `-Promotion -ExpectedSignerSha256` with the trusted verifier and require four valid timestamped signatures and six verified files. Keep the checkout-only checks outside the archive. On Windows staging, run `powershell -NoProfile -File .\install.ps1 -CheckInstallation` from the verified package after installation. Check the dedicated IIS rules and any [share permissions](../../../docs/sync.md#verify-share-permissions) on their own hosts. Review firewall changes separately after any listener port change.
+
+The package check runs `version`, `init`, `check` and `show` on isolated data. It passes the build and initialized settings through [test-rollback.ps1](../../../scripts/test-rollback.ps1) with local fixture hashes and runs `country-db --data` against that folder. Require a successful exit, a dated `Bundled` database without an error and a SHA-256 matching `src/ReverseProxy/Access/user-country.mmdb` before creating the ZIP. This checks packaging integrity. Verify source provenance separately when refreshing data. Keep the renewal script together with the executable providing the certificate lookup command. Verify the installer failure and rollback tests before publishing.
+
+The Windows job records the checked revision and test ZIP digest after verification and packaging. Keep that evidence separate from approval of the distributed archive. On staging use the [rollback rehearsal](../../../README.md#rehearse-a-rollback) with the previous approved digests. Compare [site access evidence](../../../README.md#check-staging-access-decisions), verify the selected certificate before and after renewal, and [inventory historical logs](../../../README.md#review-historical-traffic-logs). Record unresolved permissions or missing site evidence before sign-off.
+
+For a [virtual service account pilot](../../../README.md#pilot-a-virtual-service-account), use a clean staging node. Include `-VirtualServiceAccount` for installation, verification and upgrades. Record [key grants and rotation](../../../docs/service-key.md), process identity, sharing, restart and rollback results. Reconcile the [independent assessment](../../../docs/assessment.md) against the exact revision and signed archive. An approved exception defers migration until review.
 
 ## Deliver only the requested changes
 

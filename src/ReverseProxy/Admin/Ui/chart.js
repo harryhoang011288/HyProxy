@@ -9,7 +9,8 @@ const plotHeight = height - margin.top - margin.bottom;
 const series = [
   { key: 'ok', label: 'Answered' },
   { key: 'blocked', label: 'Blocked' },
-  { key: 'failed', label: 'Failed' },
+  { key: 'failed', label: 'Failed', picture: 'error' },
+  { key: 'reloading', label: 'Reload 503s', picture: 'info' },
 ];
 
 export function trafficChart() {
@@ -26,11 +27,11 @@ export function trafficChart() {
   let geometry = null;
 
   function drawLegend(inProgress) {
-    function metric(key, label, value) {
-      return h('div', { class: key }, h('dt', {}, icon(key === 'failed' ? 'error' : key), label), h('dd', {}, formatNumber(value)));
+    function metric(key, label, value, picture = key) {
+      return h('div', { class: key }, h('dt', {}, icon(picture), label), h('dd', {}, formatNumber(value)));
     }
     fill(legend,
-      series.map(({ key, label }) => metric(key, label, history.reduce((sum, slice) => sum + slice[key], 0))),
+      series.map(({ key, label, picture }) => metric(key, label, history.reduce((sum, slice) => sum + slice[key], 0), picture)),
       metric('traffic', 'In progress now', inProgress));
   }
 
@@ -131,7 +132,7 @@ export function trafficChart() {
   };
 }
 
-const total = slice => slice.ok + slice.blocked + slice.failed;
+const total = slice => slice.ok + slice.blocked + slice.failed + slice.reloading;
 const crisp = position => Math.round(position) + 0.5;
 
 /** The next round number at or above a value: 1, 2, 4, 6, 8, 10, 20, 40 and so on. Half of it is round as well. */

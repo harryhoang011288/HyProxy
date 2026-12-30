@@ -1,7 +1,15 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging.Abstractions;
 using ReverseProxy.Config;
+using ReverseProxy.Proxying;
+using ReverseProxy.Traffic;
+using Yarp.ReverseProxy.Forwarder;
+using Yarp.ReverseProxy.Model;
 
 namespace ReverseProxy.Tests;
 
@@ -34,6 +42,104 @@ public sealed class TrafficReloadCollection
 [Collection<TrafficReloadCollection>]
 public sealed class TrafficReloadTests(ITestOutputHelper output)
 {
+    [Fact]
+    public async Task Reload_responses_are_distinct_from_backend_503s_in_status_and_csv()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var time = new ManualTime("2026-03-10T12:00:00Z");
+        await using var backend = await TestBackend.StartAsync(handler: context =>
+        {
+            context.Response.StatusCode = 503;
+            return context.Response.WriteAsync("backend error");
+        });
+        var site = TestProxy.Site("portal", backend.Address);
+        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig(site), time);
+        var server = proxy.Server;
+        var pipeline = new ProxyPipeline(server.Store, server.Monitor, server.TrafficLog, new RequestLimit(time),
+            server.Https, time, NullLogger<ProxyPipeline>.Instance);
+
+        // Trigger each revision check deterministically, before routing and after a known site has been selected.
+        foreach (var early in new[] { true, false })
+        {
+            var context = new DefaultHttpContext();
+            context.Request.Method = "GET";
+            context.Request.Scheme = "http";
+            context.Request.Host = new HostString(site.Hosts[0], proxy.HttpPort);
+            context.Request.Path = early ? "/early" : "/late";
+            context.Connection.RemoteIpAddress = IPAddress.Loopback;
+            await pipeline.RecordAsync(context, request =>
+            {
+                void Change() => proxy.Change(current => current with { Log = current.Log with { KeepDays = current.Log.KeepDays + 1 } });
+                if (early)
+                {
+                    Change();
+                }
+
+                var route = Assert.Single(server.Store.Current.Active.Routes);
+                var model = new RouteModel(route, new ClusterState(site.Name), HttpTransformer.Default);
+                request.SetEndpoint(new Endpoint(null, new EndpointMetadataCollection(model), null));
+                return pipeline.FindSiteAsync(request, routed =>
+                {
+                    Assert.False(early);
+                    Change();
+                    return pipeline.CheckRulesAsync(routed, _ => throw new InvalidOperationException("Stale rules accepted."));
+                });
+            });
+            Assert.Equal(503, context.Response.StatusCode);
+            var row = Assert.Single(server.Monitor.After(0, 1));
+            Assert.Equal(TrafficResult.Reloading, row.Result);
+            Assert.Equal(early ? "" : site.Name, row.Site);
+            Assert.Empty(row.Server);
+            Assert.Null(row.DenialReason);
+        }
+
+        using var visitor = proxy.Client();
+        using var response = await visitor.GetAsync(proxy.Url(site.Hosts[0], "/origin"), token);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal("/origin", Assert.Single(backend.Requests).Target);
+        Assert.Equal(TrafficResult.Forwarded, (await proxy.LoggedAsync(row => row.Path == "/origin")).Result);
+
+        using var browser = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { BaseAddress = new Uri($"http://127.0.0.1:{proxy.AdminPort}") };
+        using var signIn = await browser.PostAsJsonAsync("/api/sign-in", new { password = TestProxy.Password }, token);
+        var session = JsonNode.Parse(await signIn.Content.ReadAsStringAsync(token))!;
+        browser.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", (string?)session["key"]);
+        var live = JsonNode.Parse(await browser.GetStringAsync("/api/live", token))!;
+        Assert.Equal(["reloading", "reloading", "forwarded"], live["requests"]!.AsArray().Select(row => (string?)row!["result"]));
+        foreach (var period in new[] { "live", "hour", "day" })
+        {
+            var window = live["metrics"]![period]!;
+            Assert.Equal(2, (long)window["reloading"]!);
+            var last = (window["counts"] ?? live["history"])!.AsArray()[^1]!;
+            Assert.Equal((2, 1), ((int)last["reloading"]!, (int)last["failed"]!));
+            Assert.Equal(1, (int)Assert.Single(window["countries"]!.AsArray())!["allowed"]!);
+        }
+
+        Assert.Equal(3, server.Monitor.Metrics().Live.Requests);
+        time.Now = time.Now.AddMinutes(10);
+        Assert.Equal(0, server.Monitor.Metrics().Live.Reloading);
+        Assert.Equal(2, server.Monitor.Metrics().Hour.Reloading);
+
+        // A failed retry page that becomes a 500 must not produce a contradictory reloading CSV row.
+        var failed = new DefaultHttpContext();
+        failed.Request.Method = "GET";
+        failed.Request.Path = "/write-failed";
+        using var fixedSize = new MemoryStream(Array.Empty<byte>());
+        failed.Response.Body = fixedSize;
+        var staleRoute = new RouteModel(Assert.Single(server.Store.Current.Active.Routes), new ClusterState(site.Name), HttpTransformer.Default);
+        failed.SetEndpoint(new Endpoint(null, new EndpointMetadataCollection(staleRoute), null));
+        proxy.Change(current => current with { Sites = [] });
+        await Assert.ThrowsAsync<NotSupportedException>(() => pipeline.RecordAsync(failed,
+            request => pipeline.FindSiteAsync(request, _ => throw new InvalidOperationException("Stale route accepted."))));
+        Assert.Equal(0, server.Monitor.Metrics().Live.Reloading);
+        await proxy.StopAsync();
+        var csv = File.ReadAllLines(Assert.Single(Directory.GetFiles(server.Paths.TrafficLogs, "traffic-*.csv")));
+        Assert.Equal(TrafficLog.Header, csv[0]);
+        Assert.Contains("/early,503,reloading,,,", csv[1]);
+        Assert.Contains("/late,503,reloading,portal,,", csv[2]);
+        Assert.Contains($"/origin,503,forwarded,portal,{backend.Address},", csv[3]);
+        Assert.Contains("/write-failed,500,serverError,,,", csv[4]);
+    }
+
     // Include the client, proxy, backend and test host in the measurement. Avoid retaining every request.
     [Fact]
     public async Task Sustained_requests_keep_one_policy_during_repeated_reloads()
@@ -108,6 +214,9 @@ public sealed class TrafficReloadTests(ITestOutputHelper output)
         }
 
         timer.Stop();
+        var monitor = proxy.Server.Monitor;
+        await Eventually.TrueAsync(() => monitor.After(0, 1).Single().Id == successes + reloading + 1); // Includes warmup.
+        Assert.Equal(reloading, monitor.Metrics().Live.Reloading);
         double Percentile(double fraction) => TrafficReloadCollection.Percentile(latency, successes, fraction);
 
         output.WriteLine($"Loopback: {successes} OK, {reloading} reload responses, {generation} edits, " +
