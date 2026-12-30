@@ -77,7 +77,7 @@ internal sealed partial class ProxyPipeline(ConfigStore store, TrafficMonitor mo
                 Time = startTime,
                 Client = ClientOf(context).ToString(),
                 Country = note.Country,
-                Method = note.WafRule == "method" ? "…" : context.Request.Method,
+                Method = note.WafRule is null ? context.Request.Method : "…",
                 Scheme = context.Request.Scheme,
                 Host = note.WafRule is null ? context.Request.Host.Value ?? "" : "",
                 Path = note.WafRule is null ? context.Request.Path.ToUriComponent() : "/…",

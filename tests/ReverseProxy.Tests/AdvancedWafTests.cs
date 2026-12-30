@@ -58,6 +58,7 @@ public sealed class AdvancedWafTests
         }
 
         var record = await proxy.LoggedAsync(_ => true);
+        Assert.Equal("…", record.Method);
         Assert.Equal(6, record.WafScore);
         Assert.Equal("custom.Color", record.WafRule);
         Assert.Equal(blocked ? TrafficDenial.Waf : (TrafficDenial?)null, record.DenialReason);
