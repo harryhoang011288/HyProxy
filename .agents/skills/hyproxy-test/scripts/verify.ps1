@@ -61,12 +61,12 @@ try {
     if ($Suite -in 'All', 'PowerShell', 'Installer') {
         $shell = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File')
         $engine = if ($IsWindows) { 'powershell.exe' } else { 'pwsh' }
-        foreach ($test in 'verify-package', 'permissions', 'install', 'check-iis-access', 'check-sync-access') {
+        foreach ($test in 'verify-package', 'permissions', 'install', 'check-iis-access', 'check-sync-access',
+            'renew-certificate', 'test-rollback', 'review-traffic-logs') {
             Invoke-HyProxyCheck $engine ($shell + "tests/scripts/$test.tests.ps1")
         }
     }
     if ($Suite -in 'All', 'PowerShell') {
-        Invoke-HyProxyCheck powershell.exe ($shell + 'tests/scripts/renew-certificate.tests.ps1')
         Invoke-HyProxyCheck powershell.exe ($shell + @('tests/scripts/diagnose.tests.ps1', '-ProxyPath',
             (Join-Path $root 'src/ReverseProxy/bin/Release/net10.0/ReverseProxy.exe')))
     }

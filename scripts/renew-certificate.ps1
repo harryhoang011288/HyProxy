@@ -1,15 +1,21 @@
 <#
 .SYNOPSIS
-Enroll or renew an exact DNS name through the machine's configured Windows enrollment policy.
+Check, enroll or renew an exact DNS name using Windows PKI.
+
+.DESCRIPTION
 Run once per day for each approved name. No certificate is removed. Use -WhatIf for a dry run.
+Use -CheckOnly with the approved certificate thumbprint to verify selection and SSL trust
+without submitting or resuming an enrollment request. Run with the service's key access.
 #>
-[CmdletBinding(SupportsShouldProcess)]
+[CmdletBinding(SupportsShouldProcess, DefaultParameterSetName = 'Renew')]
 param(
     [Parameter(Mandatory)][ValidateLength(1,253)]
     [ValidatePattern('^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$')]
     [string]$DnsName,
-    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Template,
-    [ValidateRange(1,365)][int]$RenewDays = 30
+    [Parameter(Mandatory, ParameterSetName = 'Renew')][ValidateNotNullOrEmpty()][string]$Template,
+    [Parameter(ParameterSetName = 'Renew')][ValidateRange(1,365)][int]$RenewDays = 30,
+    [Parameter(Mandatory, ParameterSetName = 'Check')][switch]$CheckOnly,
+    [Parameter(Mandatory, ParameterSetName = 'Check')][ValidatePattern('\A[0-9a-fA-F]{40}\z')][string]$ExpectedThumbprint
 )
 $ErrorActionPreference = 'Stop'
 $now = Get-Date
@@ -31,6 +37,24 @@ function Get-ProxyCertificate {
 }
 
 $current = Get-ProxyCertificate
+
+if ($PSCmdlet.ParameterSetName -eq 'Check') {
+    if (!$CheckOnly) { throw 'Specify -CheckOnly to verify the selected certificate.' }
+    if (!$current) { throw "The proxy selected no usable exact-name certificate for $DnsName." }
+    if ($current.Thumbprint -ne $ExpectedThumbprint) {
+        throw "The selected certificate for $DnsName does not match the expected thumbprint."
+    }
+    $test = Get-Command -Name 'PKI\Test-Certificate' -ErrorAction SilentlyContinue
+    if (!$test) { throw 'Windows PKI Test-Certificate is required to check SSL trust.' }
+    $trusted = & $test -Cert $current -Policy SSL -DNSName $DnsName
+    if ($trusted -isnot [bool] -or !$trusted) { throw "SSL trust validation failed for $DnsName." }
+    return [pscustomobject]@{
+        DnsName = $DnsName
+        Thumbprint = $current.Thumbprint
+        NotAfter = $current.NotAfter
+        Trusted = $trusted
+    }
+}
 
 if ($current) {
     # Avoid re-enrolling every day for short-lived certificates.

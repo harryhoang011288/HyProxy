@@ -26,7 +26,7 @@ public sealed class SharedHttpsTests(ITestOutputHelper output)
         var portal = TestCertificates.UniqueName("portal");
         var payroll = TestCertificates.UniqueName("payroll");
         using var certificates = new TestCertificates();
-        var first = certificates.Add([portal]);
+        var first = certificates.Add([portal], daysAgo: 60);
         var second = certificates.Add([payroll]);
         var firstAddress = IPAddress.Parse("127.0.0.2");
         var secondAddress = IPAddress.Parse("127.0.0.3");
@@ -79,61 +79,61 @@ public sealed class SharedHttpsTests(ITestOutputHelper output)
             await Eventually.TrueAsync(() => Healthy("portal") && Healthy("payroll"));
             Assert.Equal(portal, await firstSni.Task.WaitAsync(TimeSpan.FromSeconds(5), Token));
             Assert.Equal(payroll, await secondSni.Task.WaitAsync(TimeSpan.FromSeconds(5), Token));
-            using var browser = new HttpClient(new SocketsHttpHandler
-            {
-                UseProxy = false,
-                AllowAutoRedirect = false,
-                SslOptions = { CertificateChainPolicy = Trust(first, second) },
-                ConnectCallback = (context, token) => ConnectAsync(IPAddress.Loopback, context.DnsEndPoint.Port, token),
-            }) { Timeout = TimeSpan.FromSeconds(10) };
-            string Url(string host) => $"https://{host}:{port}/ready.txt";
-            // Certificate chains and names are checked independently on both hops.
-            var pages = await Task.WhenAll(browser.GetStringAsync(Url(portal), Token), browser.GetStringAsync(Url(payroll), Token));
-            Assert.Equal(["portal", "payroll"], pages);
-            await Eventually.TrueAsync(() => monitor.After(0, 10).Count == 2);
-            foreach (var row in monitor.After(0, 10))
-            {
-                var site = Assert.Single(store.Current.Config.Sites, item => item.Name == row.Site);
-                Assert.Equal(new Uri(Url(site.Hosts[0])).Authority, row.Host);
-                Assert.Equal(site.Servers[0].Address, row.Server);
-                Assert.Equal(TrafficResult.Forwarded, row.Result);
-            }
-
-            // Reuse both TLS connections after a site-only policy update.
-            Save(two with { RequireTrustedCountry = true, TrustedCountries = ["AU"] });
-            using var denied = await browser.GetAsync(Url(payroll), Token);
-            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
-            Assert.Equal("portal", await browser.GetStringAsync(Url(portal), Token));
-            await Eventually.TrueAsync(() => monitor.After(0, 10).Any(row =>
-                row.Site == "payroll" && row.DenialReason == TrafficDenial.SiteCountry && row.Server == ""));
+            // Reuse both TLS connections. The direct loopback peer has no known country,
+            // even if a visitor supplies an address in the trusted country.
+            using var browser = Browser(first);
+            browser.DefaultRequestHeaders.Add("X-Forwarded-For", "1.0.0.1");
+            await CheckSitesAsync(browser);
+            Save(one, two with { RequireTrustedCountry = true, TrustedCountries = ["AU"] });
+            await CheckSitesAsync(browser, denied: "payroll");
+            Save(one with { RequireTrustedCountry = true, TrustedCountries = ["AU"] }, two);
+            await CheckSitesAsync(browser, denied: "portal");
+            Save(one, two);
+            await CheckSitesAsync(browser);
             if (payrollOrigin is not null && portalOrigin is not null)
             {
-                Assert.Single(payrollOrigin.Requests);
-                Assert.Equal(2, portalOrigin.Requests.Count);
                 foreach (var (origin, host) in new[] { (portalOrigin, portal), (payrollOrigin, payroll) })
                 {
+                    Assert.Equal(3, origin.Requests.Count);
                     Assert.Equal(host, origin.Probes.First().Host);
                     Assert.All(origin.Requests, request =>
                     {
                         Assert.Equal(new Uri(Url(host)).Authority, request.Host);
+                        Assert.Equal(IPAddress.Loopback.ToString(), request.Headers["X-Forwarded-For"]);
                         Assert.Equal("https", request.Headers["X-Forwarded-Proto"]);
                     });
                 }
             }
 
+            // Only the frontend rotates. Each fresh client trusts just the expected pair
+            // of self-signed leaves, while both backend certificates stay unchanged.
+            var renewed = certificates.Add([portal]);
+            catalog.Refresh();
+            using (var rotated = Browser(renewed))
+            {
+                await CheckSitesAsync(rotated);
+            }
+            certificates.Remove(renewed);
+            catalog.Refresh();
+            using (var restored = Browser(first))
+            {
+                await CheckSitesAsync(restored);
+            }
+
             // Misroute payroll to the portal VM. Both leaf certificates are trusted, but the
             // hostname mismatch must take the probe down and prevent the other site answering.
-            Save(two with { Servers = one.Servers });
+            Save(one, two with { Servers = one.Servers });
             await Eventually.TrueAsync(() => app.ServersOf("payroll").Values.SingleOrDefault()?.State == "down");
             using var wrong = await browser.GetAsync(Url(payroll), Token);
             Assert.Equal(HttpStatusCode.BadGateway, wrong.StatusCode);
             await Eventually.TrueAsync(() => monitor.After(0, 10).Any(row =>
                 row.Site == "payroll" && row.Detail.StartsWith("HTTPS problem: ", StringComparison.Ordinal)));
-            Save(two);
+            Save(one, two);
             await Eventually.TrueAsync(() => Healthy("payroll"));
             Assert.Equal("payroll", await browser.GetStringAsync(Url(payroll), Token));
             output.WriteLine($"HTTPS port {port} on three loopback IPs, two {(iisPortal is null ? "test" : "IIS Express")} origins. " +
-                "Both certificates, health checks, site isolation, wrong-name rejection and recovery verified.");
+                "Both sites verified for peer access, denial and restoration. Frontend renewal and rollback, " +
+                "backend health checks, wrong-name rejection and recovery verified.");
         }
         finally
         {
@@ -141,9 +141,53 @@ public sealed class SharedHttpsTests(ITestOutputHelper output)
         }
 
         bool Healthy(string name) => app.ServersOf(name).Values.SingleOrDefault()?.State == "up";
-        void Save(SiteConfig next)
+        string Url(string host) => $"https://{host}:{port}/ready.txt";
+
+        HttpClient Browser(X509Certificate2 portalCertificate) => new(new SocketsHttpHandler
         {
-            var result = store.Save(config with { Sites = [one, next] }, store.Current.Version);
+            UseProxy = false,
+            AllowAutoRedirect = false,
+            SslOptions = { CertificateChainPolicy = Trust(portalCertificate, second), AllowTlsResume = false },
+            ConnectCallback = (context, token) => ConnectAsync(IPAddress.Loopback, context.DnsEndPoint.Port, token),
+        }) { Timeout = TimeSpan.FromSeconds(10) };
+
+        Task CheckSitesAsync(HttpClient client, string? denied = null) => Task.WhenAll(
+            CheckSiteAsync(client, one, denied != one.Name), CheckSiteAsync(client, two, denied != two.Name));
+
+        async Task CheckSiteAsync(HttpClient client, SiteConfig site, bool allowed)
+        {
+            var url = new Uri(Url(site.Hosts[0]));
+            var preview = store.Current.Active.PreviewAccess(IPAddress.Loopback, url);
+            Assert.Equal(allowed, preview.Allowed);
+            Assert.Null(preview.Country);
+            var after = monitor.After(0, 1).SingleOrDefault()?.Id ?? 0;
+            using var response = await client.GetAsync(url, Token);
+            Assert.Equal(allowed ? HttpStatusCode.OK : HttpStatusCode.Forbidden, response.StatusCode);
+            await Eventually.TrueAsync(() => monitor.After(after, 2).Any(row => row.Site == site.Name));
+            var row = Assert.Single(monitor.After(after, 2), row => row.Site == site.Name);
+            Assert.Equal(url.Authority, row.Host);
+            Assert.Equal(IPAddress.Loopback.ToString(), row.Client);
+            Assert.Equal(preview.Country, row.Country);
+            Assert.Equal((int)response.StatusCode, row.Status);
+            if (allowed)
+            {
+                Assert.Equal(site.Name, await response.Content.ReadAsStringAsync(Token));
+                Assert.Equal(TrafficResult.Forwarded, row.Result);
+                Assert.Null(row.DenialReason);
+                Assert.Equal(site.Servers[0].Address, row.Server);
+            }
+            else
+            {
+                Assert.Equal(TrafficResult.Blocked, row.Result);
+                Assert.Equal(TrafficDenial.SiteCountry, row.DenialReason);
+                Assert.Equal(preview.Message, row.Detail);
+                Assert.Empty(row.Server);
+            }
+        }
+
+        void Save(SiteConfig portalSite, SiteConfig payrollSite)
+        {
+            var result = store.Save(config with { Sites = [portalSite, payrollSite] }, store.Current.Version);
             Assert.False(result.Outdated);
             Assert.Empty(result.Problems);
         }

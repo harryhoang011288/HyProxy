@@ -63,6 +63,23 @@ try {
         throw 'The packaged executable did not preserve the requested listener settings.'
     }
 
+    # Check that the actual single-file build can validate its settings in a clean recovery directory.
+    # These local fixture hashes prove consistency only. Operators use previously approved hashes.
+    $backup = Join-Path $data 'config.json'
+    $recovery = @{
+        ProxyPath = $exe
+        ConfigPath = $backup
+        ExpectedProxySha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+        ExpectedConfigSha256 = (Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash
+        ExpectedVersion = $version
+        ExpectedAddress = '127.0.0.1'
+        ExpectedHttpPort = 18080
+        ExpectedHttpsPort = 0
+        ExpectedAdminPort = 19900
+    }
+    $validation = & (Join-Path $root 'scripts/test-rollback.ps1') @recovery
+    if ($validation.Validation -ne 'Passed') { throw 'Isolated rollback check failed.' }
+
     # Read the embedded database from the published executable, isolated from any installed override.
     $metadata = & $exe country-db --data $data
     if ($LASTEXITCODE -ne 0) { throw 'The packaged executable could not open its country database.' }

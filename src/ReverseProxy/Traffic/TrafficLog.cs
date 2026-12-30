@@ -13,7 +13,7 @@ namespace ReverseProxy.Traffic;
 /// </summary>
 public sealed class TrafficLog : IAsyncDisposable
 {
-    private const string Header = "time,utc_offset,client,method,scheme,host,path,status,result,site,server,bytes_received,bytes_sent,duration_ms,detail,country,denial_reason";
+    internal const string Header = "time,utc_offset,client,method,scheme,host,path,status,result,site,server,bytes_received,bytes_sent,duration_ms,detail,country,denial_reason";
     private const int QueueLength = 50_000;
 
     private readonly AppPaths _paths;

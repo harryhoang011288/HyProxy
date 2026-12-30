@@ -27,7 +27,14 @@ jobs:
       - name: Run Windows verification
         run: pwsh -NoProfile -File .agents/skills/hyproxy-test/scripts/verify.ps1
       - name: Build and verify the Windows distribution
-        run: pwsh -NoProfile -File .agents/skills/hyproxy-release/scripts/package.ps1
+        shell: pwsh
+        run: |
+          $revision = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $revision -ne $env:GITHUB_SHA) { throw 'Unexpected checkout revision.' }
+          $package = & ./.agents/skills/hyproxy-release/scripts/package.ps1
+          $package | Format-List
+          "Windows verification, packaging and isolated rollback checks passed for $revision." >> $env:GITHUB_STEP_SUMMARY
+          "HyProxy $($package.Version) test ZIP SHA-256 is $($package.SHA256)." >> $env:GITHUB_STEP_SUMMARY
 
   linux-connect-timeout:
     runs-on: ubuntu-latest

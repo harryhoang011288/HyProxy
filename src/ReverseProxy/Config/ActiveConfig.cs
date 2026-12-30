@@ -3,6 +3,7 @@ using System.Net;
 using Microsoft.AspNetCore.Http;
 using ReverseProxy.Access;
 using ReverseProxy.Proxying;
+using ReverseProxy.Traffic;
 using Yarp.ReverseProxy.Configuration;
 using Yarp.ReverseProxy.Forwarder;
 using Yarp.ReverseProxy.Health;
@@ -11,7 +12,11 @@ using Yarp.ReverseProxy.SessionAffinity;
 
 namespace ReverseProxy.Config;
 
-internal sealed record AccessPreview(bool Allowed, string Message, string? Country);
+internal sealed record AccessPreview(bool Allowed, string Message, string? Country)
+{
+    // Offline verification compares structured reasons without changing the dashboard JSON.
+    internal TrafficDenial? Denial { get; init; }
+}
 
 /// <summary>Expand group references once per checked configuration. A null set means the check is off.</summary>
 internal sealed class CountrySelections
@@ -156,12 +161,12 @@ public sealed class ActiveConfig
         var country = CountryDatabase.Find(client);
         if (!AllowedClients.Contains(client))
         {
-            return new(false, $"{client} is not in the list of allowed addresses, so it can't connect at all.", country);
+            return new(false, $"{client} is not in the list of allowed addresses, so it can't connect at all.", country) { Denial = TrafficDenial.AddressList };
         }
 
         if (CountryDenial(country) is { } denial)
         {
-            return new(false, denial, country);
+            return new(false, denial, country) { Denial = TrafficDenial.GlobalCountry };
         }
 
         if (MatchPreviewSite(url, out var path) is not { } site)
@@ -171,7 +176,7 @@ public sealed class ActiveConfig
 
         if (CountryDenial(country, site) is { } siteDenial)
         {
-            return new(false, siteDenial, country);
+            return new(false, siteDenial, country) { Denial = TrafficDenial.SiteCountry };
         }
 
         var servers = site.Servers.Where(server => server.Enabled).Select(server => server.Address).ToArray();
@@ -183,7 +188,7 @@ public sealed class ActiveConfig
         var (result, allowed) = Rules.CheckServers(client, site.Name, path, servers, static address => address);
         if (!result.Allowed)
         {
-            return new(false, $"The rule \"{result.Rule}\" blocks it.", country);
+            return new(false, $"The rule \"{result.Rule}\" blocks it.", country) { Denial = TrafficDenial.AccessRule };
         }
 
         var by = result.Rule is { } rule ? $"The rule \"{rule}\" allows it" : "No rule blocks it";
