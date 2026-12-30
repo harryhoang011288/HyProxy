@@ -44,3 +44,11 @@ test('limits files before reading and rejects invalid JSON without echoing it', 
   await assert.rejects(readReports([{ size: 262145 }]), /256 KiB/);
   await assert.rejects(readReports([new Blob(['private'])]), /Could not read/);
 });
+
+test('a later snapshot cannot hide conflicting counts in earlier snapshots of the same process', () => {
+  const other = { ...report, entries: [{ ...row, detections: 2, blocks: 2 }] };
+  const latest = { ...report, entries: [{ ...row, detections: 5, blocks: 3 }] };
+  for (const selected of [[report, other, latest], [latest, report, other], [other, latest, report]]) {
+    assert.throws(() => combineReports(selected), /conflicting/);
+  }
+});

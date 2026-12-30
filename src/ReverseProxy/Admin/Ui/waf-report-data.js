@@ -65,10 +65,12 @@ function newest(a, b) {
 export function combineReports(reports) {
   requireValid(reports.length >= 1 && reports.length <= 17);
   const sources = new Map();
-  for (const report of reports) {
-    const item = snapshot(report);
-    const prior = sources.get(report.source);
-    sources.set(report.source, prior ? newest(prior, item) : item);
+  // Compare every adjacent pair in each process's cumulative history. Starting with the
+  // highest total could otherwise hide two incompatible earlier snapshots.
+  for (const item of reports.map(snapshot).sort((a, b) => a.total - b.total)) {
+    const source = item.report.source;
+    const prior = sources.get(source);
+    sources.set(source, prior ? newest(prior, item) : item);
   }
 
   const totals = new Map();
