@@ -43,6 +43,8 @@ Check effective group membership, alternative shares, file-specific permissions 
 
 The publisher writes a validated JSON export, including sites, server addresses, rules, the client allowlist, country settings, logging options and custom headers. Keep secrets out of custom headers and URLs. Admin accounts and passwords, keys, TLS certificates, logs, audit records and backup files stay local. Each follower substitutes its own `listen` section before validating and saving. For example, a follower must enable HTTPS if a shared site requires HTTPS redirection.
 
+The publisher shares global and site [WAF policies](../README.md#web-application-firewall). A site override replaces the global policy, including when set to Off. Upgrade the entire group before saving WAF fields. Check the effective settings on each follower and verify detection on staging before switching to blocking. Check temporary storage on every machine when limiting uploads. Traffic records, WAF events and event limits stay local. Review the WAF comparison before restoring a backup on the publisher. A backup without these policies can remove protection on every follower.
+
 On the publisher, use *Access → Advanced settings* for the global trusted countries, *Sites → Edit → Trusted countries* for an individual website or *Sites → Apply access settings* for several. The publisher shares `countryGroups` and all global and per-site `requireTrustedCountry`, `trustedCountries` and `trustedCountryGroups` settings. Both active checks must pass. Each proxy uses the directly connected address it sees. Unknown locations, including private IPs, fail every active check. Verify each site's URL with *Access → Try it out* on every machine.
 
 ### Country database compatibility

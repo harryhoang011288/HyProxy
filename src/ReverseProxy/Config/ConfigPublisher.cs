@@ -82,6 +82,11 @@ internal sealed class ConfigPublisher(ILogger log)
             changes.Add("ports");
         }
 
+        if (!SameJson(before.Waf, after.Waf))
+        {
+            changes.Add("global WAF policy");
+        }
+
         if (before.Log != after.Log)
         {
             changes.Add("logging");

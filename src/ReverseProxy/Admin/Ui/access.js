@@ -261,7 +261,7 @@ function tryOut() {
 
   const element = h('section', {},
     h('h2', {}, 'Try it out'),
-    h('p', { class: 'quiet-text' }, 'Check the IP address, trusted countries and access rules for a URL. This does not contact the server or test redirects.'),
+    h('p', { class: 'quiet-text' }, 'Check the IP address, trusted countries and access rules for a URL without contacting the server. This preview does not evaluate WAF checks or redirects.'),
     h('form', {
       class: 'inline-form', oninput: clear,
       onsubmit: event => {

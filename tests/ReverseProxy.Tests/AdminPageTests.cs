@@ -256,6 +256,35 @@ public class AdminPageTests
     }
 
     [Fact]
+    public async Task Firewall_settings_are_validated_and_audited_only_on_commit()
+    {
+        var site = TestProxy.Site("docs", "http://127.0.0.1:1") with { HealthCheck = new() { Enabled = false } };
+        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig(site));
+        using var browser = await SignInAsync(proxy);
+        var current = proxy.Server.Store.Current;
+        var policy = new WafSettings { Mode = WafMode.Block, BlockedPaths = ["/"] };
+        Task<HttpResponseMessage> SaveAsync(WafSettings waf) => browser.PutAsJsonAsync("/api/config",
+            new { config = current.Config with { Waf = waf }, basedOn = current.Version }, ConfigJson.Options, Token);
+        using var invalid = await SaveAsync(policy with { MaxBodyBytes = -1 });
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        Assert.Contains("waf.maxBodyBytes", await invalid.Content.ReadAsStringAsync(Token));
+        Assert.Same(current, proxy.Server.Store.Current);
+
+        using var saved = await SaveAsync(policy);
+        saved.EnsureSuccessStatusCode();
+        using var stale = await SaveAsync(policy with { Mode = WafMode.Off });
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        var exported = await GetAsync(browser, "/api/config/export");
+        Assert.Equal("block", (string?)exported["waf"]!["mode"]);
+        var preview = await PostAsync(browser, "/api/test-access", new { client = "127.0.0.1", url = "http://docs.example.com/" });
+        Assert.Contains("does not evaluate the WAF", (string?)preview["message"]);
+        var entries = (await GetAsync(browser, "/api/accounts"))["audit"]!["items"]!.AsArray();
+        var committed = Assert.Single(entries, item => item!["wafChanges"] is not null);
+        Assert.Equal("Saved settings", (string?)committed!["action"]);
+        Assert.Contains(committed["wafChanges"]!.AsArray(), row => (string?)row!["name"] == "Global WAF");
+    }
+
+    [Fact]
     public async Task Country_audit_tracks_committed_saves_imports_and_restores_and_keeps_older_entries()
     {
         const string oldAudit = """[{"time":"2025-02-01T08:00:00Z","name":"operator","action":"Earlier action"}]""";

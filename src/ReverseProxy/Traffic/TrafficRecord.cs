@@ -12,7 +12,7 @@ public enum TrafficResult
     /// <summary>Sent to the https:// address.</summary>
     Redirected,
 
-    /// <summary>Stopped by a rule, country check or rate limit.</summary>
+    /// <summary>Stopped by a rule, country check, rate limit or WAF policy.</summary>
     Blocked,
 
     /// <summary>Not connected at all: the address is not in the list of allowed clients.</summary>
@@ -42,6 +42,7 @@ public enum TrafficDenial
     SiteCountry,
     AccessRule,
     RateLimit,
+    Waf,
 }
 
 internal sealed class TrafficDenialConverter() : JsonStringEnumConverter<TrafficDenial>(System.Text.Json.JsonNamingPolicy.CamelCase);
@@ -62,6 +63,11 @@ public sealed record TrafficRecord
     public int Status { get; init; }
     public required TrafficResult Result { get; init; }
     public TrafficDenial? DenialReason { get; init; }
+
+    /// <summary>First matched check. Detection leaves the actual forwarding result and denial reason intact.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WafRule { get; init; }
+
     public string Site { get; init; } = "";
     public string Server { get; init; } = "";
 

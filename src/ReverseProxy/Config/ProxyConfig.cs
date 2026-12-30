@@ -1,3 +1,6 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
 namespace ReverseProxy.Config;
 
 /// <summary>Everything in config.json. The admin page edits this same file.</summary>
@@ -22,6 +25,10 @@ public sealed record ProxyConfig
 
     /// <summary>Group names whose countries are added to the direct selection.</summary>
     public IReadOnlyList<string> TrustedCountryGroups { get; init; } = [];
+
+    /// <summary>The default firewall policy. Older configurations omit it and keep inspection off.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WafSettings? Waf { get; init; }
 
     public IReadOnlyList<SiteConfig> Sites { get; init; } = [];
 
@@ -95,10 +102,54 @@ public sealed record SiteConfig
     /// <summary>Per client address and site. Zero disables the limit.</summary>
     public int RequestsPerMinute { get; init; }
 
+    /// <summary>Omit to inherit the global policy. A site policy replaces it in full, including Off.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WafSettings? Waf { get; init; }
+
     public IReadOnlyDictionary<string, string> RequestHeaders { get; init; } = new Dictionary<string, string>();
     public IReadOnlyDictionary<string, string> ResponseHeaders { get; init; } = new Dictionary<string, string>();
 
     public HealthCheckSettings HealthCheck { get; init; } = new();
+}
+
+public enum WafMode
+{
+    Off,
+    Detect,
+    Block,
+}
+
+/// <summary>Empty lists and zero byte limits leave those checks disabled.</summary>
+public sealed record WafSettings
+{
+    [JsonConverter(typeof(ModeConverter))]
+    public WafMode Mode { get; init; } = WafMode.Detect;
+    public IReadOnlyList<string> AllowedMethods { get; init; } = [];
+    public IReadOnlyList<string> BlockedPaths { get; init; } = [];
+    public IReadOnlyList<string> BlockedQueryNames { get; init; } = [];
+    public IReadOnlyList<string> BlockedHeaderNames { get; init; } = [];
+    public int MaxBodyBytes { get; init; }
+    public int MaxHeaderBytes { get; init; }
+    public int MaxUrlBytes { get; init; }
+
+    // JsonStringEnumConverter accepts combined names such as "off,block" as Block.
+    private sealed class ModeConverter : JsonConverter<WafMode>
+    {
+        public override WafMode Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            var name = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+            return name?.ToLowerInvariant() switch
+            {
+                "off" => WafMode.Off,
+                "detect" => WafMode.Detect,
+                "block" => WafMode.Block,
+                _ => throw new JsonException("Choose one WAF mode (off, detect or block)."),
+            };
+        }
+
+        public override void Write(Utf8JsonWriter writer, WafMode value, JsonSerializerOptions options) =>
+            writer.WriteStringValue(JsonNamingPolicy.CamelCase.ConvertName(value.ToString()));
+    }
 }
 
 public sealed record ServerConfig

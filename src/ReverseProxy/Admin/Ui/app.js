@@ -205,7 +205,7 @@ async function showSignIn(message) {
 onSignedOut(() => showSignIn('You have been signed out. This happens after an hour without use, after 12 hours in any case, and when the service restarts.'));
 onSaved(() => {
   // A status poll can fail or be delayed. Use the settings returned by the write immediately.
-  if (currentPage() === 'access' || currentPage() === 'sites') updatePage();
+  if (['access', 'sites', 'settings'].includes(currentPage())) updatePage();
   poll();
 }, review => confirmChange('Make sites inaccessible?',
   `No country will pass both trusted lists for ${review.unavailable.join(', ')}. All visitors to these sites will be denied access.`,

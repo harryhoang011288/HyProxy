@@ -19,13 +19,14 @@ Follow the live order in `ProxyPipeline`. Check the connection IP, request IP an
 - **Backend TLS.** Require platform certificate and hostname verification for forwarding, probes and the dashboard server test. Legacy `acceptAnyCertificate` settings remain readable and never relax trust. The test API rejects an explicit request to bypass verification. When the legacy flag changes, discard stale probe results and recheck immediately if enabled.
 - **Health.** Keep the dashboard test and YARP request factory together in `HealthProbe`. Include changes of probe identity in cluster settings and test immediate rechecks with a long interval. Exercise failover with a mix of healthy, unhealthy and disabled destinations.
 - **Dispatch.** Rule filtering and rate limiting run outside `ServerRetry`. Affinity, balancing and passive health checks run inside it. Register a new balancing policy in `ProxyApp` and map it in `ActiveConfig.ToCluster`. Select from YARP's eligible destinations.
+- **WAF integration.** Use `$hyproxy-waf` for request inspection. Keep `InspectRequestAsync` once per request between `LimitRequestsAsync` and `ServerRetry.TryServersAsync`. Preserve the forwarded bytes and verify that a blocked request reaches no destination.
 - **Retries.** Use `ServerRetry.IsSafeToRepeat` and `Failure` to distinguish a failed connection from an uncertain outcome after dispatch. Preserve the body check, cancellation and response-start guards. Reset per-attempt response, error and affinity state before trying another server.
 - **Transforms.** Check `ForwardingTransforms` alongside `Config/HeaderValidation.cs` for header changes. Preserve original URL handling, WebSocket upgrades, loop detection and the Windows sign-in refusal.
 
 ## Record traffic safely
 
 - Keep dashboard history free of query strings. In `RecordAsync`, use the captured log settings. Only opted-in CSV files may include simple parameter names from `name=value` pairs. Use `WithParameterNames` to omit values and bare fragments. Preserve the query sent to the backend and the spreadsheet formula safeguards in `TrafficLog`.
-- Set `TrafficRecord.DenialReason` for address, global country, site country, rule and rate-limit decisions. Leave it unset for backend errors. Global country denials have no site. Site denials identify the matched site. Record the peer country even when filtering is off and keep unknown locations in traffic totals.
+- Set `TrafficRecord.DenialReason` for address, global country, site country, rule, rate-limit and WAF blocking decisions. Leave it unset for backend errors. Global country denials have no site. Site denials identify the matched site. Record the peer country even when filtering is off and keep unknown locations in traffic totals.
 
 ## Demonstrate the change
 

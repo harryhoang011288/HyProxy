@@ -45,6 +45,7 @@ public sealed partial class ConfigCheck
             CountryGroups = groups,
             TrustedCountries = CheckCountries(config.TrustedCountries, config.RequireTrustedCountry && config.TrustedCountryGroups.Count == 0, "trustedCountries"),
             TrustedCountryGroups = CheckCountryGroupNames(config.TrustedCountryGroups, "trustedCountryGroups"),
+            Waf = CheckWaf(config.Waf, "waf"),
             Sites = sites,
             Rules = [.. config.Rules.Select((rule, i) => CheckRule(rule ?? new RuleConfig(), $"rules[{i}]", sites))],
             Log = CheckLog(config.Log),

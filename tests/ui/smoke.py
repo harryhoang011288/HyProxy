@@ -352,6 +352,118 @@ def check_site_countries(page, settings):
     page.get_by_role("link", name="Sites", exact=True).click()
 
 
+def check_waf(page, settings):
+    def saved():
+        return json.loads(settings.read_text(encoding="utf-8"))
+
+    def save(editor):
+        editor.get_by_role("button", name="Save", exact=True).click()
+        expect(editor).to_have_count(0)
+
+    before = saved()
+    navigation = page.get_by_role("navigation")
+    navigation.get_by_role("link", name="Settings").click()
+    page.get_by_role("button", name="Edit global WAF").click()
+    editor = page.get_by_role("dialog", name="Edit global WAF")
+    expect(editor.get_by_label("WAF mode")).to_have_value("detect")
+    editor.get_by_label("Allowed HTTP methods").fill("GET\nHEAD")
+    paths = editor.get_by_label("Blocked paths")
+    paths.fill("missing-slash")
+    editor.get_by_role("button", name="Save", exact=True).click()
+    expect(paths).to_have_attribute("aria-invalid", "true")
+    assert saved() == before
+    paths.fill("/reports,archive")
+    editor.get_by_label("Blocked query names").fill("debug")
+    editor.get_by_label("Blocked header names").fill("X-Debug")
+    editor.get_by_label("URL bytes").fill("8192")
+    editor.get_by_label("Header bytes").fill("65536")
+    editor.get_by_label("Body bytes").fill("16777216")
+    save(editor)
+    policy = {"mode": "detect", "allowedMethods": ["GET", "HEAD"], "blockedPaths": ["/reports,archive"],
+              "blockedQueryNames": ["debug"], "blockedHeaderNames": ["X-Debug"],
+              "maxUrlBytes": 8192, "maxHeaderBytes": 65536, "maxBodyBytes": 16777216}
+    assert saved() == {**before, "waf": policy}
+    page.reload()
+    expect(page.get_by_text("Global policy · Detect only")).to_be_visible()
+    navigation.get_by_role("link", name="Accounts").click()
+    entry = page.locator("details").filter(has_text="Global WAF")
+    entry.locator("summary", has_text="WAF changes").click()
+    expect(entry.get_by_text("Global WAF", exact=True)).to_be_visible()
+
+    def request(expected):
+        url = f'http://127.0.0.1:{before["listen"]["httpPort"]}/private-marker?debug=private-value'
+        try:
+            urlopen(Request(url, headers={"Host": "other.example"}), timeout=10)
+        except HTTPError as error:
+            assert error.code == expected
+        else:
+            raise AssertionError("Expected a WAF block or the fixture's unavailable server")
+
+    # The unavailable server still produces a 502 in detection mode. The WAF itself returns 403.
+    request(502)
+    sites = navigation.get_by_role("link", name="Sites", exact=True)
+    sites.click()
+    site = page.get_by_role("dialog", name="Edit Other", exact=True)
+
+    def edit_site():
+        page.get_by_role("button", name="Edit Other", exact=True).click()
+        site.locator("summary", has_text="Web application firewall").click()
+
+    edit_site()
+    source = site.get_by_label("WAF policy", exact=True)
+    mode = site.get_by_label("WAF mode", exact=True)
+    expect(source).to_have_value("inherit")
+    source.select_option("site")
+    expect(mode).to_have_value("detect")
+    expect(site.get_by_label("Blocked paths")).to_have_value("/reports,archive")
+    mode.select_option("block")
+    site.locator("summary", has_text="Test access").click()
+    expect(site.get_by_text("does not evaluate WAF checks", exact=False)).to_be_visible()
+    save(site)
+    assert saved()["sites"][1]["waf"] == {**policy, "mode": "block"}
+    request(403)
+    navigation.get_by_role("link", name="Traffic", exact=True).click()
+    kind = page.get_by_label("Which requests")
+    kind.select_option("wafDetect")
+    rows = page.locator(".requests tbody tr")
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("WAF detection · Query parameter name (queryName)")
+    expect(rows).to_contain_text("Request details hidden")
+    expect(rows).to_contain_text("Failed (502)")
+    expect(rows).not_to_contain_text("private-")
+    kind.select_option("wafBlock")
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("WAF block · Query parameter name (queryName)")
+    expect(rows).not_to_contain_text("private-")
+    kind.select_option("all")
+    page.get_by_label("Denial reason").select_option("waf")
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("Blocked")
+
+    sites.click()
+    edit_site()
+    mode.select_option("off")
+    save(site)
+    page.reload()
+    expect(page.get_by_text("Site policy · Off", exact=True)).to_be_visible()
+    assert saved()["sites"][1]["waf"] == {**policy, "mode": "off"}
+    edit_site()
+    source.select_option("inherit")
+    save(site)
+    assert saved() == {**before, "waf": policy}
+    navigation.get_by_role("link", name="Settings").click()
+    page.get_by_label("Configuration file").set_input_files({
+        "name": "before.json", "mimeType": "application/json", "buffer": json.dumps(before).encode(),
+    })
+    page.get_by_role("button", name="Import JSON").click()
+    review = page.get_by_role("dialog", name="Replace active settings?")
+    expect(review).to_contain_text("Global WAF")
+    with page.expect_event("load"):
+        review.get_by_role("button", name="Replace settings").click()
+    assert saved() == before
+    sites.click()
+
+
 def check_country_groups(page, settings):
     def saved():
         return json.loads(settings.read_text(encoding="utf-8"))
@@ -704,6 +816,7 @@ def exercise(folder):
             check_shared_rule(page, settings)
             check_country_blocks(page, settings)
             check_site_countries(page, settings)
+            check_waf(page, settings)
             check_country_groups(page, settings)
             page.get_by_role("button", name="Sign out").click()
             page.get_by_label("Password", exact=True).fill(password)

@@ -18,6 +18,7 @@ Use only the workflows relevant to the request. Each entry lives under `.agents/
 | --- | --- |
 | `$hyproxy-feature` | Planning and delivering a change across multiple components |
 | `$hyproxy-proxy` | Request handling, forwarding, routing, access and failover |
+| `$hyproxy-waf` | Designing, implementing and reviewing web application firewall policies, inspection and security events |
 | `$hyproxy-country` | Trusted countries, groups, access previews, traffic by country and offline database updates |
 | `$hyproxy-config` | Settings, validation, versioning, recovery and synchronization |
 | `$hyproxy-admin` | Local admin API, sessions and embedded dashboard |

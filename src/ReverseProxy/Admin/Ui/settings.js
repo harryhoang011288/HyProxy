@@ -4,13 +4,15 @@ import { busy, Form, number, saving, toast } from './form.js';
 import { call, currentName, useKey } from './api.js';
 import { remember, save, state } from './state.js';
 import { configHistory } from './history.js';
+import { globalWaf } from './waf-editor.js';
 
 export const title = 'Settings';
 
 export function open(page) {
   const ports = h('div', { class: 'stack' });
   const sync = h('p', { role: 'status' });
-  fill(page, h('header', {}, h('h1', {}, title)), portForm(ports), logForm(), passwordForm(), countryDatabase(), about(), configHistory(sync));
+  const firewall = globalWaf();
+  fill(page, h('header', {}, h('h1', {}, title)), portForm(ports), firewall.element, logForm(), passwordForm(), countryDatabase(), about(), configHistory(sync));
 
   const drawPorts = drawWhenChanged(items => fill(ports, items.map(port => h('div', { class: 'answer' },
     icon(port.problem !== null ? 'error' : port.warning !== null || port.wanted !== port.open ? 'warning' : port.open === null ? 'off' : 'ok'),
@@ -18,6 +20,7 @@ export function open(page) {
       port.problem && `. ${port.problem} The proxy keeps trying.`, port.warning && `. ${port.warning}`)))));
   return () => {
     drawPorts(state.live.ports);
+    firewall.update();
     const { role, problem, countryDatabaseVerified, publisherProblem, publisherHeartbeatUtc } = state.live.sync;
     const labels = {
       standalone: 'This server manages its own settings.',

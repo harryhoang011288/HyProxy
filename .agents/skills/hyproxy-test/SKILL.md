@@ -18,6 +18,7 @@ For `-Suite DotNet`, select classes from `tests/ReverseProxy.Tests`. Omit `-Filt
 
 | Change | Focused checks |
 | --- | --- |
+| WAF inspection or enforcement | `WafConfigTests`, `WafTests`, `WafUploadTests`, `AdminPageTests` and `tests/ui/waf.test.mjs`. Follow `$hyproxy-waf` to verify mode changes and use the Browser suite for both editors |
 | Trusted countries, groups and database updates | `CountryTests`, `GroupTests`, `CommandLineTests` |
 | Follower compatibility and rollback | `ConfigStoreTests`, `CountryRecoveryTests` |
 | Configuration comparisons and confirmation | `SettingsComparisonTests`, `AdminPageTests` |
@@ -42,7 +43,7 @@ For sustained reload checks, `FullyQualifiedName~TrafficReloadTests` selects bot
 
 For a complete Windows candidate check follow [Development checks](../../../README.md#development-checks) and run `& .\tests\scripts\verify-windows.ps1 -ExpectedRevision $reviewedCommit` on a fresh, trusted checkout. This is the CI entry point. Record the full SHA and test package hashes with the logs. The script also exercises rejection of unsigned promotion. Signed approval and staging remain separate.
 
-- **Skill changes** — Run `python tests/skills/validate.py` with `tests/skills/requirements.txt` installed. Check the index, frontmatter, interface prompts and links. Exercise modified helpers separately using temporary data.
+- **Skill changes** — Run `python tests/skills/validate.py` with `tests/skills/requirements.txt` installed. It checks the index, frontmatter, interface prompts, local links and skill references in the README, skills and prompts. Exercise modified helpers separately using temporary data.
 - **Linux** — Use PowerShell 7.3+ for private recovery folders. Run `-Suite DotNet`, `-Suite JavaScript` and `-Suite Installer` separately. Use `-Suite LinuxTimeout` to reproduce the dedicated CI job. The full Linux .NET suite already includes this TCP backlog case. For diagnostics, `pwsh -NoProfile -File tests/scripts/diagnose.tests.ps1` exercises the offline and mocked fixtures. CLI validation needs `-ProxyPath` and Windows PowerShell coverage still requires Windows.
 - **Windows** — Run `pwsh -NoProfile -File $verify` for .NET, JavaScript, Windows PowerShell and Edge. The Installer suite uses Windows PowerShell 5.1 on Windows and PowerShell 7 on Linux. Real firewall policy and effective permissions require staging checks. The focused Browser suite rebuilds the embedded UI before starting an isolated proxy. Use `$hyproxy-release` for the separate packaging step. Windows skips the backlog case, so check Linux results for the same commit before claiming full coverage.
 

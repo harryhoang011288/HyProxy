@@ -116,7 +116,9 @@ public sealed class TrafficLog : IAsyncDisposable
         Field(record.Received.ToString(CultureInfo.InvariantCulture));
         Field(record.Sent.ToString(CultureInfo.InvariantCulture));
         Field(record.Milliseconds.ToString("0.0", CultureInfo.InvariantCulture));
-        Field(record.Detail);
+        // Keep the CSV schema. A detection can accompany any forwarding outcome, including a backend error.
+        var action = record.DenialReason == TrafficDenial.Waf ? "block" : "detect";
+        Field(record.WafRule is { } rule ? $"WAF {action} {rule}" : record.Detail);
         Field(record.Country ?? "");
         Field(record.DenialReason is { } reason ? System.Text.Json.JsonNamingPolicy.CamelCase.ConvertName(reason.ToString()) : "");
         return line.ToString();

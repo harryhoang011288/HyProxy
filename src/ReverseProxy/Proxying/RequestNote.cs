@@ -19,6 +19,10 @@ internal sealed class RequestNote(ConfigSnapshot snapshot)
 
     public string Detail { get; set; } = "";
     public TrafficDenial? DenialReason { get; set; }
+    public string? WafRule { get; set; }
+
+    /// <summary>Detection-only check against bytes read while forwarding an unknown-length body.</summary>
+    public int DetectBodyLimit { get; set; }
     public string Site { get; set; } = "";
     public string Server { get; set; } = "";
 
