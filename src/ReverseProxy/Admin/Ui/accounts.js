@@ -18,6 +18,8 @@ export function open(page) {
         h('header', {}, h('h2', {}, 'Administrators'),
           owner && h('button', { type: 'button', class: 'primary', onclick: () => add(refresh) }, 'Add account')),
         h('p', {}, 'Signed in as ', h('strong', {}, current), '. Change your password in ', h('a', { href: '#settings' }, 'Settings'), '.'),
+        owner && names.length === 1 && h('p', { class: 'problem', role: 'status' },
+          'Only the built-in account exists. Add a separate account for each administrator so changes can be traced.'),
         h('p', { class: 'quiet-text' }, 'All administrators can edit proxy settings and view traffic. Only admin can add and remove accounts.'),
         h('table', { class: 'with-buttons' }, h('tbody', {}, names.map(name => h('tr', {},
           h('td', { class: 'wrap' }, name),

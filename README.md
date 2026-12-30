@@ -388,6 +388,8 @@ The proxy writes important events to the Windows *Application* log under the sou
 | 112 | Another program uses the same port on one of the server's addresses |
 | 120 | The settings were changed |
 | 121 | The settings file has a mistake; the last good settings stay in use |
+| 122, 123 | Publisher heartbeat unhealthy, fresh matching heartbeat restored |
+| 124, 125 | Settings synchronization failed, synchronization recovered |
 | 200, 201 | **A server is down**, a server is up again |
 | 210 | A site asks for Windows sign-in |
 | 211 | A server address leads back to the proxy itself |
@@ -395,7 +397,64 @@ The proxy writes important events to the Windows *Application* log under the sou
 | 301 | **A certificate expires soon** |
 | 302 | A certificate can't be used, for example because its key can't be read |
 | 400, 401, 402 | Sign-in to the admin page, wrong password, password changed |
+| 403 | Named administrator created or removed |
+| 404 | Local administrator audit history cannot be read or written |
+| 405 | Administrator and action for a committed dashboard save, import or restore |
 | 500 | The traffic log can't be written |
+| 501 | Traffic log records dropped because the queue filled, summarized each minute and on shutdown |
+
+### Collect events and test the alert route
+
+Run the helper on each Windows node from the trusted source checkout under an identity that can query the service and read the Application log. Start with a synthetic alert. It produces one JSON report marked `Test` and makes no service or event log calls.
+
+```powershell
+& .\scripts\check-monitoring.ps1 -TestAlert | ConvertTo-Json -Depth 4
+& .\scripts\check-monitoring.ps1 -LookbackMinutes 5 -MaxEvents 1000 | ConvertTo-Json -Depth 4
+```
+
+Use your monitoring agent to run the second command every minute. Attach the node identity and route the output through your existing alert rules. The script sends nothing itself. Have the duty team acknowledge a test through that same route. Record the node, time sent, time received and acknowledgement. Verify collection on staging separately by matching an approved settings edit to events 120 and 405 and confirming a service stop and restart.
+
+- Alert on missing polls, a non-running service, `Complete = false` or `Alerts > 0`. Resolve truncated reads by increasing the limit or shortening the interval. Schedule overlap so a delayed poll does not leave a gap.
+- `Alerts` counts flagged categories. Each summary includes the event ID, count, latest UTC time and last record ID. Deduplicate overlapping windows by node, event ID and last record ID. Keep incidents open until recovery has been confirmed. An old failure can age out of the window while the fault persists.
+- Summaries omit operator names, messages and settings. Review changes and sign-ins against approved work. Keep restricted Windows Event Forwarding or equivalent retention for the original records, including successful changes. Investigate unexpected account changes and repeated failed sign-ins.
+- For [shared settings](docs/sync.md#monitor-publisher-health), watch 122/123 independently of 124/125. A readable export can outlast the publisher. Compare the shared export fingerprint and country database after recovery. Monitor each service independently.
+
+### Review each node against an approved plan
+
+As the built-in `admin`, open **Accounts** on each node. Create one local account per operator. Test each sign-in, reserve the built-in account for account management and recovery, and remove departed users. Keep a protected roster outside synchronized settings. In the review plan list all named administrators and omit `admin`. The check compares local enrollment with this roster. It cannot establish who uses an account.
+
+Agree the following with each site's owner before rollout. Include every configured site once, including sites temporarily switched off. Record the decision, reviewer and review date with the approved plan.
+
+- Estimate the busiest minute for clients sharing a direct address, including NAT and failover. Multiply `clientsPerAddress` by `requestsPerClient` to size demand on a single node. The configured `requestsPerMinute` must cover that demand.
+- Multiply the per-address limit by `proxyCount` to check the combined allowance against the approved `groupCeiling` per address per UTC minute. This assumes the same quota on every proxy. Check each node. Counters are independent and reset on restart. A strict shared quota requires a separate enforcement point.
+- For an approved unlimited site use zero and a nonempty `exception` reference in place of `groupCeiling`. Set `maxReload503sPerMinute` explicitly even with an exception. Use representative traffic and service objectives. The sample numbers below are illustrative.
+
+Use the approved SHA-256 of the exact per-node `config.json` bytes, including local listeners, and the approved country database fingerprint from the release or update record. Replace both placeholders before use. Store this plan separately from the settings it checks.
+
+```json
+{
+  "configSha256": "<approved 64 hex digits>",
+  "countrySha256": "<approved 64 hex digits>",
+  "administrators": ["alex", "sam"],
+  "sites": [
+    { "name": "portal", "requestsPerMinute": 120, "clientsPerAddress": 4, "requestsPerClient": 30,
+      "proxyCount": 2, "groupCeiling": 240, "maxReload503sPerMinute": 1 },
+    { "name": "mail", "requestsPerMinute": 0, "clientsPerAddress": 1, "requestsPerClient": 10,
+      "proxyCount": 2, "exception": "EX-123", "maxReload503sPerMinute": 0 }
+  ]
+}
+```
+
+Review on the node using a trusted executable and protected local paths. Use a dedicated sample directory with closed, current-format `traffic-*.csv` files from one node and one settings revision. Include every numbered part and complete minutes, with traffic for each enabled site. Check events 500 and 501 and the dashboard for missing rows. Keep account files on the node. The command reads the local enrollment files and settings without changing them, attempting a sign-in or sending traffic.
+
+```powershell
+.\ReverseProxy.exe review-operations --data C:\ProgramData\ReverseProxy --plan C:\Review\approved.json --traffic C:\Review\sample
+if ($LASTEXITCODE -ne 0) { throw 'Review the node, sample and approved plan before sign-off.' }
+```
+
+A successful comparison returns JSON and exits 0. Exit 1 indicates drift, an exceeded budget or invalid evidence. Exit 2 indicates incorrect command usage. `planRow` counts sites from 1 in plan order. The report omits names, addresses, request paths and exception text. It compares files on disk. Confirm the running version, active policy and country fingerprint separately. A sample alone cannot establish completeness or which policy was active.
+
+**Traffic** separates reload 503s from failed deliveries. CSV result `reloading` indicates a settings change interrupted routing before dispatch. The review combines parts by request start time in fixed UTC minutes, including older `serverError` rows with the exact reload detail. A forwarded IIS 503 counts under `backend503s`. A proxy 429 counts under `throttled`. A reload before a site can be identified triggers review under `unattributedReload503s`. Investigate these separately. Avoid repeated edits while tracing an interruption.
 
 ## Good to know
 
@@ -462,7 +521,7 @@ pwsh -NoProfile -File .agents/skills/hyproxy-test/scripts/verify.ps1
 
 The verification script runs Release tests, Node tests, PowerShell tests and an Edge smoke test against a temporary loopback service. The PowerShell tests simulate upgrade and rollback failures and certificate enrollment using isolated folders and test doubles. To focus on one area, append `-Suite JavaScript`, `-Suite Browser`, `-Suite PowerShell` or `-Suite DotNet -Filter 'FullyQualifiedName~RoutingTests'`. CI runs `-Suite LinuxTimeout` separately on Linux for the TCP backlog test that Windows skips.
 
-Use `-Suite Installer` on Windows or Linux (PowerShell 7.3+) for offline package, permission, installation, IIS rule, share, enrollment, recovery and historical log checks. The fixtures leave host services, firewalls, shares and machine certificates untouched.
+Use `-Suite Installer` on Windows or Linux (PowerShell 7.3+) for offline package, permission, installation, IIS rule, share, enrollment, recovery, historical log and event collector checks. The fixtures leave host services, firewalls, shares and machine certificates untouched.
 
 The suite includes two four-client loopback runs. One checks header consistency during repeated edits. The other alternates site and global country checks while keeping a protected path closed. It verifies backend dispatch counts, denial reasons, group membership and unknown-country totals. To measure longer runs in isolation, set `HYPROXY_LOAD_SECONDS` to 3–300 seconds per test.
 

@@ -17,6 +17,8 @@ The default reads the standard data folder, service status, service-owned listen
 
 The backup summary counts names recognized by `ConfigHistory`, excluding reparse points. `LatestUtc` is the latest file modification time. Neither the count nor the timestamp establishes that a backup is valid.
 
+For a local [monitoring check](../../../README.md#collect-events-and-test-the-alert-route), use `& .\scripts\check-monitoring.ps1 -LookbackMinutes 5 | ConvertTo-Json -Depth 4`. A failed or truncated query requires investigation. Use `-TestAlert` only for a synthetic collector report. For [plan comparisons](../../../README.md#review-each-node-against-an-approved-plan) use a trusted matching executable, approved per-node plan and closed CSV parts. Keep credential files on the node.
+
 ## Trace public requests
 
 Compare the **Traffic** result, denial reason and destination with the time of the incident. A forwarded response can carry the same status as a proxy failure. Use the directly connected client address observed by HyProxy. Forwarded headers do not identify the peer for access checks.
@@ -34,10 +36,10 @@ Use **Access → Try it out** to compare current policy with the incident. The p
 | --- | --- |
 | Startup failure or port unavailable | Compare listener ports with Settings on this instance. Events 111 and 112 indicate bind failures and shared ports. Without a service process ID the helper reports `NotQueried` for listeners. The admin listener belongs on loopback. |
 | 502 | Compare the destination and timestamp with Sites health, events 200/201 and existing backend records. Look for DNS errors, a refused backend connection, certificate name or trust failures, or unsupported Windows sign-in (event 210). Legacy `acceptAnyCertificate` settings leave verification enabled. |
-| 503 | Check for a routing revision change during reload, an unavailable HTTPS listener during redirect, or all destinations switched off. Unhealthy but enabled servers can still receive requests when all eligible servers appear down. |
+| 503 | Separate `reloading` from forwarded 503 responses. Check for a routing revision change during reload, an unavailable HTTPS listener during redirect, or all destinations switched off. Unhealthy but enabled servers can still receive requests when all eligible servers appear down. |
 | TLS or renewal | Compare the requested host with Certificates and events 300 through 302. The service uses Local Computer > Personal. Check validity and key access under the service identity. |
-| Stale settings | Check events 120/121, dashboard notices and publisher or follower status against [the sync guide](../../../docs/sync.md). A last-good file can keep the proxy running. A manifest or fingerprint mismatch can leave followers serving cached settings with local ports. |
+| Stale settings | Check settings events 120/121, heartbeat transitions 122/123 and sync errors or recovery 124/125, dashboard notices and publisher or follower status against [the sync guide](../../../docs/sync.md). A last-good file can keep the proxy running. A manifest or fingerprint mismatch can leave followers serving cached settings with local ports. |
 | Country mismatches | Compare the active fingerprints in Settings → Country database on each proxy. A trusted matching `ReverseProxy.exe country-db --data <folder>` reports data for the next start. A damaged override at startup makes all enabled country checks deny access and suspends sync. |
-| Missing logs | Check event 500, logging settings, retention and numbered CSV parts. Dashboard history resets on restart. CSV timestamps alone cannot establish traffic loss. |
+| Missing logs | Check write failure 500 and queue overflow 501, logging settings, retention and numbered CSV parts. Dashboard history resets on restart. CSV timestamps alone cannot establish traffic loss. |
 
 Use [the operator guide](../../../README.md) for event meanings. Report observed facts, unavailable checks, likely cause and the smallest next step. Keep credentials, raw events, traffic rows, client addresses, request URLs, headers and private configuration out of the report. Older CSV files may contain query values. Use an existing authorized session for dashboard checks. Diagnosis alone does not authorize changing settings or country data, restarting services, testing remote destinations or enrolling certificates.

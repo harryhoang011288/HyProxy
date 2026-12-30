@@ -20,6 +20,8 @@ Map the user action to its page module in `src/ReverseProxy/Admin/Ui`, the reque
 - Check sign-in and current-password attempts together. Five consecutive failures lock one account for a minute. Success or 15 minutes without a failure clears the count. The proxy permits 30 password checks per rolling minute across all names.
 - For dashboard saves, imports and restores, record country and group changes from committed snapshots via `AccountApi.RecordSettingsChange`. Check that previews, cancellations and failed writes leave no change entry. Keep passwords, bodies, session keys and failed sign-in names out of logs.
 
+Monitor the Settings page for independent sync and heartbeat errors. Exercise the Accounts reminder with just the built-in account, then add and remove a temporary named operator. Verify events 403 and 405 only follow committed changes. Check that audit read or write failures raise 404 without including raw history. Verify separate reload 503 counters, filters and chart labels in the browser smoke test.
+
 ## Handle edits
 
 - Use `form.js` for server field errors. Capture affected sections with `remember` and save a clone through `state.js`. An ordinary edit may refresh and retry once after HTTP 409 if the session and those sections are unchanged. Discard stale polls and publish live data with matching settings. Exercise follower mode and interrupted responses.

@@ -145,7 +145,10 @@ public sealed class CountryTrafficReloadTests(ITestOutputHelper output)
         Assert.Equal(successes, forwarded);
         Assert.True(successes > 0 && denied > 0);
         await Eventually.TrueAsync(() => monitor.After(0, 1).Single().Id == successes + denied + reloading);
-        Assert.Equal(new TrafficCountryCount(null, successes, denied), Assert.Single(monitor.Metrics().Live.Countries));
+        var live = monitor.Metrics().Live;
+        Assert.Equal(new TrafficCountryCount(null, successes, denied), Assert.Single(live.Countries));
+        Assert.Equal(reloading, live.Reloading);
+        Assert.Equal(0, live.Counts.Sum(bucket => bucket.Failed));
 
         double Percentile(double fraction) => TrafficReloadCollection.Percentile(latency, successes, fraction);
 

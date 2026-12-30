@@ -354,7 +354,11 @@ public sealed class ConfigStore : IDisposable
     public async Task WatchAsync()
     {
         var token = _stopping.Token;
-        var local = _sync.IsFollower ? Task.CompletedTask : ConfigWatcher.RunAsync(LookForChanges, token);
+        var local = ConfigWatcher.RunAsync(() =>
+        {
+            if (_sync.Enabled) { _sync.CheckHeartbeatAge(); }
+            LookForChanges();
+        }, token);
         if (_sync.Enabled)
         {
             // Disconnecting a network drive can block file operations past the service shutdown deadline.

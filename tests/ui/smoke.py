@@ -493,11 +493,33 @@ def check_dashboard(page):
     idle = page.wait_for_event("request", predicate=live)
     assert "x-hyproxy-activity" not in idle.headers
 
+    expect(page.get_by_role("img", name="Requests per 10 seconds")).to_have_accessible_name(
+        "Requests per 10 seconds: answered 0, blocked 0, failed 0, reload 503s 0. Use the arrow keys to read single values.")
     period.get_by_role("radio", name="1 hour").check()
     expect(page.get_by_role("img", name="Requests per 60 seconds")).to_be_visible()
     page.keyboard.press("ArrowRight")
     expect(period.get_by_role("radio", name="24 hours")).to_be_checked()
     expect(page.get_by_role("img", name="Requests per 900 seconds")).to_be_visible()
+
+    # Use a single synthetic poll so the display check does not rely on a routing race.
+    def two_503s(route):
+        response = route.fetch()
+        data = response.json()
+        common = dict(time=data["now"], method="GET", host="intranet.example", path="/", status=503,
+                      client="127.0.0.1", detail="", site="Intranet", received=0, sent=0, milliseconds=1)
+        data["requests"] = [dict(common, id=1, result="reloading", server=""),
+                            dict(common, id=2, result="forwarded", server="http://127.0.0.1:1")]
+        route.fulfill(response=response, json=data)
+
+    page.route("**/api/live?*", two_503s, times=1)
+    which = page.get_by_label("Which requests")
+    which.select_option("reloading")
+    expect(page.get_by_text("Reload (503)", exact=True)).to_be_visible()
+    expect(page.get_by_text("503 from server", exact=True)).to_have_count(0)
+    which.select_option("failed")
+    expect(page.get_by_text("Reload (503)", exact=True)).to_have_count(0)
+    expect(page.get_by_text("503 from server", exact=True)).to_be_visible()
+    which.select_option("all")
     page.get_by_role("button", name="Pause").click()
     page.get_by_role("button", name="Continue").click()
 
@@ -517,6 +539,41 @@ def check_dashboard(page):
     page.set_viewport_size(desktop)
     page.emulate_media(color_scheme="light")
     expect(page.get_by_role("link", name="Sites", exact=True)).to_have_attribute("aria-current", "page")
+
+
+def check_operator_monitoring(page):
+    page.locator("nav").get_by_text("Accounts").click()
+    expect(page.get_by_text("Audit history", exact=True)).to_be_visible()
+    reminder = page.get_by_text("Only the built-in account exists.", exact=False)
+    expect(reminder).to_be_visible()
+    page.get_by_role("button", name="Add account").click()
+    dialog = page.get_by_role("dialog", name="Add administrator")
+    dialog.get_by_label("Account name", exact=True).fill("duty.test")
+    password = secrets.token_urlsafe(24)
+    dialog.get_by_label("Password", exact=True).fill(password)
+    dialog.get_by_label("Repeat password", exact=True).fill(password)
+    dialog.get_by_role("button", name="Save").click()
+    expect(page.get_by_text("Created administrator duty.test", exact=True)).to_be_visible()
+    expect(reminder).to_have_count(0)
+    page.get_by_role("button", name="Remove duty.test").click()
+    page.get_by_role("button", name="Remove account").click()
+    expect(reminder).to_be_visible()
+
+    page.locator("nav").get_by_text("Settings").click()
+
+    # A successful settings read and a stale publisher are independent signals.
+    def stale_publisher(route):
+        response = route.fetch()
+        data = response.json()
+        data["sync"] = dict(role="follower", problem=None, countryDatabaseVerified=True,
+                            publisherProblem="Publisher heartbeat is stale.", publisherHeartbeatUtc=data["now"])
+        route.fulfill(response=response, json=data)
+
+    page.route("**/api/live?*", stale_publisher, times=1)
+    status = page.get_by_role("status").filter(has_text="Publisher heartbeat is stale.")
+    expect(status).to_contain_text("Country database matches the publisher.")
+    expect(status).to_contain_text("Last publisher heartbeat")
+    expect(page.get_by_text("This server manages its own settings.")).to_be_visible()
 
 
 def exercise(folder):
@@ -609,9 +666,7 @@ def exercise(folder):
             page.get_by_label("Find requests").clear()
             expect(request).to_be_visible()
 
-            page.locator("nav").get_by_text("Accounts").click()
-            expect(page.get_by_text("Audit history", exact=True)).to_be_visible()
-            page.locator("nav").get_by_text("Settings").click()
+            check_operator_monitoring(page)
             database = page.locator("section").filter(has=page.get_by_role("heading", name="Country database"))
             expect(database).to_contain_text("Bundled")
             expect(database).to_contain_text("SHA-256")

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using ReverseProxy.Access;
 using ReverseProxy.Admin;
 using ReverseProxy.Config;
 using ReverseProxy.Traffic;
@@ -29,6 +30,117 @@ public sealed class CommandLineTests : IDisposable
         var error = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync(TestContext.Current.CancellationToken);
         return (process.ExitCode, await output, await error);
+    }
+
+    [Fact]
+    public async Task Operations_review_enforces_local_roster_quotas_and_reload_budgets_across_csv_parts()
+    {
+        var owner = new AdminPassword(_folder.Paths);
+        owner.Set(TestProxy.Password);
+        Assert.True(new AdminAccounts(owner).Add("operator-test", "only for this test"));
+        const string server = "http://127.0.0.1:8123";
+        var settings = new ProxyConfig
+        {
+            Sites = [TestProxy.Site("portal", server) with { RequestsPerMinute = 120 }, TestProxy.Site("mail", server)],
+        };
+        var bytes = ConfigJson.Write(settings);
+        File.WriteAllBytes(_folder.Paths.Config, bytes);
+        var plan = new
+        {
+            configSha256 = Convert.ToHexString(SHA256.HashData(bytes)),
+            countrySha256 = CountryDatabase.Version.Sha256,
+            administrators = new[] { "Operator-Test" },
+            sites = new object[]
+            {
+                new { name = "portal", requestsPerMinute = 120, clientsPerAddress = 4, requestsPerClient = 30,
+                    proxyCount = 2, groupCeiling = 240, maxReload503sPerMinute = 1 },
+                new { name = "mail", requestsPerMinute = 0, clientsPerAddress = 1, requestsPerClient = 10,
+                    proxyCount = 1, exception = "private-ticket", maxReload503sPerMinute = 0 },
+            },
+        };
+        var file = Path.Combine(_folder.Path, "site plan.json");
+        var original = JsonSerializer.Serialize(plan);
+        File.WriteAllText(file, original);
+        var logs = Directory.CreateDirectory(_folder.Paths.TrafficLogs).FullName;
+        var first = Path.Combine(logs, "traffic-2026-12-29.csv");
+        var second = Path.Combine(logs, "traffic-2026-12-29-2.csv");
+        var time = new DateTimeOffset(2026, 12, 29, 12, 0, 1, TimeSpan.Zero);
+        var reload = new TrafficRecord
+        {
+            Client = "127.0.0.2", Site = "portal", Time = time, Method = "GET", Path = "/private,example",
+            Result = TrafficResult.Reloading, Status = 503,
+        };
+        string Part(TrafficRecord record) => TrafficLog.Format(record);
+        File.WriteAllLines(first, [TrafficLog.Header, Part(reload),
+            Part(reload with { Site = "mail", Result = TrafficResult.Forwarded, Server = server }),
+            Part(reload with { Result = TrafficResult.Blocked, Status = 429, DenialReason = TrafficDenial.RateLimit })]);
+        var later = reload with { Time = time.AddMinutes(1) };
+        File.WriteAllLines(second, [TrafficLog.Header, Part(later)]);
+        var command = $"review-operations --plan \"{file}\" --traffic \"{logs}\"";
+        async Task<JsonNode> ReviewAsync(bool success)
+        {
+            var result = await RunAsync(command);
+            Assert.True(result.Code == (success ? 0 : 1), result.Error);
+            Assert.Empty(result.Error);
+            Assert.DoesNotContain("operator-test", result.Output, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("private", result.Output);
+            Assert.DoesNotContain("127.", result.Output);
+            var report = JsonNode.Parse(result.Output)!;
+            Assert.Equal(success, (bool)report["passed"]!);
+            return report;
+        }
+
+        var results = (await ReviewAsync(true))["sites"]!;
+        Assert.Equal(2, (int)results[0]!["reload503s"]!);
+        Assert.Equal(1, (int)results[0]!["peakReload503sPerMinute"]!);
+        Assert.Equal(120, (int)results[0]!["demand"]!);
+        Assert.Equal(240, (int)results[0]!["groupLimit"]!);
+        Assert.Equal(1, (int)results[0]!["throttled"]!);
+        Assert.Equal(1, (int)results[1]!["backend503s"]!);
+        Assert.True((bool)results[1]!["exception"]!);
+        Assert.Null(results[1]!["groupLimit"]);
+
+        // A different local offset can still mean the same UTC minute, even in another part.
+        File.WriteAllLines(second, [TrafficLog.Header, Part(reload with
+        {
+            Time = time.AddSeconds(30).ToOffset(TimeSpan.FromHours(2)), Result = TrafficResult.ServerError,
+            Detail = "Site settings changed during routing",
+        })]);
+        Assert.False((bool)(await ReviewAsync(false))["sites"]![0]!["withinBudget"]!);
+        File.WriteAllLines(second, [TrafficLog.Header, Part(later with { Site = "" })]);
+        Assert.Equal(1, (int)(await ReviewAsync(false))["unattributedReload503s"]!);
+        File.Delete(second);
+
+        var changed = JsonNode.Parse(original)!;
+        changed["sites"]![0]!["clientsPerAddress"] = 5;
+        File.WriteAllText(file, changed.ToJsonString());
+        Assert.False((bool)(await ReviewAsync(false))["sites"]![0]!["capacityOk"]!);
+        changed["sites"]![0]!["clientsPerAddress"] = 4;
+        changed["sites"]![0]!["groupCeiling"] = 239;
+        changed["countrySha256"] = new string('0', 64);
+        changed["administrators"]![0] = "unexpected";
+        File.WriteAllText(file, changed.ToJsonString());
+        var drift = await ReviewAsync(false);
+        Assert.False((bool)drift["sites"]![0]!["capacityOk"]!);
+        Assert.False((bool)drift["countryMatches"]!);
+        Assert.False((bool)drift["administratorsMatch"]!);
+
+        changed["sites"]![1]!.AsObject().Remove("exception");
+        File.WriteAllText(file, changed.ToJsonString());
+        Assert.Contains("Invalid plan", (await RunAsync(command)).Error);
+        File.WriteAllText(file, original);
+        File.WriteAllLines(second, [TrafficLog.Header, Part(later).Replace("reloading", "private-typo")]);
+        var invalid = await RunAsync(command);
+        Assert.Equal((1, ""), (invalid.Code, invalid.Output));
+        Assert.DoesNotContain("private", invalid.Error);
+        File.Delete(second);
+        File.Delete(_folder.Paths.Password);
+        File.WriteAllBytes(_folder.Paths.Config, ConfigJson.Write(settings with { Sites = [TestProxy.Site("portal", server), settings.Sites[1]] }));
+        var different = await ReviewAsync(false);
+        Assert.False((bool)different["configMatches"]!);
+        Assert.False((bool)different["sites"]![0]!["quotaMatches"]!);
+        Assert.False((bool)different["administratorsMatch"]!);
+        Assert.Equal(2, (await RunAsync("review-operations")).Code);
     }
 
     [Fact]

@@ -79,7 +79,7 @@ public sealed class ProxyServer : IAsyncDisposable
             await Proxy.StartAsync(cancellationToken);
             _adminStarting = true;
             await _adminApp.StartAsync(cancellationToken);
-            _background = Task.WhenAll(Store.WatchAsync(), Certificates.WatchAsync(), RemindOfExpiryAsync());
+            _background = Task.WhenAll(Store.WatchAsync(), Certificates.WatchAsync(), RemindOfExpiryAsync(), ReportTrafficLossAsync());
         }
         catch
         {
@@ -152,6 +152,34 @@ public sealed class ProxyServer : IAsyncDisposable
         Https.Set(Port.EndPointFor(listen.Address, listen.HttpsPort));
         _admin.Set(new IPEndPoint(IPAddress.Loopback, listen.AdminPort));
         _adminIpv6.Set(new IPEndPoint(IPAddress.IPv6Loopback, listen.AdminPort));
+    }
+
+    // Report loss off the request path, even if the writer itself is stuck. Include the final partial minute.
+    private async Task ReportTrafficLossAsync()
+    {
+        long reported = 0;
+        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1), _time);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_stopping.Token))
+            {
+                Report();
+            }
+        }
+        catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
+        {
+            Report();
+        }
+
+        void Report()
+        {
+            var total = TrafficLog.Dropped;
+            if (total > reported)
+            {
+                _log.LogWarning(AppEvents.TrafficDropped, "The traffic log queue filled. {Count} more records were dropped.", total - reported);
+                reported = total;
+            }
+        }
     }
 
     /// <summary>Writes to the event log once a day while a certificate that is in use is about to expire.</summary>

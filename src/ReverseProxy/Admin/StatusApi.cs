@@ -21,7 +21,7 @@ internal sealed class StatusApi(ProxyServer server, TimeProvider time)
             server.Monitor.InProgress,
             snapshot.Version,
             Sync = server.Store.SyncStatus,
-            Metrics = new { Live = new { metrics.Live.Countries }, metrics.Hour, metrics.Day },
+            Metrics = new { Live = new { metrics.Live.Countries, metrics.Live.Reloading }, metrics.Hour, metrics.Day },
             History = metrics.Live.Counts,
             Requests = server.Monitor.After(after, MaxRequests),
             Refused = server.Refused.Latest(snapshot.Active.AllowedClients.Contains, 8),

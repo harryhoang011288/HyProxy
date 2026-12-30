@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using ReverseProxy.Config;
+using ReverseProxy.Hosting;
 using ReverseProxy.Traffic;
 
 namespace ReverseProxy.Tests;
@@ -235,6 +236,20 @@ public sealed class TrafficLogTests : IDisposable
         }
 
         Assert.False(Directory.Exists(_folder.Paths.TrafficLogs));
+    }
+
+    [Fact]
+    public async Task A_full_queue_reports_dropped_records_once_when_stopped_before_the_first_minute()
+    {
+        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig(), prepare: folder =>
+            File.WriteAllText(Path.Combine(folder.FullName, "logs"), "simulated unavailable folder"));
+        var row = new TrafficRecord { Time = DateTimeOffset.UtcNow, Client = "127.0.0.1", Result = TrafficResult.Forwarded };
+        for (var i = 0; i < 51_000; i++) { proxy.Server.TrafficLog.Add(row); }
+        Assert.True(proxy.Server.TrafficLog.Dropped > 0);
+        await proxy.StopAsync();
+        var events = proxy.Server.Events.Latest;
+        Assert.Contains(events, item => item.Id == AppEvents.TrafficLogFailed.Id);
+        Assert.Single(events, item => item.Id == AppEvents.TrafficDropped.Id);
     }
 
     [Fact]

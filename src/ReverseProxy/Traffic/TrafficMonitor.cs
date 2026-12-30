@@ -143,6 +143,9 @@ public sealed class TrafficMonitor(TimeProvider time)
                 case TrafficResult.Blocked or TrafficResult.Refused or TrafficResult.NoSite:
                     slice.Blocked++;
                     break;
+                case TrafficResult.Reloading:
+                    slice.Reloading++;
+                    break;
                 default:
                     slice.Failed++;
                     break;
@@ -160,7 +163,7 @@ public sealed class TrafficMonitor(TimeProvider time)
         {
             var history = new TrafficCount[size];
             var totals = new CountryCounter[CountryIndexes.Count + 1];
-            long bytes = 0, requests = 0;
+            long bytes = 0, requests = 0, reloading = 0;
             double duration = 0;
             for (var i = 0; i < size; i++)
             {
@@ -171,9 +174,10 @@ public sealed class TrafficMonitor(TimeProvider time)
                     slice = default;
                 }
 
-                history[i] = new TrafficCount(number * seconds, slice.Ok, slice.Blocked, slice.Failed);
+                history[i] = new TrafficCount(number * seconds, slice.Ok, slice.Blocked, slice.Failed, slice.Reloading);
                 bytes += slice.Bytes;
                 requests += slice.Requests;
+                reloading += slice.Reloading;
                 duration += slice.Duration;
                 if (slice.Countries is { } countries)
                 {
@@ -194,7 +198,7 @@ public sealed class TrafficMonitor(TimeProvider time)
                 }
             }
 
-            return new TrafficWindow(history, bytes, requests, requests == 0 ? 0 : duration / requests, counts);
+            return new TrafficWindow(history, bytes, requests, reloading, requests == 0 ? 0 : duration / requests, counts);
         }
     }
 
@@ -202,7 +206,7 @@ public sealed class TrafficMonitor(TimeProvider time)
     {
         public long Number, Bytes, Requests;
         public double Duration;
-        public int Ok, Blocked, Failed;
+        public int Ok, Blocked, Failed, Reloading;
         public CountryCounter[]? Countries;
 
         public void CountCountry(int index, bool denied)
@@ -227,8 +231,8 @@ public sealed class TrafficMonitor(TimeProvider time)
 
 internal sealed record TrafficCountryCount(string? Country, long Allowed, long Denied);
 internal sealed record TrafficMetrics(TrafficWindow Live, TrafficWindow Hour, TrafficWindow Day);
-internal sealed record TrafficWindow(TrafficCount[] Counts, long Bytes, long Requests, double MeanMilliseconds,
+internal sealed record TrafficWindow(TrafficCount[] Counts, long Bytes, long Requests, long Reloading, double MeanMilliseconds,
     IReadOnlyList<TrafficCountryCount> Countries);
 
 /// <param name="Start">Start of the bucket, in Unix seconds.</param>
-public readonly record struct TrafficCount(long Start, int Ok, int Blocked, int Failed);
+public readonly record struct TrafficCount(long Start, int Ok, int Blocked, int Failed, int Reloading = 0);
