@@ -9,7 +9,7 @@ using ReverseProxy.Config;
 namespace ReverseProxy.Waf;
 
 /// <summary>A stable rule identifier and the response to use only in blocking mode.</summary>
-internal readonly record struct WafMatch(string Rule, int Status = StatusCodes.Status403Forbidden)
+internal readonly record struct WafMatch(string Rule, int Status = StatusCodes.Status403Forbidden, int? Score = null)
 {
     public static readonly WafMatch BodySize = new("bodySize", StatusCodes.Status413PayloadTooLarge);
 }
@@ -21,6 +21,7 @@ internal sealed class RequestInspector(WafSettings policy)
     private readonly PathPattern[] _paths = [.. policy.BlockedPaths.Select(path => new PathPattern(path))];
     private readonly FrozenSet<string> _query = policy.BlockedQueryNames.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
+    public AdvancedInspector? Advanced { get; } = policy.Advanced is { } advanced ? new(advanced) : null;
     public bool Blocking => policy.Mode == WafMode.Block;
     public int BodyLimit => policy.MaxBodyBytes;
 
@@ -88,7 +89,7 @@ internal sealed class RequestInspector(WafSettings policy)
         return null;
     }
 
-    private static bool ValidEscapes(ReadOnlySpan<char> name)
+    internal static bool ValidEscapes(ReadOnlySpan<char> name)
     {
         while (name.IndexOf('%') is >= 0 and var start)
         {

@@ -29,28 +29,82 @@ internal sealed partial class ProxyPipeline
             return inspector.Blocking ? Reject(context, match) : next(context);
         }
 
-        if (inspector.BodyLimit > 0 && context.Request.ContentLength is null
-            && context.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody == true
-            && context.Features.Get<IHttpExtendedConnectFeature>()?.IsExtendedConnect != true)
+        var canReadBody = context.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody == true
+            && context.Features.Get<IHttpExtendedConnectFeature>()?.IsExtendedConnect != true;
+        if (canReadBody && inspector.Advanced is { Budget: > 0 } advanced)
+        {
+            return inspector.Blocking
+                ? CheckUploadAsync(context, next, note, inspector)
+                : ObserveUploadAsync(context, next, note, inspector.BodyLimit, advanced);
+        }
+
+        if (canReadBody && inspector.BodyLimit > 0 && context.Request.ContentLength is null)
         {
             if (inspector.Blocking)
             {
-                return CheckUploadAsync(context, next, note, inspector.BodyLimit);
+                return CheckUploadAsync(context, next, note, inspector);
             }
 
-            // Observe the normal forwarding stream. A detection must never delay dispatch for a body read.
             note.DetectBodyLimit = inspector.BodyLimit;
+        }
+
+        return DecideAsync(context, next, note, inspector, null);
+    }
+
+    private async Task ObserveUploadAsync(HttpContext context, RequestDelegate next, RequestNote note, int limit, AdvancedInspector advanced)
+    {
+        // Observe the normal forwarding stream. Never hold up dispatch waiting for a body in detection mode.
+        using var capture = BodyInspector.StartDetection(context, advanced.Budget, limit);
+        try
+        {
+            await next(context);
+        }
+        finally
+        {
+            if (advanced.Inspect(context, note.Path, await capture.CompleteAsync()) is { } match)
+            {
+                RecordMatch(note, match, blocking: false);
+            }
+        }
+    }
+
+    private Task DecideAsync(HttpContext context, RequestDelegate next, RequestNote note, RequestInspector inspector, BodyInspection? body)
+    {
+        if (inspector.Advanced is { } advanced && advanced.Inspect(context, note.Path, body) is { } match)
+        {
+            if (context.RequestAborted.IsCancellationRequested)
+            {
+                note.Result = TrafficResult.VisitorLeft;
+                return Task.CompletedTask;
+            }
+
+            var block = inspector.Blocking && advanced.ReachedThreshold(match);
+            RecordMatch(note, match, block);
+            if (block)
+            {
+                return Reject(context, match);
+            }
         }
 
         return next(context);
     }
 
-    private async Task CheckUploadAsync(HttpContext context, RequestDelegate next, RequestNote note, int limit)
+    private async Task CheckUploadAsync(HttpContext context, RequestDelegate next, RequestNote note, RequestInspector inspector)
     {
-        bool exceeded;
+        BodyInspection? body = null;
         try
         {
-            exceeded = await BodyLimit.ExceededAsync(context.Request, limit, note.Settings.TimeoutSeconds, context.RequestAborted);
+            if (inspector.Advanced is { Budget: > 0 } advanced)
+            {
+                body = await BodyInspector.ReadAsync(context, advanced.Budget, inspector.BodyLimit, note.Settings.TimeoutSeconds);
+            }
+            else if (await BodyLimit.ExceededAsync(context.Request, inspector.BodyLimit, note.Settings.TimeoutSeconds, context.RequestAborted))
+            {
+                RecordMatch(note, WafMatch.BodySize, blocking: true);
+                await Reject(context, WafMatch.BodySize);
+                return;
+            }
+
             context.RequestAborted.ThrowIfCancellationRequested();
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or UnauthorizedAccessException)
@@ -73,14 +127,7 @@ internal sealed partial class ProxyPipeline
             return;
         }
 
-        if (exceeded)
-        {
-            RecordMatch(note, WafMatch.BodySize, blocking: true);
-            await Reject(context, WafMatch.BodySize);
-            return;
-        }
-
-        await next(context);
+        await DecideAsync(context, next, note, inspector, body);
     }
 
     private static Task Reject(HttpContext context, WafMatch match) =>
@@ -90,6 +137,7 @@ internal sealed partial class ProxyPipeline
     private void RecordMatch(RequestNote note, WafMatch match, bool blocking)
     {
         note.WafRule = match.Rule;
+        note.WafScore = match.Score;
 
         // Keep per-request evidence in Traffic. Bound writes to the Windows Application log on busy sites.
         var minute = time.GetUtcNow().ToUnixTimeSeconds() / 60;
@@ -109,7 +157,8 @@ internal sealed partial class ProxyPipeline
             _wafEvents++;
         }
 
-        log.LogWarning(AppEvents.WafMatch, "WAF {Action} {Rule} on {Site} (settings {Version}).",
-            blocking ? "block" : "detect", match.Rule, JsonSerializer.Serialize(note.Site), note.Snapshot.Version);
+        log.LogWarning(AppEvents.WafMatch, "WAF {Action} {Rule}{Score} on {Site} (settings {Version}).",
+            blocking ? "block" : "detect", match.Rule, match.Score is int score ? $" score {score}" : "",
+            JsonSerializer.Serialize(note.Site), note.Snapshot.Version);
     }
 }

@@ -390,8 +390,8 @@ def check_waf(page, settings):
     entry.locator("summary", has_text="WAF changes").click()
     expect(entry.get_by_text("Global WAF", exact=True)).to_be_visible()
 
-    def request(expected):
-        url = f'http://127.0.0.1:{before["listen"]["httpPort"]}/private-marker?debug=private-value'
+    def request(expected, target="/private-marker?debug=private-value"):
+        url = f'http://127.0.0.1:{before["listen"]["httpPort"]}{target}'
         try:
             urlopen(Request(url, headers={"Host": "other.example"}), timeout=10)
         except HTTPError as error:
@@ -451,6 +451,76 @@ def check_waf(page, settings):
     source.select_option("inherit")
     save(site)
     assert saved() == {**before, "waf": policy}
+
+    # Opt in separately so the basic policy above also exercises installs without advanced settings.
+    navigation.get_by_role("link", name="Settings").click()
+    page.get_by_role("button", name="Edit global WAF").click()
+    advanced = editor.get_by_role("checkbox", name="Enable advanced inspection", exact=True)
+    expect(advanced).not_to_be_checked()
+    advanced.check()
+    core = editor.get_by_role("checkbox", name="Use bundled OWASP CRS signatures")
+    expect(core).to_be_checked()
+    core.uncheck()
+    budget = editor.get_by_label("Body inspection budget")
+    expect(budget).to_have_value("65536")
+    budget.fill("0")
+    expect(editor.get_by_label("Blocking threshold")).to_have_value("5")
+    add = editor.get_by_role("button", name="Add rule", exact=True)
+    add.click()
+    add.click()
+    rule = editor.get_by_role("group", name="Custom rule 1", exact=True)
+    rule.get_by_role("button", name="Remove rule").click()
+    rule.get_by_label("Rule ID", exact=True).fill("ReportTag")
+    rule.get_by_label("Contains").fill("monthly-marker")
+    rule.get_by_label("Path prefix").fill("/reports")
+    rule.get_by_label("HTTP method").fill("GET")
+    rule.get_by_label("Score").fill("4")
+    target = rule.get_by_label("Inspect", exact=True)
+    target.select_option("path")
+    expect(rule.get_by_label("Field name")).to_be_hidden()
+    target.select_option("query")
+    rule.get_by_label("Field name").fill("category")
+    editor.get_by_role("button", name="Add exclusion").click()
+    excluded = editor.get_by_label("Excluded rule ID")
+    excluded.fill("UnknownRule")
+    editor.get_by_label("Excluded path prefix").fill("/reports/sample")
+    editor.get_by_label("WAF mode").select_option("block")
+    editor.get_by_role("button", name="Save", exact=True).click()
+    expect(excluded).to_have_attribute("aria-invalid", "true")
+    assert saved() == {**before, "waf": policy}
+    excluded.fill("ReportTag")
+    save(editor)
+    scored = {"coreRuleSet": False, "inspectionBytes": 0, "threshold": 5,
+              "rules": [{"id": "ReportTag", "target": "query", "name": "category", "contains": "monthly-marker",
+                         "score": 4, "path": "/reports", "method": "GET"}],
+              "exclusions": [{"ruleId": "ReportTag", "path": "/reports/sample"}]}
+    assert saved()["waf"] == {**policy, "mode": "block", "advanced": scored}
+    page.reload()
+    expect(page.get_by_text("Global policy · Block · Advanced")).to_be_visible()
+    request(502, "/reports?category=monthly-marker")
+    sites.click()
+    edit_site()
+    source.select_option("site")
+    expect(mode).to_have_value("detect")
+    expect(site.get_by_label("Contains")).to_have_value("monthly-marker")
+    mode.select_option("block")
+    site.get_by_label("Blocking threshold").fill("4")
+    save(site)
+    assert saved()["sites"][1]["waf"]["advanced"] == {**scored, "threshold": 4}
+    assert saved()["waf"]["advanced"] == scored
+    request(403, "/reports?category=monthly-marker")
+    request(502, "/reports/sample?category=monthly-marker")
+    navigation.get_by_role("link", name="Traffic", exact=True).click()
+    page.get_by_label("Find requests").fill("custom.ReportTag")
+    kind.select_option("wafDetect")
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("WAF detection · custom.ReportTag · Score 4")
+    expect(rows).not_to_contain_text("monthly-marker")
+    kind.select_option("wafBlock")
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("WAF block · custom.ReportTag · Score 4")
+    expect(rows).not_to_contain_text("monthly-marker")
+
     navigation.get_by_role("link", name="Settings").click()
     page.get_by_label("Configuration file").set_input_files({
         "name": "before.json", "mimeType": "application/json", "buffer": json.dumps(before).encode(),
@@ -458,6 +528,8 @@ def check_waf(page, settings):
     page.get_by_role("button", name="Import JSON").click()
     review = page.get_by_role("dialog", name="Replace active settings?")
     expect(review).to_contain_text("Global WAF")
+    expect(review).to_contain_text("ReportTag")
+    expect(review).not_to_contain_text("monthly-marker")
     with page.expect_event("load"):
         review.get_by_role("button", name="Replace settings").click()
     assert saved() == before

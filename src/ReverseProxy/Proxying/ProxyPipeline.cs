@@ -66,7 +66,7 @@ internal sealed partial class ProxyPipeline(ConfigStore store, TrafficMonitor mo
         finally
         {
             monitor.End();
-            if (note.DetectBodyLimit > 0 && bytes.Received > note.DetectBodyLimit)
+            if (note.WafRule is null && note.DetectBodyLimit > 0 && bytes.Received > note.DetectBodyLimit)
             {
                 RecordMatch(note, WafMatch.BodySize, blocking: false);
             }
@@ -82,6 +82,7 @@ internal sealed partial class ProxyPipeline(ConfigStore store, TrafficMonitor mo
                 Host = note.WafRule is null ? context.Request.Host.Value ?? "" : "",
                 Path = note.WafRule is null ? context.Request.Path.ToUriComponent() : "/…",
                 WafRule = note.WafRule,
+                WafScore = note.WafScore,
                 // If the visitor left before the answer began, no status was ever sent.
                 Status = note.Result == TrafficResult.VisitorLeft && !context.Response.HasStarted ? 0 : context.Response.StatusCode,
                 Result = note.Result ?? TrafficResult.ServerError,

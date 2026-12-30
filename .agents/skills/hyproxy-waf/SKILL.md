@@ -5,7 +5,7 @@ description: Plan, implement or review HyProxy web application firewall (WAF) ch
 
 # Develop HyProxy WAF policies
 
-Start with the [operator guide](../../../README.md#web-application-firewall). HyProxy checks methods, path prefixes, query keys, header names and URL, header and body sizes. Attack signatures and payload parsing are outside these checks. For a design request, describe the decision, integration point and tests. Implement only the requested scope. Paths below are relative to `src/ReverseProxy`.
+Start with the [operator guide](../../../README.md#web-application-firewall). HyProxy checks methods, path prefixes, query keys, header names and URL, header and body sizes. Optional advanced checks add decoded fields, custom rules and OWASP CRS signatures. For a design request, describe the decision, integration point and tests. Implement only the requested scope. Paths below are relative to `src/ReverseProxy`.
 
 ## Define the policy
 
@@ -17,8 +17,8 @@ Start with the [operator guide](../../../README.md#web-application-firewall). Hy
 
 1. In `Proxying/ProxyApp.cs`, keep `InspectRequestAsync` inside `MapReverseProxy` after `LimitRequestsAsync` and before `ServerRetry.TryServersAsync`. Earlier denials and redirects already end the request. A WAF block at this point consumes quota. Retries must never repeat inspection, scoring or event recording. Leave the loopback admin app and health probes separate.
 2. Use `RequestNote.Of(context)` for the captured `Snapshot`, matched `Settings` and `Path`. Preserve the reload guards in `ProxyPipeline` and the eligible destinations. Follow `$hyproxy-proxy` for both `Access/RequestPath` interpretations and `ForwardingTransforms`. Inspect copies of path, query and header data without rewriting the forwarded request.
-3. Trace `Config/WafValidation.cs`, `ActiveConfig.InspectorFor` and `Waf/RequestInspector.cs`. The first match wins. Bound work per request, including rule evaluation time, input lengths and any pattern matching. Distinguish a match, no match and incomplete inspection. Specify what each mode does on timeout, invalid input, unsupported formats and size limits. Honor request cancellation.
-4. Trace `Waf/BodyLimit.cs` for unknown-length uploads. Detection uses bytes read while forwarding. Blocking buffers up to one byte over the limit before dispatch. Kestrel permits unbounded uploads here and `ByteCounter` wraps a non-seekable stream. Bound buffering and parsing even without a declared length. Preserve every byte for allowed requests and count it once. Finish any blocking decision before dispatch. Preserve streaming on uninspected requests and limit HTTP inspection of WebSockets to the handshake.
+3. Trace `Config/WafValidation.cs`, `ActiveConfig.InspectorFor` and `Waf/RequestInspector.cs`. The first basic match wins. For advanced checks trace `AdvancedInspector`, `CoreRules` and `BodyInspector`. Count each distinct matched ID once. Test scoped exclusions against both path interpretations, incomplete inspections and below-threshold detections. Bound work per request, including rule evaluation time, input lengths and any pattern matching. Distinguish a match, no match and incomplete inspection. Specify what each mode does on timeout, invalid input, unsupported formats and size limits. Honor request cancellation.
+4. Trace `Waf/BodyLimit.cs` for unknown-length uploads. For parsed bodies, trace `Waf/BodyInspector.Parsing.cs` and keep the field, depth and byte caps. Detection uses bytes read while forwarding. Blocking buffers up to one byte over the limit before dispatch. Kestrel permits unbounded uploads here and `ByteCounter` wraps a non-seekable stream. Bound buffering and parsing even without a declared length. Preserve every byte for allowed requests and count it once. Finish any blocking decision before dispatch. Preserve streaming on uninspected requests and limit HTTP inspection of WebSockets to the handshake.
 
 ## Report the decision
 
@@ -29,7 +29,7 @@ Start with the [operator guide](../../../README.md#web-application-firewall). Hy
 
 ## Prove the difference between modes
 
-Extend `WafTests`, `WafUploadTests`, `WafConfigTests` and `AdminPageTests` as relevant. Use `TestProxy.LoopbackConfig` in the repository's `tests/ReverseProxy.Tests` project. For example, allow only GET on one site. Send the same benign POST in each mode. Use a `TestBackend` handler that echoes the body as in `ForwardingTests`. Count visitor requests via `TestBackend.Requests` separately from probes.
+Extend `AdvancedWafTests`, `BodyInspectorTests`, `CoreRulesTests`, `WafTests`, `WafUploadTests`, `WafConfigTests` and `AdminPageTests` as relevant. Use `TestProxy.LoopbackConfig` in the repository's `tests/ReverseProxy.Tests` project. For example, allow only GET on one site. Send the same benign POST in each mode. Use a `TestBackend` handler that echoes the body as in `ForwardingTests`. Count visitor requests via `TestBackend.Requests` separately from probes.
 
 | Mode | Backend requests | Expected evidence |
 | --- | --- | --- |

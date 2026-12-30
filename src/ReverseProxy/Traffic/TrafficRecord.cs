@@ -67,6 +67,8 @@ public sealed record TrafficRecord
     /// <summary>First matched check. Detection leaves the actual forwarding result and denial reason intact.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? WafRule { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? WafScore { get; init; }
 
     public string Site { get; init; } = "";
     public string Server { get; init; } = "";

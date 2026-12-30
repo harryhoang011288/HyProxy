@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace ReverseProxy.Config;
@@ -126,6 +127,14 @@ internal sealed record ChangeReview(bool Preview, string? ReviewedVersion, bool 
             if (policy.MaxBodyBytes > 0) parts.Add($"Body up to {policy.MaxBodyBytes} bytes");
             if (policy.MaxHeaderBytes > 0) parts.Add($"Headers up to {policy.MaxHeaderBytes} bytes");
             if (policy.MaxUrlBytes > 0) parts.Add($"URL up to {policy.MaxUrlBytes} bytes");
+            if (policy.Advanced is { } advanced)
+            {
+                // Distinguish literal-only changes without copying a rule's configured text into the audit.
+                var digest = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(advanced)))[..16];
+                parts.Add($"Advanced {digest}, CRS {(advanced.CoreRuleSet ? "on" : "off")}, body {advanced.InspectionBytes} bytes, threshold {advanced.Threshold}");
+                Add("Rules", [.. advanced.Rules.Select(r => $"{r.Id} ({r.Target}, {r.Score}, {r.Method} {r.Path})")]);
+                Add("Exclusions", [.. advanced.Exclusions.Select(e => $"{e.RuleId} on {e.Path}")]);
+            }
             return string.Join(" · ", parts);
 
             void Add(string name, IReadOnlyList<string> values)

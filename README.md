@@ -331,9 +331,34 @@ Choose `off`, `detect` or `block`. A present policy with no mode defaults to `de
 | `blockedQueryNames` | Case-insensitive keys decoded once, including repeated and bare names. Use ASCII letters, numbers, dots, hyphens and underscores. Invalid percent escapes in keys also match when this list is enabled. | 403 |
 | `blockedHeaderNames` | Case-insensitive presence of an incoming header before proxy transformations | 403 |
 
-Kestrel can reject malformed or oversized requests before WAF evaluation. Its request line limit is 16 KiB and its total header limit is 64 KiB. The WAF checks names and sizes. It does not scan values, uploaded content, WebSocket frames or responses for attack signatures.
+Kestrel can reject malformed or oversized requests before WAF evaluation. Its request line limit is 16 KiB and its total header limit is 64 KiB. Only the optional advanced checks below inspect values and body fields. WebSocket frames, responses and uploaded file contents are outside their scope.
 
 **Uploads.** A declared body length is checked immediately. With no declared length, detection counts bytes read during forwarding. An early backend response can leave some bytes unread. Blocking with a body limit buffers up to the limit plus one byte before dispatch. Allowed uploads reach the backend intact. Above 64 KiB, ASP.NET Core can use a temporary file until request completion. Protect the service's temporary directory and allow space for concurrent uploads. An idle precheck uses the site's timeout and returns 408. A storage failure prevents forwarding and returns 503.
+
+### Advanced inspection
+
+In a WAF editor, turn on *Enable advanced inspection* in *Detect only* mode. Omitting `advanced` preserves the basic checks. Review *Traffic* for expected requests that would meet the threshold. The following example scores a specific form field on a staging endpoint. Set the global or site policy’s `advanced` property to this object.
+
+```json
+{
+  "coreRuleSet": true,
+  "inspectionBytes": 65536,
+  "threshold": 5,
+  "rules": [
+    { "id": "Draft", "method": "POST", "path": "/reports", "target": "body",
+      "name": "status", "contains": "preview", "score": 5 }
+  ],
+  "exclusions": [ { "ruleId": "Draft", "path": "/reports/staging" } ]
+}
+```
+
+- **Scores.** The first basic match ends inspection. Otherwise each distinct custom rule and supported core signature adds points once. Traffic shows the first ID and total score. Block mode returns 403 at or above the threshold (1–100, default 5). Lower scores still appear as detections.
+- **Custom rules.** Use up to 32 distinct, case-sensitive IDs starting with an ASCII letter, followed by letters, digits, underscores or hyphens (32 characters total). Scope each to a path prefix and optionally a method. Match a literal substring of 1–128 characters in a path, decoded query value, incoming header value or body field using `path`, `query`, `header` or `body`. Optional field names match exactly. Names and substrings ignore case. A rule scores 1–100 points, default 5. A path rule checks both interpretations of the path.
+- **Exclusions.** Up to 64 entries can suppress the score of one custom ID or six-digit inbound CRS ID on a required path prefix. Both path interpretations must match. Copy the ID after `custom.` or `crs.` from Traffic. Use a narrow prefix. Exclusions never suppress basic checks or incomplete inspections.
+- **OWASP coverage.** The bundled Core Rule Set 4.30.0 runs in process at paranoia level 1. HyProxy scores logged inbound signatures in 910000–948999, including checks for SQL injection, cross-site scripting, path traversal and command injection. Critical, error, warning and notice severities score 5, 4, 3 and 2. This is a subset of CRS. It uses the engine's request phases with HyProxy's decoded fields. Raw body, file content, response and higher paranoia checks are excluded. Set `coreRuleSet` to false to use custom checks alone. Rule updates ship with the executable. Test the pinned dependency, license notices and signature fixtures together before upgrading. Keep the previous executable and compatible configuration for rollback.
+- **Limits.** The body budget defaults to 65,536 bytes, up to 262,144. Use zero to skip bodies and remove any body rules. The tighter of the budget and the basic size limit applies. Blocking buffers at most that many bytes plus one in memory. Detection copies a bounded amount as the backend reads and can report `incompleteBody` on early responses. Allow for the shared engine's initial load and concurrent uploads when sizing the service.
+- **Formats.** Supported nonempty bodies are uncompressed UTF-8 JSON (including +json), URL-encoded forms, plain text and multipart forms. JSON scalars use the nearest property name, including array entries. Root values and plain text have no name. Multipart checks text fields and filenames. Limits include 32 JSON levels, 256 properties, 256 body fields, 256-character body field names and 256 query parameters. The engine also limits argument counts and total decoded field bytes.
+- **Incomplete checks.** In Block mode invalid syntax returns 400, unsupported media or encoding 415, inspection limits 413 (414 for query count), and engine errors, regex timeouts or exhausted inspection slots 503. These decisions apply regardless of score. Detection records the finding and preserves forwarding. Verify the formats, workload and limits on staging before enabling blocking.
 
 **Security events.** A match adds the rule ID to the Traffic row. The CSV `detail` field records, for example, `WAF detect queryName` or `WAF block method`. Only blocking sets `denial_reason` to `waf`. Matched rows omit the host, path, query and error details, and method matches hide the method. Event 212 records the action, rule ID, site and settings version for the first 60 matches per proxy per UTC minute. The event limit does not affect Traffic or CSV logging. Keep secrets out of policies. Configuration history and the local admin audit can include configured rules.
 
@@ -543,6 +568,7 @@ A successful comparison returns JSON and exits 0. Exit 1 indicates drift, an exc
 - Visitors can use TLS 1.2 and, from Windows Server 2022 on, TLS 1.3. Older encryption is refused.
 - It forwards web traffic only: no remote desktop, databases or mail.
 - It contains .NET, ASP.NET Core and YARP, copyright .NET Foundation and Contributors, under the MIT license.
+- The executable embeds Pondhawk.Waf.CoreRuleSet 0.2.9, the OWASP Core Rule Set and libinjection. Read the [third-party notices and licenses](http://localhost:9900/Pondhawk.Waf.LICENSE.txt) on the configured admin port.
 - The executable includes the [user-country database](https://github.com/sapics/ip-location-db#country) under [PDDL 1.0](https://opendatacommons.org/licenses/pddl/1-0/) and the [MaxMind.Db reader](https://github.com/maxmind/MaxMind-DB-Reader-dotnet) under Apache 2.0. The admin server provides a [copy of the license](http://localhost:9900/MaxMind.Db.LICENSE.txt) on its configured port. The database is offline. Updates are optional and manual.
 
 ## Verify and update the country database

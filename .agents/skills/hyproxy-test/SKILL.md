@@ -18,7 +18,7 @@ For `-Suite DotNet`, select classes from `tests/ReverseProxy.Tests`. Omit `-Filt
 
 | Change | Focused checks |
 | --- | --- |
-| WAF inspection or enforcement | `WafConfigTests`, `WafTests`, `WafUploadTests`, `AdminPageTests` and `tests/ui/waf.test.mjs`. Follow `$hyproxy-waf` to verify mode changes and use the Browser suite for both editors |
+| WAF inspection or enforcement | `WafConfigTests`, `AdvancedWafTests`, `CoreRulesTests`, `BodyInspectorTests`, `WafTests`, `WafUploadTests`, `AdminPageTests` and `tests/ui/waf.test.mjs`. Follow `$hyproxy-waf` to verify mode changes and use the Browser suite for both editors |
 | Trusted countries, groups and database updates | `CountryTests`, `GroupTests`, `CommandLineTests` |
 | Follower compatibility and rollback | `ConfigStoreTests`, `CountryRecoveryTests` |
 | Configuration comparisons and confirmation | `SettingsComparisonTests`, `AdminPageTests` |

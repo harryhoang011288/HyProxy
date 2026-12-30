@@ -39,3 +39,37 @@ test('only a WAF denial counts as a WAF block, even when a backend returns HTTP 
   assert.equal(wafFinding({ ...blocked, wafRule: 'private' }), 'WAF block');
   assert.equal(wafAction({ result: 'blocked', denialReason: 'accessRule' }), null);
 });
+
+test('advanced settings are opt-in and site edits keep their own rules and exclusions', () => {
+  assert.equal(wafDraft().advanced, undefined);
+  const global = {
+    mode: 'block',
+    advanced: {
+      coreRuleSet: false, inspectionBytes: 0, threshold: 7,
+      rules: [{ id: 'ReportTag', target: 'query', contains: 'monthly' }],
+      exclusions: [{ ruleId: 'ReportTag', path: '/sample' }],
+    },
+  };
+  const draft = wafDraft(undefined, global);
+  assert.equal(wafStatus(global), 'Block · Advanced');
+  assert.equal(wafStatus({ advanced: { coreRuleSet: true } }), 'Detect only · Advanced');
+  assert.equal(wafStatus({ advanced: { coreRuleSet: false, inspectionBytes: 1024 } }), 'Detect only · Advanced');
+  assert.equal(siteWafStatus(draft, global), 'Site policy · Detect only · Advanced');
+  assert.deepEqual(draft.advanced, global.advanced);
+  draft.advanced.rules[0].score = 8;
+  draft.advanced.exclusions.pop();
+  assert.equal(global.advanced.rules[0].score, undefined);
+  assert.equal(global.advanced.exclusions.length, 1);
+  assert.equal(wafDraft({ mode: 'block' }, global).advanced, undefined);
+});
+
+test('scored findings use the recorded action and only show recognized rule IDs', () => {
+  const request = { wafRule: 'custom.ReportTag', wafScore: 3, status: 502 };
+  assert.equal(wafFinding(request), 'WAF detection · custom.ReportTag · Score 3');
+  assert.equal(wafFinding({ ...request, wafRule: 'crs.942100', wafScore: 7, denialReason: 'waf' }),
+    'WAF block · crs.942100 · Score 7');
+  assert.equal(wafFinding({ wafRule: 'inspectionLimit' }), 'WAF detection · Inspection limit (inspectionLimit)');
+  for (const wafRule of ['crs.949000', 'custom.1', 'custom.invalid name', 'custom.' + 'a'.repeat(33)]) {
+    assert.equal(wafFinding({ wafRule, wafScore: 'private' }), 'WAF detection');
+  }
+});
