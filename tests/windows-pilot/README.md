@@ -36,4 +36,6 @@ For a local harness checkout without the kit, use `-RepoRoot` and either `-Build
 
 To add the repository's independent IIS Express fixture, include `-RepoRoot C:\Trusted\HyProxy -IisExpressPath 'C:\Program Files\IIS Express\iisexpress.exe'`. This needs a Microsoft-signed installation and port 443 free on 127.0.0.1, 127.0.0.2 and 127.0.0.3. It uses a temporary origin and test certificates. Check `IISExpress` in `native.json` to see whether this ran.
 
+The IIS check uses a private export of the pinned source with the adjacent `ReverseProxy.Tests/SharedHttpsTests.cs` fixture. Keep that folder beside `windows-pilot`. The fixture expects canonical HTTPS addresses without the default port 443 and preserves explicit nondefault ports. The launcher records its SHA-256 in `native.json`. The packaged application and source checkout stay unchanged.
+
 The isolated checks leave service account permissions, production TLS, IIS bindings, DNS, firewall policy, actual recovery and live workload capacity unverified.

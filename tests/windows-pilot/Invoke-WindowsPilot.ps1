@@ -232,7 +232,17 @@ try {
             $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Parse($address),443)
             try { $probe.ExclusiveAddressUse = $true; $probe.Start() } finally { $probe.Stop() }
         }
-        & (Join-Path $root 'tests/scripts/verify-iis.ps1') -IisExpressPath $IisExpressPath | Out-Host
+        # The original test expected an explicit :443 even though the server address is canonicalized.
+        # Use the corrected test in a disposable export. Keep the source checkout and package intact.
+        $testZip = Join-Path $scratch.FullName 'iis-source.zip'
+        $testRoot = Join-Path $scratch.FullName 'iis'
+        & git -C $root archive --format=zip "--output=$testZip" $revision
+        if ($LASTEXITCODE -ne 0) { throw 'Could not export the pinned IIS test source.' }
+        [IO.Compression.ZipFile]::ExtractToDirectory($testZip, $testRoot)
+        $fixture = Get-LocalPath (Join-Path $PSScriptRoot '../ReverseProxy.Tests/SharedHttpsTests.cs')
+        Copy-Item -LiteralPath $fixture -Destination (Join-Path $testRoot 'tests/ReverseProxy.Tests/SharedHttpsTests.cs')
+        $evidence.IISFixtureSha256 = (Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash.ToLowerInvariant()
+        & (Join-Path $testRoot 'tests/scripts/verify-iis.ps1') -IisExpressPath $IisExpressPath | Out-Host
         $evidence.IISExpress = 'Passed'
         $evidence | ConvertTo-Json | Set-Content -LiteralPath $native -Encoding utf8
     }

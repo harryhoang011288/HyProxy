@@ -174,7 +174,9 @@ public sealed class SharedHttpsTests(ITestOutputHelper output)
                 Assert.Equal(site.Name, await response.Content.ReadAsStringAsync(Token));
                 Assert.Equal(TrafficResult.Forwarded, row.Result);
                 Assert.Null(row.DenialReason);
-                Assert.Equal(site.Servers[0].Address, row.Server);
+                // The configured origins have no path. HTTPS omits the default port in traffic records.
+                var expectedServer = new Uri(site.Servers[0].Address).GetLeftPart(UriPartial.Authority);
+                Assert.Equal(expectedServer, row.Server);
             }
             else
             {

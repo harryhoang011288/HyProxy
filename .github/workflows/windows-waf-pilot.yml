@@ -15,7 +15,9 @@ jobs:
         uses: actions/checkout@v7
         with:
           path: harness
-          sparse-checkout: tests/windows-pilot
+          sparse-checkout: |
+            tests/windows-pilot
+            tests/ReverseProxy.Tests
           persist-credentials: false
       - name: Check out the original merged source
         uses: actions/checkout@v7
