@@ -103,6 +103,7 @@ try {
             if ($digest -ne (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash) {
                 throw "The extracted file differs from the approved ZIP: $name."
             }
+            if ($name -ceq 'ReverseProxy.exe') { $executableHash = $digest.ToLowerInvariant() }
         }
     } finally {
         $zip.Dispose()
@@ -122,6 +123,7 @@ if ($Promotion) {
     Archive = $source.FullName
     PackageFolder = $folder.FullName
     SHA256 = $hash.ToLowerInvariant()
+    ExecutableSha256 = $executableHash
     FilesVerified = $expected.Count
     SignaturesVerified = $verified
     SignerCertificateSha256 = $ExpectedSignerSha256

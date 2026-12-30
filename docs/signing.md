@@ -16,7 +16,7 @@ if ($build.SignaturesVerified -ne 4) { throw 'Signed release required.' }
 $build | Format-List
 ```
 
-The packager signs staged copies of `ReverseProxy.exe`, `install.ps1`, `uninstall.ps1` and `renew-certificate.ps1` with SHA-256. It checks all four signatures, runs the signed binary's version command and verifies the ZIP against the final staged files before writing the archive and checksum. The ZIP digest covers the README and synchronization guide too. Preserve the exact bytes, including script encoding and line endings.
+The packager signs staged copies of `ReverseProxy.exe`, `install.ps1`, `uninstall.ps1` and `renew-certificate.ps1` with SHA-256. It checks all four signatures before running the CLI checks, rollback rehearsal and country database validation against the signed executable. The executable inside the ZIP must match the digest from the rehearsal. Record `ExecutableSha256` with the recovery evidence. The separate ZIP digest covers the README and synchronization guide too. Preserve the exact bytes, including script encoding and line endings.
 
 Have a separate reviewer approve the final ZIP SHA-256, signer certificate SHA-256, source revision, version and verification evidence in a protected release record. Use the actual output paths when earlier builds already exist. A new signature or timestamp changes the archive digest.
 

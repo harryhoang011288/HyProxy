@@ -6,7 +6,7 @@ $scriptPath = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../scripts
 $tokens = $errors = $null
 $tree = [Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$errors)
 if ($errors) { throw $errors[0].Message }
-foreach ($name in 'Assert-ServiceAccount', 'New-PilotService', 'Assert-PilotProcess', 'Install-Program', 'Start-Proxy', 'Assert-ProxyRunning') {
+foreach ($name in 'Assert-ServiceAccount', 'New-PilotService', 'Assert-ServiceProcess', 'Install-Program', 'Start-Proxy', 'Assert-ProxyRunning') {
     $function = $tree.Find({
         param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -15,6 +15,7 @@ foreach ($name in 'Assert-ServiceAccount', 'New-PilotService', 'Assert-PilotProc
 }
 
 $VirtualServiceAccount = $true
+$CheckInstallation = $false
 $ServiceName = 'ReverseProxy'
 $PilotAccount = 'NT SERVICE\ReverseProxy'
 $PilotSid = $tree.Find({
@@ -50,8 +51,10 @@ function Get-CimInstance($ClassName, $Filter) {
     }
     if ($ClassName -ne 'Win32_Service' -or $Filter -ne "Name = 'ReverseProxy'") { throw 'Unexpected CIM query.' }
     if (!$fake.registered) { return }
-    $account = if ($failure -eq 'account') { 'LocalSystem' } else { $PilotAccount }
-    return [pscustomobject]@{ PathName = '"' + $Exe + '"'; ProcessId = 42; StartName = $account; State = 'Running' }
+    $account = if ($VirtualServiceAccount) { $PilotAccount } else { 'LocalSystem' }
+    if ($failure -eq 'account') { $account = if ($VirtualServiceAccount) { 'LocalSystem' } else { 'CONTOSO\custom' } }
+    $command = if ($failure -eq 'unquoted') { $Exe } else { '"' + $Exe + '"' }
+    return [pscustomobject]@{ PathName = $command; ProcessId = 42; StartName = $account; State = 'Running' }
 }
 function Invoke-CimMethod($ClassName, $MethodName, $Arguments, $InputObject) {
     if ($MethodName -eq 'Create' -and $ClassName -eq 'Win32_Service') {
@@ -65,10 +68,11 @@ function Invoke-CimMethod($ClassName, $MethodName, $Arguments, $InputObject) {
         return @{ ReturnValue = 0 }
     }
     if ($MethodName -ne 'GetOwnerSid' -or $InputObject.ExecutablePath -ne $Exe) { throw 'Unexpected CIM method.' }
-    if ($failure -eq 'owner') { return @{ ReturnValue = 0; Sid = 'S-1-5-18' } }
-    if ($failure -eq 'owner-query') { return @{ ReturnValue = 2; Sid = $PilotSid } }
+    $sid = if ($VirtualServiceAccount) { $PilotSid } else { 'S-1-5-18' }
+    if ($failure -eq 'owner') { return @{ ReturnValue = 0; Sid = if ($VirtualServiceAccount) { 'S-1-5-18' } else { $PilotSid } } }
+    if ($failure -eq 'owner-query') { return @{ ReturnValue = 2; Sid = $sid } }
     $fake.verified++
-    return @{ ReturnValue = 0; Sid = $PilotSid }
+    return @{ ReturnValue = 0; Sid = $sid }
 }
 function Get-ProxyVersion($Program) { $fake.files[$Program] }
 function Assert-PackageCopy {}
@@ -92,7 +96,7 @@ function Set-Service($Name, $StartupType) {
     $fake.automatic = $true
 }
 function Get-NetTCPConnection {
-    if (!$fake.running -or $fake.starts -ne $fake.verified) { throw 'Checked listeners before the pilot identity.' }
+    if (!$fake.running -or $fake.starts -ne $fake.verified) { throw 'Checked listeners before the service identity.' }
     return [pscustomobject]@{ LocalPort = 9900; LocalAddress = '127.0.0.1' }
 }
 function Invoke-RestMethod {
@@ -123,7 +127,7 @@ foreach ($failure in 'create','resolution','account','path','owner','owner-query
         'create' { '*service error 15*' }
         'account' { '*cannot convert*' }
         'resolution' { '*Unexpected service SID*' }
-        'path' { '*pilot process path*' }
+        'path' { '*service process path*' }
         default { '*running process*' }
     }
     Assert-Blocked { Install-Program } $message
@@ -135,10 +139,27 @@ $service = Get-CimInstance Win32_Service -Filter "Name = 'ReverseProxy'"
 & {
     $VirtualServiceAccount = $false
     Assert-ServiceAccount @{ StartName = 'LocalSystem' }
+    Assert-ServiceAccount @{ StartName = 'CONTOSO\custom' } # Existing custom accounts can still upgrade.
     Assert-Blocked { Assert-ServiceAccount $service } '*Repeat -VirtualServiceAccount*'
+    $CheckInstallation = $true
+    $fake = @{ files = @{}; registered = $true; starts = 1; verified = 0; probes = 0; running = $true }
+    $fake.files[$Exe] = '1.0.0'
+    foreach ($failure in 'account','unquoted','path','owner','owner-query') {
+        $message = switch ($failure) {
+            'account' { '*Expected LocalSystem*' }
+            'unquoted' { '*quoted service*' }
+            'path' { '*service process path*' }
+            default { '*running process*' }
+        }
+        Assert-Blocked { Assert-ProxyRunning '1.0.0' } $message
+        if ($fake.probes) { throw "Probed the dashboard before verifying LocalSystem ($failure)." }
+    }
+    $failure = 'none'
+    Assert-ProxyRunning '1.0.0'
+    if ($fake.probes -ne 1 -or $fake.verified -ne 1) { throw 'LocalSystem verification failed.' }
 }
 Assert-Blocked { Assert-ServiceAccount @{ StartName = 'LocalSystem' } } '*cannot convert*'
-Assert-Blocked { Assert-ServiceAccount @{ StartName = $PilotAccount; PathName = $Exe } } '*quoted pilot*'
+Assert-Blocked { Assert-ServiceAccount @{ StartName = $PilotAccount; PathName = $Exe } } '*quoted service*'
 $failure = 'upgrade'
 $fake.files[$IncomingExe] = '2.0.0'
 Assert-Blocked { Install-Program } '*Restored the previous version 1.0.0*'

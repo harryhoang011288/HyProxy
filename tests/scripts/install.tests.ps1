@@ -16,6 +16,7 @@ foreach ($name in 'Assert-ProxyRunning', 'Confirm-ProxyFirewall', 'Assert-Packag
 
 $ServiceName = 'HyProxyTest'
 $VirtualServiceAccount = $false
+$CheckInstallation = $false
 $SupportFiles = 'uninstall.ps1', 'renew-certificate.ps1', 'README.md', 'docs\sync.md'
 $ProgramFolder = Join-Path ([IO.Path]::GetTempPath()) ('HyProxy installer ' + [guid]::NewGuid().ToString('N'))
 $DataFolder = $ProgramFolder

@@ -52,6 +52,27 @@ try {
         throw "Expected one self-contained ReverseProxy.exe in $publish."
     }
     $exe = $files[0].FullName
+
+    # Keep the installer at ZIP root and the guide at its README-relative path.
+    $support = [ordered]@{
+        'install.ps1'           = Join-Path $root 'scripts/install.ps1'
+        'uninstall.ps1'         = Join-Path $root 'scripts/uninstall.ps1'
+        'renew-certificate.ps1' = Join-Path $root 'scripts/renew-certificate.ps1'
+        'README.md'             = Join-Path $root 'README.md'
+        'docs/sync.md'          = Join-Path $root 'docs/sync.md'
+    }
+    [void][IO.Directory]::CreateDirectory((Join-Path $publish 'docs'))
+    foreach ($item in $support.GetEnumerator()) {
+        Copy-Item -LiteralPath $item.Value -Destination (Join-Path $publish $item.Key)
+    }
+    $policy = @{}
+    if ($ReleaseSignerSha256) {
+        . (Join-Path $root 'scripts/package-signatures.ps1')
+        Set-PackageSignatures $publish $ReleaseSignerSha256 $TimestampServer
+        $policy = @{ Promotion = $true; ExpectedSignerSha256 = $ReleaseSignerSha256 }
+    }
+
+    # Exercise the exact executable to be shipped, after any Authenticode signing.
     $actual = & $exe version
     if ($LASTEXITCODE -ne 0 -or "$actual" -cne $version) {
         throw "Expected executable version $version but received '$actual'."
@@ -100,26 +121,6 @@ try {
         throw 'The packaged country database does not match user-country.mmdb.'
     }
 
-    # Keep the installer at ZIP root and the guide at its README-relative path.
-    $support = [ordered]@{
-        'install.ps1'           = Join-Path $root 'scripts/install.ps1'
-        'uninstall.ps1'         = Join-Path $root 'scripts/uninstall.ps1'
-        'renew-certificate.ps1' = Join-Path $root 'scripts/renew-certificate.ps1'
-        'README.md'             = Join-Path $root 'README.md'
-        'docs/sync.md'          = Join-Path $root 'docs/sync.md'
-    }
-    [void][IO.Directory]::CreateDirectory((Join-Path $publish 'docs'))
-    foreach ($item in $support.GetEnumerator()) {
-        Copy-Item -LiteralPath $item.Value -Destination (Join-Path $publish $item.Key)
-    }
-    $policy = @{}
-    if ($ReleaseSignerSha256) {
-        . (Join-Path $root 'scripts/package-signatures.ps1')
-        Set-PackageSignatures $publish $ReleaseSignerSha256 $TimestampServer
-        $actual = & $exe version
-        if ($LASTEXITCODE -ne 0 -or "$actual" -cne $version) { throw 'The signed executable failed its version check.' }
-        $policy = @{ Promotion = $true; ExpectedSignerSha256 = $ReleaseSignerSha256 }
-    }
     $zipPath = Join-Path $scratch $name
     $zip = [IO.Compression.ZipFile]::Open($zipPath, 'Create')
     try {
@@ -133,6 +134,9 @@ try {
     # Verify the ZIP against the final staged bytes before publishing any output.
     $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $verified = & (Join-Path $root 'scripts/verify-package.ps1') -Archive $zipPath -ExpectedSha256 $hash -PackageFolder $publish @policy
+    if ($verified.ExecutableSha256 -ne $validation.ProxySha256) {
+        throw 'The packaged executable differs from the one used for the rollback rehearsal.'
+    }
     Set-Content -LiteralPath "$zipPath.sha256" -Value "$hash  $name" -Encoding ascii
     [void][IO.Directory]::CreateDirectory($destination)
     $archive = Join-Path $destination $name
@@ -144,6 +148,7 @@ try {
         Bytes = (Get-Item -LiteralPath $archive).Length
         Checksum = "$archive.sha256"
         SHA256 = $hash
+        ExecutableSha256 = $verified.ExecutableSha256
         SignaturesVerified = $verified.SignaturesVerified
         SignerCertificateSha256 = $verified.SignerCertificateSha256
     }

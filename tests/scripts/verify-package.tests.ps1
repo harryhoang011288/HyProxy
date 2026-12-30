@@ -99,6 +99,7 @@ function Test-ReleaseSignatures {
     if ($results.Count) { throw 'Signing started before validating inputs.' }
     Set-PackageSignatures $package $pin $timestamp
     $report = & $verify -Archive $archive -ExpectedSha256 $approved -PackageFolder $package @policy
+    if ($report.ExecutableSha256 -cne $expectedExeHash) { throw 'Wrong executable digest during promotion.' }
     if ($results.Count -ne 4 -or $report.SignaturesVerified -ne 4 -or $report.SignerCertificateSha256 -ne $pin) {
         throw 'Expected four verified signatures from the approved signer.'
     }
@@ -124,7 +125,9 @@ try {
     [void][IO.Directory]::CreateDirectory($docs)
     foreach ($name in $names) { [IO.File]::WriteAllText((Join-Path $package $name), $name) }
     $approved = New-FixtureArchive $names
+    $expectedExeHash = (Get-FileHash -LiteralPath (Join-Path $package 'ReverseProxy.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
     $result = & $verify -Archive $archive -ExpectedSha256 $approved.ToLowerInvariant() -PackageFolder $package
+    if ($result.ExecutableSha256 -cne $expectedExeHash) { throw 'Wrong executable digest in the package report.' }
     if ($result.FilesVerified -ne 6 -or $result.SHA256 -ne $approved -or $result.SignaturesVerified -ne 0) {
         throw 'Incorrect verification result.'
     }

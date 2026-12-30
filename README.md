@@ -58,7 +58,9 @@ Other options of `install.ps1`: `-HttpPort`, `-HttpsPort` (0 switches one off), 
 
 ### Verify the Windows installation
 
-`-CheckInstallation` is read-only. It compares the installed executable, two helper scripts and two guides with the verified folder. It checks the program and data trees, service path and process, public and loopback admin listeners, admin version and password status, and the named firewall rule in active policy. It fails on missing listeners, even when an upgrade tolerated an already busy public port.
+`-CheckInstallation` is read-only. It compares the installed executable, two helper scripts and two guides with the verified folder. It checks the program and data trees, the exact quoted service path, the registered account and the running process path and owner SID. It expects LocalSystem by default or the virtual account when `-VirtualServiceAccount` is specified. Existing custom accounts require separate review. The installer leaves their identity unchanged on upgrade.
+
+The check also verifies public and loopback admin listeners, admin version and password status, and the named firewall rule in active policy. It fails on missing listeners, even when an upgrade tolerated an already busy public port.
 
 - **Permissions.** By default, limit the data tree, including settings, accounts, backups and logs, to LocalSystem and built-in Administrators. The virtual account pilot adds scoped access for one service SID. The program tree can also trust Windows TrustedInstaller and grant others read and execute access. The installer stops on unexpected owners, unsafe grants or links. It preserves existing permissions. Investigate the reported item and check effective access and parent permissions before retrying.
 - **Firewall.** The installer scopes the `ReverseProxy` inbound TCP rule to the executable and configured HTTP and HTTPS ports. It narrows a matching legacy all-port rule while preserving address and profile restrictions. It refuses disabled, unrelated or differently scoped port rules. If you change ports in Settings, coordinate the firewall change separately and repeat the check. Keep the admin port out of inbound allow rules.
@@ -511,18 +513,19 @@ To return to the bundled data, run `.\ReverseProxy.exe country-db-reset` and res
 
 ## Build it from the source code
 
-You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). In the folder with `ReverseProxy.slnx`:
+You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). To build an unsigned development copy from the folder with `ReverseProxy.slnx`, use a fresh destination. Only the synchronization guide ships in the package.
 
 ```powershell
-dotnet publish src/ReverseProxy -c Release -r win-x64 -o dist/ReverseProxy
+$folder = 'dist/ReverseProxy'
+if (Test-Path -LiteralPath $folder) { throw 'Choose a fresh build folder.' }
+dotnet publish src/ReverseProxy -c Release -r win-x64 -o $folder
+if ($LASTEXITCODE) { throw 'Publish failed.' }
+Copy-Item scripts/install.ps1, scripts/uninstall.ps1, scripts/renew-certificate.ps1, README.md -Destination $folder -ErrorAction Stop
+New-Item -Path "$folder/docs" -ItemType Directory -ErrorAction Stop | Out-Null
+Copy-Item docs/sync.md -Destination "$folder/docs" -ErrorAction Stop
 ```
 
-```powershell
-Copy-Item scripts/install.ps1, scripts/uninstall.ps1, scripts/renew-certificate.ps1, README.md dist/ReverseProxy
-Copy-Item docs dist/ReverseProxy -Recurse -Force
-```
-
-`dist/ReverseProxy` then has everything `install.ps1` needs. The version number is in `Directory.Build.props`.
+For release builds use the protected signing procedure in `docs/signing.md` in the trusted checkout. The version number is in `Directory.Build.props`.
 
 To refresh the bundled country data, download the combined IPv4 and IPv6 `user-country.mmdb` from [ip-location-db](https://github.com/sapics/ip-location-db#country). Compare `Get-FileHash` with the [publisher's SHA-256 checksum](https://github.com/sapics/ip-location-db/releases/download/checksum/user-country.mmdb.sha256) before replacing `src/ReverseProxy/Access/user-country.mmdb`. Rebuild and run `CountryTests` and the browser checks. The current snapshot is dated 2026-12-25 with SHA-256 `de7425ccfdaebff2576050f855079368be869365b1ac87359d783bfbe46804db`.
 
@@ -536,16 +539,20 @@ They use high ports on localhost only. Some briefly add certificates to your own
 
 ### Development checks
 
-From a source checkout on Windows, use PowerShell 7.2 or later with .NET 10, Node 24, Python 3.12 and Edge. Install the test dependencies in a local folder, then run the same checks as CI.
+For the same Windows checks as CI, use a fresh, trusted Git checkout with PowerShell 7.2 or later, Windows PowerShell 5.1, .NET 10, Node 24, Python 3.12 and Edge. Run the following in PowerShell 7. Obtain the full expected commit ID from the review record.
 
 ```powershell
 python -m pip install --target obj/ui-testing -r tests/ui/requirements.txt -r tests/skills/requirements.txt
+if ($LASTEXITCODE) { throw 'Dependency setup failed.' }
 $env:PYTHONPATH = (Resolve-Path obj/ui-testing).Path
-python tests/skills/validate.py
-pwsh -NoProfile -File .agents/skills/hyproxy-test/scripts/verify.ps1
+$revision = Read-Host 'Reviewed 40-digit Git commit ID'
+$result = & .\tests\scripts\verify-windows.ps1 -ExpectedRevision $revision
+$result | ConvertTo-Json
 ```
 
-The verification script runs Release tests, Node tests, PowerShell tests and an Edge smoke test against a temporary loopback service. The PowerShell tests simulate upgrade and rollback failures and certificate enrollment using isolated folders and test doubles. To focus on one area, append `-Suite JavaScript`, `-Suite Browser`, `-Suite PowerShell` or `-Suite DotNet -Filter 'FullyQualifiedName~RoutingTests'`. CI runs `-Suite LinuxTimeout` separately on Linux for the TCP backlog test that Windows skips.
+The script checks the revision and clean working tree, validates project skills, runs the full Windows suite, rehearses rollback, and verifies that promotion rejects the unsigned test package. Retain the success record with the test logs. Its hashes identify the test build. For signed release approval use the separate checks in [Install](#install).
+
+For individual suites, run `pwsh -NoProfile -File .agents/skills/hyproxy-test/scripts/verify.ps1` with `-Suite JavaScript`, `-Suite Browser`, `-Suite PowerShell` or `-Suite DotNet -Filter 'FullyQualifiedName~RoutingTests'`. Edge exercises a temporary loopback service. The PowerShell tests simulate upgrade and rollback failures and certificate enrollment using isolated folders and test doubles. CI runs `-Suite LinuxTimeout` separately on Linux for the TCP backlog test that Windows skips.
 
 Use `-Suite Installer` on Windows or Linux (PowerShell 7.3+) for offline package, permission, installation, IIS rule, share, enrollment, recovery, historical log, event collector, virtual account, key permission, signing and independent assessment checks. The fixtures leave host services, firewalls, shares and machine certificates untouched.
 

@@ -37,8 +37,9 @@ The only IP address of this server to listen on, to leave the others to another 
 Checks existing folder permissions and ports without making changes.
 
 .PARAMETER CheckInstallation
-Compare an existing installation with this verified package and check local permissions, listener bindings
-and the active ReverseProxy firewall rule. Does not install, change settings or restart the service.
+Compare an existing installation with this verified package and check local permissions, the service
+registration and process, listener bindings and the active ReverseProxy firewall rule. Expects LocalSystem
+unless -VirtualServiceAccount is supplied. Does not install, change settings or restart the service.
 
 .EXAMPLE
 powershell -NoProfile -ExecutionPolicy AllSigned -File .\install.ps1 -CheckPorts
@@ -193,13 +194,14 @@ function Assert-ServiceAccount($Registration) {
     }
     if (!$VirtualServiceAccount) {
         if ($Registration.StartName -eq $PilotAccount) { throw 'Repeat -VirtualServiceAccount for this installation.' }
-        return
-    }
-    if ($Registration.StartName -ne $PilotAccount) {
+        # Leave existing custom accounts alone during upgrades. Standard verification covers LocalSystem only.
+        if (!$CheckInstallation) { return }
+        if ($Registration.StartName -ne 'LocalSystem') { throw 'Expected LocalSystem. Review the custom service account separately.' }
+    } elseif ($Registration.StartName -ne $PilotAccount) {
         throw "Expected $PilotAccount. The installer cannot convert an existing service."
     }
-    if ($Registration.PathName -ne ('"' + $Exe + '"')) { throw 'Expected the exact quoted pilot executable path.' }
-    if ((Get-PilotSid) -ne $PilotSid) { throw "Unexpected service SID for $PilotAccount." }
+    if ($Registration.PathName -ne ('"' + $Exe + '"')) { throw 'Expected the exact quoted service executable path.' }
+    if ($VirtualServiceAccount -and (Get-PilotSid) -ne $PilotSid) { throw "Unexpected service SID for $PilotAccount." }
 }
 
 function New-PilotService {
@@ -218,14 +220,15 @@ function New-PilotService {
     if ($result.ReturnValue -ne 0) { throw "Cannot create $PilotAccount (service error $($result.ReturnValue))." }
 }
 
-function Assert-PilotProcess($Registration) {
+function Assert-ServiceProcess($Registration) {
     Assert-ServiceAccount $Registration
+    $expectedSid = if ($VirtualServiceAccount) { $PilotSid } else { 'S-1-5-18' }
     $process = Get-CimInstance Win32_Process -Filter "ProcessId = $([uint32]$Registration.ProcessId)" -ErrorAction Stop
     if (!$process -or $process.ExecutablePath -ne $Exe) {
-        throw [System.Security.SecurityException]::new('Cannot confirm the pilot process path.')
+        throw [System.Security.SecurityException]::new('Cannot confirm the service process path.')
     }
     $owner = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -ErrorAction Stop
-    if ($owner.ReturnValue -ne 0 -or $owner.Sid -ne $PilotSid) {
+    if ($owner.ReturnValue -ne 0 -or $owner.Sid -ne $expectedSid) {
         throw [System.Security.SecurityException]::new('The running process does not have the expected service SID.')
     }
 }
@@ -383,7 +386,7 @@ function Assert-ProxyRunning([string] $ExpectedVersion) {
     if (!$running -or $running.State -ne 'Running' -or !$running.ProcessId -or $running.PathName.Trim('"') -ne $Exe) {
         throw 'The expected service is not running.'
     }
-    if ($VirtualServiceAccount) { Assert-PilotProcess $running }
+    if ($VirtualServiceAccount -or $CheckInstallation) { Assert-ServiceProcess $running }
     $listeners = @(Get-NetTCPConnection -State Listen -OwningProcess $running.ProcessId -ErrorAction Stop)
     foreach ($listener in $listeners) {
         if ($listener.LocalPort -eq $listen.adminPort -and $listener.LocalAddress -notin '127.0.0.1', '::1') {
@@ -615,7 +618,7 @@ if ($CheckInstallation) {
     }
     Assert-ProxyRunning (Get-ProxyVersion $NewExe)
     Confirm-ProxyFirewall
-    Write-Host 'Local package files, folder permissions, service listeners and ReverseProxy firewall rule verified.'
+    Write-Host 'Local package files, folder permissions, service identity, listeners and ReverseProxy firewall rule verified.'
     exit 0
 }
 foreach ($port in $ports | Where-Object { $_.Number }) {
