@@ -352,6 +352,289 @@ def check_site_countries(page, settings):
     page.get_by_role("link", name="Sites", exact=True).click()
 
 
+def check_waf(page, settings):
+    def saved():
+        return json.loads(settings.read_text(encoding="utf-8"))
+
+    def save(editor):
+        editor.get_by_role("button", name="Save", exact=True).click()
+        expect(editor).to_have_count(0)
+
+    before = saved()
+    navigation = page.get_by_role("navigation")
+    navigation.get_by_role("link", name="Settings").click()
+    page.get_by_role("button", name="Edit global WAF").click()
+    editor = page.get_by_role("dialog", name="Edit global WAF")
+    expect(editor.get_by_label("WAF mode")).to_have_value("detect")
+    editor.get_by_label("Allowed HTTP methods").fill("GET\nHEAD")
+    paths = editor.get_by_label("Blocked paths")
+    paths.fill("missing-slash")
+    editor.get_by_role("button", name="Save", exact=True).click()
+    expect(paths).to_have_attribute("aria-invalid", "true")
+    assert saved() == before
+    paths.fill("/reports,archive")
+    editor.get_by_label("Blocked query names").fill("debug")
+    editor.get_by_label("Blocked header names").fill("X-Debug")
+    editor.get_by_label("URL bytes").fill("8192")
+    editor.get_by_label("Header bytes").fill("65536")
+    editor.get_by_label("Body bytes").fill("16777216")
+    save(editor)
+    policy = {"mode": "detect", "allowedMethods": ["GET", "HEAD"], "blockedPaths": ["/reports,archive"],
+              "blockedQueryNames": ["debug"], "blockedHeaderNames": ["X-Debug"],
+              "maxUrlBytes": 8192, "maxHeaderBytes": 65536, "maxBodyBytes": 16777216}
+    assert saved() == {**before, "waf": policy}
+    page.reload()
+    expect(page.get_by_text("Global policy · Detect only")).to_be_visible()
+    navigation.get_by_role("link", name="Accounts").click()
+    entry = page.locator("details").filter(has_text="Global WAF")
+    entry.locator("summary", has_text="WAF changes").click()
+    expect(entry.get_by_text("Global WAF", exact=True)).to_be_visible()
+
+    def request(expected, target="/private-marker?debug=private-value"):
+        url = f'http://127.0.0.1:{before["listen"]["httpPort"]}{target}'
+        try:
+            urlopen(Request(url, headers={"Host": "other.example"}), timeout=10)
+        except HTTPError as error:
+            assert error.code == expected
+        else:
+            raise AssertionError("Expected a WAF block or the fixture's unavailable server")
+
+    # The unavailable server still produces a 502 in detection mode. The WAF itself returns 403.
+    request(502)
+    sites = navigation.get_by_role("link", name="Sites", exact=True)
+    sites.click()
+    site = page.get_by_role("dialog", name="Edit Other", exact=True)
+
+    def edit_site():
+        page.get_by_role("button", name="Edit Other", exact=True).click()
+        site.locator("summary", has_text="Web application firewall").click()
+
+    edit_site()
+    source = site.get_by_label("WAF policy", exact=True)
+    mode = site.get_by_label("WAF mode", exact=True)
+    expect(source).to_have_value("inherit")
+    source.select_option("site")
+    expect(mode).to_have_value("detect")
+    expect(site.get_by_label("Blocked paths")).to_have_value("/reports,archive")
+    mode.select_option("block")
+    site.locator("summary", has_text="Test access").click()
+    expect(site.get_by_text("does not evaluate WAF checks", exact=False)).to_be_visible()
+    save(site)
+    assert saved()["sites"][1]["waf"] == {**policy, "mode": "block"}
+    request(403)
+    navigation.get_by_role("link", name="Traffic", exact=True).click()
+    kind = page.get_by_label("Which requests")
+    kind.select_option("wafDetect")
+    rows = page.locator(".requests tbody tr")
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("WAF detection · Query parameter name (queryName)")
+    expect(rows).to_contain_text("Request details hidden")
+    expect(rows).to_contain_text("Failed (502)")
+    expect(rows).not_to_contain_text("private-")
+    kind.select_option("wafBlock")
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("WAF block · Query parameter name (queryName)")
+    expect(rows).not_to_contain_text("private-")
+    kind.select_option("all")
+    page.get_by_label("Denial reason").select_option("waf")
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("Blocked")
+
+    sites.click()
+    edit_site()
+    mode.select_option("off")
+    save(site)
+    page.reload()
+    expect(page.get_by_text("Site policy · Off", exact=True)).to_be_visible()
+    assert saved()["sites"][1]["waf"] == {**policy, "mode": "off"}
+    edit_site()
+    source.select_option("inherit")
+    save(site)
+    assert saved() == {**before, "waf": policy}
+
+    # Opt in separately so the basic policy above also exercises installs without advanced settings.
+    navigation.get_by_role("link", name="Settings").click()
+    page.get_by_role("button", name="Edit global WAF").click()
+    advanced = editor.get_by_role("checkbox", name="Enable advanced inspection", exact=True)
+    expect(advanced).not_to_be_checked()
+    advanced.check()
+    core = editor.get_by_role("checkbox", name="Use bundled OWASP CRS signatures")
+    expect(core).to_be_checked()
+    core.uncheck()
+    budget = editor.get_by_label("Body inspection budget")
+    expect(budget).to_have_value("65536")
+    budget.fill("0")
+    expect(editor.get_by_label("Blocking threshold")).to_have_value("5")
+    add = editor.get_by_role("button", name="Add rule", exact=True)
+    add.click()
+    add.click()
+    rule = editor.get_by_role("group", name="Custom rule 1", exact=True)
+    rule.get_by_role("button", name="Remove rule").click()
+    rule.get_by_label("Rule ID", exact=True).fill("ReportTag")
+    rule.get_by_label("Contains").fill("monthly-marker")
+    rule.get_by_label("Path prefix").fill("/reports")
+    rule.get_by_label("HTTP method").fill("GET")
+    rule.get_by_label("Score").fill("4")
+    target = rule.get_by_label("Inspect", exact=True)
+    target.select_option("path")
+    expect(rule.get_by_label("Field name")).to_be_hidden()
+    target.select_option("query")
+    rule.get_by_label("Field name").fill("category")
+    editor.get_by_role("button", name="Add exclusion").click()
+    excluded = editor.get_by_label("Excluded rule ID")
+    excluded.fill("UnknownRule")
+    editor.get_by_label("Excluded path prefix").fill("/reports/sample")
+    editor.get_by_label("WAF mode").select_option("block")
+    editor.get_by_role("button", name="Save", exact=True).click()
+    expect(excluded).to_have_attribute("aria-invalid", "true")
+    assert saved() == {**before, "waf": policy}
+    excluded.fill("ReportTag")
+    save(editor)
+    scored = {"coreRuleSet": False, "inspectionBytes": 0, "threshold": 5,
+              "rules": [{"id": "ReportTag", "target": "query", "name": "category", "contains": "monthly-marker",
+                         "score": 4, "path": "/reports", "method": "GET"}],
+              "exclusions": [{"ruleId": "ReportTag", "path": "/reports/sample"}]}
+    assert saved()["waf"] == {**policy, "mode": "block", "advanced": scored}
+    page.reload()
+    expect(page.get_by_text("Global policy · Block · Advanced")).to_be_visible()
+    request(502, "/reports?category=monthly-marker")
+    sites.click()
+    edit_site()
+    source.select_option("site")
+    expect(mode).to_have_value("detect")
+    expect(site.get_by_label("Contains")).to_have_value("monthly-marker")
+    mode.select_option("block")
+    site.get_by_label("Blocking threshold").fill("4")
+    save(site)
+    assert saved()["sites"][1]["waf"]["advanced"] == {**scored, "threshold": 4}
+    assert saved()["waf"]["advanced"] == scored
+    request(403, "/reports?category=monthly-marker")
+    request(502, "/reports/sample?category=monthly-marker")
+    navigation.get_by_role("link", name="Traffic", exact=True).click()
+    page.get_by_label("Find requests").fill("custom.ReportTag")
+    kind.select_option("wafDetect")
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("WAF detection · custom.ReportTag · Score 4")
+    expect(rows).not_to_contain_text("monthly-marker")
+    kind.select_option("wafBlock")
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("WAF block · custom.ReportTag · Score 4")
+    expect(rows).not_to_contain_text("monthly-marker")
+
+    # Export only the global protection section. Keep existing advanced and per-site policies intact.
+    previous = saved()
+    navigation.get_by_role("link", name="Settings").click()
+    page.get_by_role("button", name="Edit global WAF").click()
+    protection = editor.get_by_role("checkbox", name="Enable protection updates", exact=True)
+    expect(protection).not_to_be_checked()
+    protection.check()
+    editor.get_by_label("Protection revision").fill("office-1")
+    editor.get_by_label("Threat networks").fill("192.0.2.0/24")
+    editor.get_by_label("Bot user agents").fill("Office, Example\nOtherBot")
+    editor.get_by_role("checkbox", name="Match requests without a User-Agent").check()
+    editor.get_by_role("button", name="Add patch").click()
+    editor.get_by_label("Patch ID").fill("Reports")
+    editor.get_by_label("Patch path prefix").fill("/reports/wait")
+    editor.get_by_label("Patch method").fill("GET")
+    editor.get_by_label("Expires in UTC").fill("2099-01-01T00:00:00Z")
+    editor.get_by_role("checkbox", name="Temporarily block repeat clients").check()
+    editor.get_by_label("Strikes", exact=True).fill("2")
+    with page.expect_download() as download:
+        editor.get_by_role("button", name="Export protection JSON").click()
+    update = json.loads(download.value.path().read_text(encoding="utf-8"))
+    assert update == {"revision": "office-1", "botAgents": ["Office, Example", "OtherBot"],
+                      "threatNetworks": ["192.0.2.0/24"], "matchMissingAgent": True,
+                      "patches": [{"id": "Reports", "path": "/reports/wait", "method": "GET",
+                                   "expiresUtc": "2099-01-01T00:00:00+00:00"}],
+                      "temporaryBlock": {"strikes": 2, "windowSeconds": 60, "durationSeconds": 300}}
+    assert saved() == previous
+    save(editor)
+    current = {**previous, "waf": {**previous["waf"], "protection": update}}
+    assert saved() == current
+    page.reload()
+    expect(page.get_by_text("Global policy · Block · Advanced · Protection office-1")).to_be_visible()
+
+    sites.click()
+    edit_site()
+    site.get_by_role("checkbox", name="Enable protection updates", exact=True).check()
+    revision = site.get_by_label("Protection revision")
+    file = site.get_by_label("Protection JSON file")
+    review_update = site.get_by_role("button", name="Review update")
+    file.set_input_files({"name": "bad.json", "mimeType": "application/json",
+                          "buffer": b'{"revision":"one","revision":"two"}'})
+    review_update.click()
+    expect(site).to_contain_text("duplicate keys")
+    proposal = {**update, "revision": "office-2"}
+    file.set_input_files({"name": "new.json", "mimeType": "application/json",
+                          "buffer": json.dumps(proposal).encode()})
+    review_update.click()
+    compare = page.get_by_role("dialog", name="Review protection update")
+    expect(compare).to_contain_text("Proposed · office-2")
+    compare.get_by_role("button", name="Cancel").click()
+    expect(revision).to_have_value("rev1")
+    review_update.click()
+    compare.get_by_role("button", name="Apply to draft").click()
+    expect(revision).to_have_value("office-2")
+    expect(site.get_by_label("Bot user agents")).to_have_value("Office, Example\nOtherBot")
+    assert saved() == current
+    save(site)
+    assert saved()["sites"][1]["waf"] == {**previous["sites"][1]["waf"], "protection": proposal}
+    request(403, "/reports/wait")
+    request(403, "/reports/wait")
+    request(403, "/ordinary")
+    navigation.get_by_role("link", name="Traffic", exact=True).click()
+    kind.select_option("wafBlock")
+    search = page.get_by_label("Find requests")
+    search.fill("patch.Reports")
+    expect(rows).to_have_count(2)
+    search.fill("temporaryBlock")
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("Temporary IP block")
+
+    navigation.get_by_role("link", name="Settings").click()
+    page.get_by_label("Configuration file").set_input_files({
+        "name": "before.json", "mimeType": "application/json", "buffer": json.dumps(before).encode(),
+    })
+    page.get_by_role("button", name="Import JSON").click()
+    review = page.get_by_role("dialog", name="Replace active settings?")
+    expect(review).to_contain_text("Global WAF")
+    expect(review).to_contain_text("ReportTag")
+    expect(review).not_to_contain_text("monthly-marker")
+    with page.expect_event("load"):
+        review.get_by_role("button", name="Replace settings").click()
+    assert saved() == before
+    sites.click()
+
+
+def check_security_report(page):
+    page.get_by_role("navigation").get_by_role("link", name="Traffic", exact=True).click()
+    page.get_by_role("button", name="Security report").click()
+    dialog = page.get_by_role("dialog", name="Security report")
+    expect(dialog).to_contain_text("1 process ·")
+    expect(dialog).to_contain_text("custom.ReportTag")
+    with page.expect_download() as download:
+        dialog.get_by_role("button", name="Download JSON").click()
+    raw = download.value.path().read_bytes()
+    report = json.loads(raw)
+    assert report["version"] == 1 and b"monthly-marker" not in raw
+    assert all(set(row) == {"site", "rule", "detections", "blocks"} for row in report["entries"])
+    other = {**report, "source": "0" * 32, "entries": [
+        {"site": "Another proxy", "rule": "path", "detections": 3, "blocks": 2},
+    ]}
+    files = dialog.get_by_label("Load reports")
+    files.set_input_files([
+        {"name": "duplicate.json", "mimeType": "application/json", "buffer": raw},
+        {"name": "other.json", "mimeType": "application/json", "buffer": json.dumps(other).encode()},
+    ])
+    expect(dialog).to_contain_text("2 processes ·")
+    expect(dialog).to_contain_text("Another proxy")
+    files.set_input_files({"name": "invalid.json", "mimeType": "application/json", "buffer": b"{}"})
+    expect(dialog.get_by_role("alert")).to_contain_text("Showing this proxy only")
+    expect(dialog).not_to_contain_text("Another proxy")
+    dialog.get_by_role("button", name="Close").click()
+    expect(dialog).to_have_count(0)
+
+
 def check_country_groups(page, settings):
     def saved():
         return json.loads(settings.read_text(encoding="utf-8"))
@@ -704,6 +987,8 @@ def exercise(folder):
             check_shared_rule(page, settings)
             check_country_blocks(page, settings)
             check_site_countries(page, settings)
+            check_waf(page, settings)
+            check_security_report(page)
             check_country_groups(page, settings)
             page.get_by_role("button", name="Sign out").click()
             page.get_by_label("Password", exact=True).fill(password)

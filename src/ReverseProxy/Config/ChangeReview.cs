@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace ReverseProxy.Config;
@@ -108,7 +109,99 @@ internal sealed record ChangeReview(bool Preview, string? ReviewedVersion, bool 
         }
     }
 
-    // Summarize access only. Never put headers, credentials or the full backup into a preview.
+    // Show the global lists once, even when a change affects many inheriting sites.
+    public static IEnumerable<AccessChange> DescribeWaf(ProxyConfig before, ProxyConfig after)
+    {
+        static string Policy(WafSettings? policy)
+        {
+            if (policy is null)
+            {
+                return "Off (no policy)";
+            }
+
+            var parts = new List<string> { policy.Mode.ToString() };
+            Add("Allowed methods", policy.AllowedMethods);
+            Add("Blocked paths", policy.BlockedPaths);
+            Add("Blocked query names", policy.BlockedQueryNames);
+            Add("Blocked header names", policy.BlockedHeaderNames);
+            if (policy.MaxBodyBytes > 0) parts.Add($"Body up to {policy.MaxBodyBytes} bytes");
+            if (policy.MaxHeaderBytes > 0) parts.Add($"Headers up to {policy.MaxHeaderBytes} bytes");
+            if (policy.MaxUrlBytes > 0) parts.Add($"URL up to {policy.MaxUrlBytes} bytes");
+            if (policy.Protection is { } protection)
+            {
+                var digest = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(protection)))[..16];
+                parts.Add($"Protection {protection.Revision} ({digest}), {protection.ThreatNetworks.Count} networks, {protection.BotAgents.Count} bot patterns, missing agent {protection.MatchMissingAgent}");
+                Add("Patches", [.. protection.Patches.Select(p =>
+                    $"{p.Id} ({p.Method} {p.Path}{(p.ExpiresUtc is { } expiry ? $" until {expiry:O}" : "")})")]);
+                if (protection.TemporaryBlock is { } block)
+                {
+                    parts.Add($"Block for {block.DurationSeconds}s after {block.Strikes} blocks in {block.WindowSeconds}s");
+                }
+            }
+
+            if (policy.Advanced is { } advanced)
+            {
+                // Distinguish literal-only changes without copying a rule's configured text into the audit.
+                var digest = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(advanced)))[..16];
+                parts.Add($"Advanced {digest}, CRS {(advanced.CoreRuleSet ? "on" : "off")}, body {advanced.InspectionBytes} bytes, threshold {advanced.Threshold}");
+                Add("Rules", [.. advanced.Rules.Select(r => $"{r.Id} ({r.Target}, {r.Score}, {r.Method} {r.Path})")]);
+                Add("Exclusions", [.. advanced.Exclusions.Select(e => $"{e.RuleId} on {e.Path}")]);
+            }
+            return string.Join(" · ", parts);
+
+            void Add(string name, IReadOnlyList<string> values)
+            {
+                if (values.Count > 0)
+                {
+                    parts.Add($"{name} {string.Join(", ", values)}");
+                }
+            }
+        }
+
+        var oldGlobal = Policy(before.Waf);
+        var newGlobal = Policy(after.Waf);
+        if (oldGlobal != newGlobal)
+        {
+            yield return new("Global WAF", oldGlobal, newGlobal);
+        }
+
+        string Effective(SiteConfig? site, WafSettings? global, string version)
+        {
+            if (site is null)
+            {
+                return "Site absent";
+            }
+
+            if (site.Waf is not null)
+            {
+                return $"Override · {Policy(site.Waf)}";
+            }
+
+            var suffix = oldGlobal == newGlobal ? "" : $" ({version})";
+            return $"Inherit global · {global?.Mode ?? WafMode.Off}{suffix}";
+        }
+
+        var oldSites = before.Sites.ToDictionary(site => site.Name, StringComparer.OrdinalIgnoreCase);
+        var newSites = after.Sites.ToDictionary(site => site.Name, StringComparer.OrdinalIgnoreCase);
+        foreach (var name in oldSites.Keys.Union(newSites.Keys, StringComparer.OrdinalIgnoreCase))
+        {
+            var old = oldSites.GetValueOrDefault(name);
+            var site = newSites.GetValueOrDefault(name);
+            if ((old?.Waf ?? before.Waf) is null && (site?.Waf ?? after.Waf) is null)
+            {
+                continue;
+            }
+
+            var previous = Effective(old, before.Waf, "previous policy");
+            var current = Effective(site, after.Waf, "new policy");
+            if (previous != current)
+            {
+                yield return new($"{name} · WAF", previous, current);
+            }
+        }
+    }
+
+    // Summarize access only. Never put header values, credentials or the full backup into a preview.
     public static IEnumerable<AccessChange> Describe(ProxyConfig before, ProxyConfig after)
     {
         static string List(IEnumerable<string> entries) => string.Join(", ", entries);
@@ -140,6 +233,11 @@ internal sealed record ChangeReview(bool Preview, string? ReviewedVersion, bool 
         }
 
         foreach (var change in DescribeCountries(before, after))
+        {
+            yield return change;
+        }
+
+        foreach (var change in DescribeWaf(before, after))
         {
             yield return change;
         }

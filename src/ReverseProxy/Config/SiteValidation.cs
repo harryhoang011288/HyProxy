@@ -58,6 +58,7 @@ public sealed partial class ConfigCheck
             StripPath = site.StripPath && path != "/",
             TrustedCountries = CheckCountries(site.TrustedCountries, site.RequireTrustedCountry && site.TrustedCountryGroups.Count == 0, $"{field}.trustedCountries"),
             TrustedCountryGroups = CheckCountryGroupNames(site.TrustedCountryGroups, $"{field}.trustedCountryGroups"),
+            Waf = CheckWaf(site.Waf, $"{field}.waf"),
             Servers = servers,
             HealthCheck = CheckHealth(site.HealthCheck, $"{field}.healthCheck"),
         };

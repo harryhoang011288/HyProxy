@@ -65,6 +65,15 @@ async function remove(name, refresh) {
 }
 
 function history({ items, problem }) {
+  function changes(label, entries) {
+    return entries?.length > 0 && h('details', {},
+      h('summary', {}, label),
+      entries.map(change => h('div', { class: 'stack' },
+        h('strong', {}, change.name),
+        h('div', { class: 'quiet-text' }, 'Before · ', change.before || 'None'),
+        h('div', {}, 'After · ', change.after || 'None'))));
+  }
+
   return h('section', {}, h('h2', {}, 'Audit history'),
     h('p', { class: 'quiet-text' }, 'The last 200 actions on the admin page, including earlier sessions.'),
     problem && h('p', { role: 'alert' }, problem),
@@ -74,10 +83,6 @@ function history({ items, problem }) {
         h('td', {}, formatTime(new Date(item.time))),
         h('td', { class: 'wrap' }, item.name),
         h('td', { class: 'wrap' }, item.action,
-          item.countryChanges?.length && h('details', {},
-            h('summary', {}, 'Country changes'),
-            item.countryChanges.map(change => h('div', { class: 'stack' },
-              h('strong', {}, change.name),
-              h('div', { class: 'quiet-text' }, 'Before · ', change.before || 'None'),
-              h('div', {}, 'After · ', change.after || 'None')))))))))));
+          changes('Country changes', item.countryChanges),
+          changes('WAF changes', item.wafChanges))))))));
 }

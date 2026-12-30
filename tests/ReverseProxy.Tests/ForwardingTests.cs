@@ -197,39 +197,61 @@ public class ForwardingTests
         Assert.All(backend.Requests, request => Assert.Equal(method, request.Method));
     }
 
-    [Fact]
-    public async Task WebSockets_work_and_their_traffic_is_counted()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(WafMode.Detect)]
+    [InlineData(WafMode.Block)]
+    public async Task WebSockets_work_and_their_traffic_is_counted(WafMode? mode)
     {
         await using var backend = await TestBackend.StartAsync(handler: EchoAsync);
         await using var proxy = await StartProxyAsync(backend);
+        if (mode is { } active)
+        {
+            // Only the handshake is HTTP. WebSocket frames must not trigger the one-byte upload limit.
+            proxy.Change(config => config with { Waf = new() { Mode = active, MaxBodyBytes = 1 } });
+        }
+
         using var socket = new ClientWebSocket();
         await socket.ConnectAsync(new Uri(proxy.Url(Host, "/chat").Replace("http://", "ws://")), new HttpMessageInvoker(proxy.Handler()), Token);
         Assert.Equal("hello", await SayAsync(socket, "hello"));
         Assert.Equal(1, proxy.Server.Monitor.InProgress);
         await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "", Token);
 
-        var record = await proxy.LoggedAsync(record => record.Path == "/chat");
+        var record = await proxy.LoggedAsync(_ => true);
+        Assert.Equal("/chat", record.Path);
+        Assert.Null(record.WafRule);
         Assert.Equal((101, TrafficResult.Forwarded), (record.Status, record.Result));
         Assert.InRange(record.Received, 11, 40); // "hello" with its frame, and the closing frame
         Assert.InRange(record.Sent, 7, 40);
         Assert.Equal(0, proxy.Server.Monitor.InProgress);
     }
 
-    [Fact]
-    public async Task WebSockets_work_over_http2()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(WafMode.Detect)]
+    [InlineData(WafMode.Block)]
+    public async Task WebSockets_work_over_http2(WafMode? mode)
     {
         using var certificates = new TestCertificates();
         var host = TestCertificates.UniqueName();
         certificates.Add([host]);
         await using var backend = await TestBackend.StartAsync(handler: EchoAsync);
         await using var proxy = await StartProxyAsync(backend, site => site with { Hosts = [host] });
+        if (mode is { } active)
+        {
+            // Only the handshake is HTTP. WebSocket frames must not trigger the one-byte upload limit.
+            proxy.Change(config => config with { Waf = new() { Mode = active, MaxBodyBytes = 1 } });
+        }
+
         using var socket = new ClientWebSocket();
         socket.Options.HttpVersion = HttpVersion.Version20;
         socket.Options.HttpVersionPolicy = HttpVersionPolicy.RequestVersionExact;
         await socket.ConnectAsync(new Uri(proxy.SecureUrl(host, "/chat").Replace("https://", "wss://")), new HttpMessageInvoker(proxy.Handler()), Token);
         Assert.Equal("hello", await SayAsync(socket, "hello"));
         await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "", Token);
-        var record = await proxy.LoggedAsync(record => record.Path == "/chat");
+        var record = await proxy.LoggedAsync(_ => true);
+        Assert.Equal("/chat", record.Path);
+        Assert.Null(record.WafRule);
         Assert.Equal(TrafficResult.Forwarded, record.Result);
         Assert.InRange(record.Received, 11, 40);
     }

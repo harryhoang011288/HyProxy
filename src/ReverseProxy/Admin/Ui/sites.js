@@ -7,6 +7,8 @@ import { changeSite, parseHeaders } from './site-edit.js';
 import { countryCodes, countryLabel, countryPicker, countrySettings, effectiveCountries, getCountries } from './countries.js';
 import { applyAccess } from './bulk-access.js';
 import { siteAccessPreview } from './site-access.js';
+import { siteWaf } from './waf-editor.js';
+import { siteWafStatus } from './waf.js';
 
 const balancing = {
   roundRobin: 'Each server in turn',
@@ -55,7 +57,8 @@ export function open(page) {
       // The number of requests in progress changes all the time, so it is updated on its own below.
       sites: state.config.sites.map(site => {
         const { servers = [], certificates = [] } = live.get(site.name) ?? {};
-        return { ...site, certificates, states: servers.map(({ active, ...rest }) => rest) };
+        const firewall = (site.waf || state.config.waf) && siteWafStatus(site.waf, state.config.waf);
+        return { ...site, certificates, firewall, states: servers.map(({ active, ...rest }) => rest) };
       }),
     });
     for (const site of liveSites) {
@@ -105,6 +108,7 @@ function describe(site, listen, globalCountries, activity, onEdit) {
       h('dd', {}, site.hosts.map(host => h('div', {}, host === '*' ? 'Any name' : host, site.path === '/' ? '' : site.path))),
       h('dt', {}, site.servers.length === 1 ? 'Server' : 'Servers'),
       h('dd', {}, h('ul', { class: 'servers' }, site.servers.map(server => describeServer(site, server, activity)))),
+      site.firewall && [h('dt', {}, 'WAF'), h('dd', {}, site.firewall)],
       allowed !== null && [
         h('dt', {}, 'Trusted countries'),
         h('dd', {}, allowed.length > 0
@@ -169,7 +173,7 @@ function edit(index) {
   const site = index === undefined ? newSite : structuredClone(state.config.sites[index]);
   const countries = countrySettings(site);
   const globalCountries = globalLists(state.config);
-  const isSame = remember(config => [config.sites, config.rules, globalLists(config)]);
+  const isSame = remember(config => [config.sites, config.rules, globalLists(config), config.waf]);
   let originals;
   let read;
   let preview;
@@ -197,6 +201,7 @@ function edit(index) {
     const originalHost = form.check('sendOriginalHost', 'Tell the server which name the visitor used', site.sendOriginalHost, 'Switch off if the server only answers to its own name.');
     const timeout = number(site.timeoutSeconds, 1, 86400);
     const limit = number(site.requestsPerMinute ?? 0, 0, 1000000);
+    const firewall = siteWaf(form, site.waf, state.config.waf);
     const headerText = headers => lines(Object.entries(headers ?? {}).map(([name, value]) => name + ': ' + value));
     const requestHeaders = headerText(site.requestHeaders);
     const responseHeaders = headerText(site.responseHeaders);
@@ -219,6 +224,7 @@ function edit(index) {
       sendOriginalHost: originalHost.control.checked,
       acceptAnyCertificate: false,
       requestsPerMinute: limit.valueAsNumber || 0,
+      waf: firewall.read(),
       requestHeaders: parseHeaders(requestHeaders.value),
       responseHeaders: parseHeaders(responseHeaders.value),
       timeoutSeconds: timeout.valueAsNumber || 0,
@@ -233,6 +239,7 @@ function edit(index) {
       together,
       redirect.field,
       siteCountries(form, countries, globalCountries),
+      firewall.element,
       h('details', { class: 'more' }, h('summary', {}, 'More settings'), h('div', { class: 'fields' },
         form.field('path', 'Path', path, 'With /app, only addresses that start with /app belong to this site. / means everything.'), strip.field,
         originalHost.field,

@@ -74,7 +74,7 @@ internal sealed class ProxyApp : IAsyncDisposable
         var tls = new CertificateSelection(store, certificates);
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
-            kestrel.Limits.MaxRequestBodySize = null; // Upload limits are up to the servers behind the proxy.
+            kestrel.Limits.MaxRequestBodySize = null; // Optional per-site upload limits run after routing.
             kestrel.Limits.MaxRequestLineSize = 16 * 1024;
             kestrel.Limits.MaxRequestHeadersTotalSize = 64 * 1024;
             kestrel.RequestHeaderEncodingSelector = _ => Encoding.Latin1;
@@ -101,6 +101,7 @@ internal sealed class ProxyApp : IAsyncDisposable
         {
             proxy.Use(pipeline.CheckRulesAsync);
             proxy.Use(pipeline.LimitRequestsAsync);
+            proxy.Use(pipeline.InspectRequestAsync);
             proxy.Use(_app.Services.GetRequiredService<ServerRetry>().TryServersAsync);
             proxy.UseSessionAffinity();
             proxy.UseLoadBalancing();

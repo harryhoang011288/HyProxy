@@ -45,7 +45,8 @@ internal sealed class AccountApi(AdminPassword password, AdminSessions sessions,
     public void RecordSettingsChange(HttpContext context, string action, ProxyConfig before, ProxyConfig after)
     {
         var changes = ChangeReview.DescribeCountries(before, after).ToArray();
-        audit.Record(Name(context), action, changes.Length > 0 ? changes : null);
+        var waf = ChangeReview.DescribeWaf(before, after).ToArray();
+        audit.Record(Name(context), action, changes.Length > 0 ? changes : null, waf.Length > 0 ? waf : null);
         log.LogInformation(AppEvents.SettingsCommitted, "Administrator {Name} completed an action. {Action}.", Name(context), action);
     }
 

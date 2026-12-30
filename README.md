@@ -5,6 +5,7 @@ Visitors connect to this program, and it passes their requests on to the web ser
 - **Sites**: publishes any number of websites and APIs by host name, over HTTP and HTTPS, including WebSockets.
 - **Several servers per site**: shares the requests between them and skips servers that are down.
 - **Access** checks the client address, country and ordered rules for sites, paths and servers.
+- **[Web application firewall](#web-application-firewall)** detects or blocks requests by method, path, query name, header name and size.
 - **Traffic log**: one line per request in a CSV file per day.
 - **Admin page**: shows live traffic and changes all settings, which take effect at once.
 
@@ -286,6 +287,119 @@ Settings from the earlier preview retain an active trusted list. If the earlier 
 
 When editing shared servers, review the listed changes to rule coverage before saving. A rule can still cover one site while losing another that moved to a new server. Cancel and adjust your rules first if the proposed coverage is wrong. If another administrator changes the same settings, reopen the editor to review the latest values.
 
+## Web application firewall
+
+Use the WAF to restrict HTTP methods, block paths or parameter and header names, and set request size limits. It checks public requests after access rules and rate limiting, before forwarding. Each request uses one policy even during failover. A WAF block consumes one rate-limit slot. Redirects and earlier denials end before this check. The local dashboard and backend health checks stay separate.
+
+### Start with detection
+
+1. Open *Settings → Edit global WAF*, or *Sites → Edit → Web application firewall (WAF)* to try one site first. Existing installations start with the WAF off. New policies start in *Detect only*.
+2. Choose the checks you need. Empty lists and zero limits skip their respective checks. Save and send representative requests to a staging site, including uploads, API calls and browser preflight requests. *Access → Try it out* and the site access preview skip WAF checks.
+3. In *Traffic*, select *WAF detections* under *Which requests*. Detection records the first match and lets the request continue. A backend can still return an error. Adjust the policy until expected traffic passes.
+4. Select *Block* and save. Verify *WAF blocks* in Traffic and confirm blocked requests never reached the backend. Switch back to *Detect only* to resume forwarding matches or *Off* to stop checking and retain the settings.
+
+Every site inherits the global policy unless you choose *Use a site policy*. A site policy **replaces the entire global WAF policy** for that site. A new override copies the current global checks into a detection-only draft. Check the mode before saving, especially when the global policy blocks. Future global edits have no effect on overrides. Selecting *Inherit global policy* and saving removes the override. Other access controls always apply.
+
+### Settings and response codes
+
+In `config.json`, add the optional `waf` object at the top level or within a site. For example, this policy reports unexpected methods, selected paths and names, and oversized requests.
+
+```json
+{
+  "waf": {
+    "mode": "detect",
+    "allowedMethods": ["GET", "HEAD", "POST", "OPTIONS"],
+    "blockedPaths": ["/internal"],
+    "blockedQueryNames": ["debug"],
+    "blockedHeaderNames": ["X-Debug"],
+    "maxUrlBytes": 8192,
+    "maxHeaderBytes": 32768,
+    "maxBodyBytes": 1048576
+  }
+}
+```
+
+Choose `off`, `detect` or `block`. A present policy with no mode defaults to `detect`. Each list accepts up to 64 entries. Use one per line in the dashboard. Paths allow 256 characters per entry, other lists 128.
+
+| Check | What it checks | HTTP status in Block mode |
+| --- | --- | --- |
+| `allowedMethods` | Allowed HTTP tokens, saved in uppercase and compared exactly. Include HEAD, OPTIONS or CONNECT if required. | 403 |
+| `maxUrlBytes` | Raw request target including the query, up to 16,384 bytes | 414 |
+| `maxHeaderBytes` | Parsed header names counted once plus all their values, excluding wire framing, up to 65,536 bytes | 431 |
+| `maxBodyBytes` | Request body size, up to 16,777,216 bytes (16 MiB) | 413 |
+| `blockedPaths` | Case-insensitive folder prefixes before path stripping. Both literal and normalized paths are checked. `/internal` covers `/internal/news` and leaves `/internalized` open. Use `/` to match everything. | 403 |
+| `blockedQueryNames` | Case-insensitive keys decoded once, including repeated and bare names. Use ASCII letters, numbers, dots, hyphens and underscores. Invalid percent escapes in keys also match when this list is enabled. | 403 |
+| `blockedHeaderNames` | Case-insensitive presence of an incoming header before proxy transformations | 403 |
+
+Kestrel can reject malformed or oversized requests before WAF evaluation. Its request line limit is 16 KiB and its total header limit is 64 KiB. Only the optional advanced checks below inspect values and body fields. WebSocket frames, responses and uploaded file contents are outside their scope.
+
+**Uploads.** A declared body length is checked immediately. With no declared length, detection counts bytes read during forwarding. An early backend response can leave some bytes unread. Blocking with a body limit buffers up to the limit plus one byte before dispatch. Allowed uploads reach the backend intact. Above 64 KiB, ASP.NET Core can use a temporary file until request completion. Protect the service's temporary directory and allow space for concurrent uploads. An idle precheck uses the site's timeout and returns 408. A storage failure prevents forwarding and returns 503.
+
+### Advanced inspection
+
+In a WAF editor, turn on *Enable advanced inspection* in *Detect only* mode. Omitting `advanced` preserves the basic checks. Review *Traffic* for expected requests that would meet the threshold. The following example scores a specific form field on a staging endpoint. Set the global or site policy’s `advanced` property to this object.
+
+```json
+{
+  "coreRuleSet": true,
+  "inspectionBytes": 65536,
+  "threshold": 5,
+  "rules": [
+    { "id": "Draft", "method": "POST", "path": "/reports", "target": "body",
+      "name": "status", "contains": "preview", "score": 5 }
+  ],
+  "exclusions": [ { "ruleId": "Draft", "path": "/reports/staging" } ]
+}
+```
+
+- **Scores.** The first protection or basic match ends inspection. Otherwise each distinct custom rule and supported core signature adds points once. Traffic shows the first ID and total score. Block mode returns 403 at or above the threshold (1–100, default 5). Lower scores still appear as detections.
+- **Custom rules.** Use up to 32 distinct, case-sensitive IDs starting with an ASCII letter, followed by letters, digits, underscores or hyphens (32 characters total). Scope each to a path prefix and optionally a method. Match a literal substring of 1–128 characters in a path, decoded query value, incoming header value or body field using `path`, `query`, `header` or `body`. Optional field names match exactly. Names and substrings ignore case. A rule scores 1–100 points, default 5. A path rule checks both interpretations of the path.
+- **Exclusions.** Up to 64 entries can suppress the score of one custom ID or six-digit inbound CRS ID on a required path prefix. Both path interpretations must match. Copy the ID after `custom.` or `crs.` from Traffic. Use a narrow prefix. Exclusions never suppress basic checks or incomplete inspections.
+- **OWASP coverage.** The bundled Core Rule Set 4.30.0 runs in process at paranoia level 1. HyProxy scores logged inbound signatures in 910000–948999, including checks for SQL injection, cross-site scripting, path traversal and command injection. Critical, error, warning and notice severities score 5, 4, 3 and 2. This is a subset of CRS. It uses the engine's request phases with HyProxy's decoded fields. Raw body, file content, response and higher paranoia checks are excluded. Set `coreRuleSet` to false to use custom checks alone. Rule updates ship with the executable. Test the pinned dependency, license notices and signature fixtures together before upgrading. Keep the previous executable and compatible configuration for rollback.
+- **Limits.** The body budget defaults to 65,536 bytes, up to 262,144. Use zero to skip bodies and remove any body rules. The tighter of the budget and the basic size limit applies. Blocking buffers at most that many bytes plus one in memory. Detection copies a bounded amount as the backend reads and can report `incompleteBody` on early responses. Allow for the shared engine's initial load and concurrent uploads when sizing the service.
+- **Formats.** Supported nonempty bodies are uncompressed UTF-8 JSON (including +json), URL-encoded forms, plain text and multipart forms. JSON scalars use the nearest property name, including array entries. Root values and plain text have no name. Multipart checks text fields and filenames. Limits include 32 JSON levels, 256 properties, 256 body fields, 256-character body field names and 256 query parameters. The engine also limits argument counts and total decoded field bytes.
+- **Incomplete checks.** In Block mode invalid syntax returns 400, unsupported media or encoding 415, inspection limits 413 (414 for query count), and engine errors, regex timeouts or exhausted inspection slots 503. These decisions apply regardless of score. Detection records the finding and preserves forwarding. Verify the formats, workload and limits on staging before enabling blocking.
+
+### Protection updates
+
+Choose *Enable protection updates* to add a versioned set of threat networks, bot patterns and virtual patches. Edit the fields directly or prepare an offline JSON file. This example uses documentation addresses and a temporary patch for one endpoint.
+
+```json
+{
+  "revision": "office-1",
+  "threatNetworks": ["192.0.2.0/24"],
+  "botAgents": ["ExampleCrawler"],
+  "matchMissingAgent": false,
+  "patches": [
+    { "id": "PausePreview", "path": "/reports/preview", "method": "POST", "expiresUtc": "2030-01-01T00:00:00Z" }
+  ],
+  "temporaryBlock": { "strikes": 5, "windowSeconds": 60, "durationSeconds": 300 }
+}
+```
+
+1. Obtain the indicators through a trusted channel. Keep a copy of the current settings and use *Export protection JSON* to back up the protection draft. The revision is an operator label of 1–40 ASCII letters, digits, dots, underscores or hyphens. Give each update a new label. HyProxy does not authenticate feeds or poll remote URLs.
+2. Select a UTF-8 protection JSON file of up to 512 KiB. Choose *Review update*, expand the proposed JSON and check every network and patch. *Apply to draft* replaces the entire protection section. Other WAF checks, the mode and unrelated settings stay unchanged. Saving activates the draft. Test in *Detect only* before switching to *Block*. The same object goes under `waf.protection` in a full configuration.
+3. For a rollback, review and apply the previous protection file or restore the previous settings from configuration history. To remove these checks alone, clear *Enable protection updates* and save. Keep the underlying application up to date even when a patch is active.
+
+Protection checks run before the basic and advanced checks. A match returns 403 in Block mode and records a detection in Detect only.
+
+| Check in evaluation order | Behavior |
+| --- | --- |
+| Temporary IP block | Optional. Count actual WAF denials for one site and direct IP in a fixed window starting at the first denial. At 2–1000 strikes in 1–3600 seconds, block subsequent requests for 1–86400 seconds. Detections, engine failures and hits during an active block never add strikes. |
+| Threat network | Match the direct IPv4 or IPv6 peer against up to 4,096 addresses, CIDR networks or inclusive ranges. Forwarded addresses have no effect. |
+| Virtual patch | Up to 32 patches with distinct IDs using the custom rule ID format. Match either interpretation of a path prefix and optionally an HTTP method. Use UTC ending in `Z` or `+00:00`. A missing expiry keeps the patch active until removed. |
+| Bot controls | Match a missing or blank User-Agent if selected, or one of up to 64 literal case-insensitive substrings of up to 128 characters each. User-Agent values are self-reported and cannot prove identity. |
+
+**Shared addresses.** When a gateway replaces client addresses, one temporary block can affect all visitors behind it. Verify the direct IP in Traffic first. Each policy tracks at most 10,000 site and address pairs. At capacity new pairs wait for a free slot while all normal checks continue. Restarting the process or activating new settings resets strike counts and temporary blocks. Synchronized nodes share settings and maintain independent counts.
+
+### Security reporting
+
+In *Traffic → Security report*, review detections and blocks grouped by site and first rule since process start. The report counts each matching request once. It stores up to 256 site and rule pairs per process and groups additional pairs under *Other sites and rules*. This accounting continues when CSV logging is disabled or the event limit is reached.
+
+Use *Download JSON* on each proxy. On a central review machine running the dashboard, select up to 16 trusted snapshots under *Load reports* (256 KiB per file). The browser combines them with the local snapshot. Each selection replaces the previous selection. Repeated snapshots from the same process contribute only their newest counts. Restarts create new source IDs. Check the source time ranges before comparing counts. Reports contain source IDs, times, configured site names, rule IDs and counts. Files stay in the browser. Export before restarting if you need to retain the totals.
+
+**Security events.** A match adds the rule ID to the Traffic row. The CSV `detail` field records, for example, `WAF detect queryName` or `WAF block method`. Only blocking sets `denial_reason` to `waf`. Matched rows hide the method, host, path, query and error details. Event 212 records the action, rule ID, site and settings version for the first 60 matches per proxy per UTC minute. The event limit does not affect Traffic or CSV logging. Keep secrets out of policies. Configuration history and the local admin audit can include configured rules.
+
 ## Several servers for one site
 
 List all of them in the site's settings and choose how to share the requests: each server in turn, the least busy one, or the first one that is up, with the others as standbys.
@@ -299,7 +413,7 @@ List all of them in the site's settings and choose how to share the requests: ea
 
 Daily CSV files such as `traffic-2026-12-29.csv` are in `C:\ProgramData\ReverseProxy\logs`. They contain the time, client, request, result, site, server, bytes received and sent, and duration. Files are deleted after 30 days, or earlier if they take up more than 5000 MB together. Both limits are under *Settings*.
 
-The last two columns are `country` (two-letter code, blank if unknown) and `denial_reason` (`addressList`, `globalCountry`, `siteCountry`, `accessRule`, `rateLimit` or blank). HyProxy starts a new numbered part when the day's existing file uses the older header. Earlier records stay unchanged.
+The last two columns are `country` (two-letter code, blank if unknown) and `denial_reason` (`addressList`, `globalCountry`, `siteCountry`, `accessRule`, `rateLimit`, `waf` or blank). HyProxy starts a new numbered part when the day's existing file uses the older header. Earlier records stay unchanged.
 
 HyProxy checks both limits at startup, every ten minutes and when opening a new file. Checks continue while the proxy is idle or file logging is off. A file held open by another application may have to wait for the next check.
 
@@ -329,13 +443,13 @@ Sessions expire after one hour without operator activity and after 12 hours in a
 
 - **Traffic** shows answered, blocked and failed requests for the selected period. Choose ten minutes, one hour or 24 hours at the top of the page. The in-progress count always shows current activity. The longer views also show HTTP request count, mean duration and bytes transferred. History uses fixed intervals in memory and resets on service restart. CSV files remain available independently.
 - **Traffic by country** totals all websites for the chart period. Allowed counts forwarded requests and redirects, including responses with error status from IIS. Denied counts policy blocks, rate limits and every refused connection, including repeats omitted from the detailed logs. Other outcomes are excluded. In *Latest requests*, combine website, country and denial reason filters. Requests denied before routing have no site. Private or unmapped addresses appear under *Unknown*.
-- **Accounts** lets the built-in `admin` create or remove named administrators. Each can view traffic, edit settings and change their own password. A removed account loses access immediately. The latest 200 dashboard actions are kept locally. Expand *Country changes* to see the previous and new global, site and group selections on successful saves, imports and restores. Use *Refresh* to update the list. Manual edits and synchronization appear separately in the event log.
-- **Settings → Configuration history** exports JSON and restores or imports a full set of settings, including ports. Choose *Show backups → Restore* to compare a specific backup with the active version. The same comparison opens for *Import JSON*. Check the country lists, IPs, rules, routes, server and health settings, limits, logging and ports. Custom header values and probe query strings stay hidden in comparisons. Older backups can switch off restrictions that were added later. Cancel to keep the active settings or confirm to replace them and keep a local backup. A change to either version requires a fresh review. Credentials, certificates, audit and traffic data are excluded. Back up `admin-password.json`, `admin-accounts.json` and `admin-audit.json` separately with administrator-only access.
+- **Accounts** lets the built-in `admin` create or remove named administrators. Each can view traffic, edit settings and change their own password. A removed account loses access immediately. The latest 200 dashboard actions are kept locally. Expand *WAF changes* to review committed policy edits. Expand *Country changes* to see the previous and new global, site and group selections on successful saves, imports and restores. Use *Refresh* to update the list. Manual edits and synchronization appear separately in the event log.
+- **Settings → Configuration history** exports JSON and restores or imports a full set of settings, including ports. Choose *Show backups → Restore* to compare a specific backup with the active version. The same comparison opens for *Import JSON*. Check WAF policies, country lists, IPs, rules, routes, server and health settings, limits, logging and ports. Custom header values and probe query strings stay hidden in comparisons. Older backups can switch off restrictions that were added later. Cancel to keep the active settings or confirm to replace them and keep a local backup. A change to either version requires a fresh review. Credentials, certificates, audit and traffic data are excluded. Back up `admin-password.json`, `admin-accounts.json` and `admin-audit.json` separately with administrator-only access.
 - **Multiple servers** can share settings using one publisher and read-only followers. See [synchronization setup](docs/sync.md). Each machine keeps local ports, certificates, credentials and counters. The default is standalone.
 - **Reloads** keep requests already forwarding on their chosen settings. A request caught between routing versions can briefly receive HTTP 503. Check *Events* if that persists.
 - **Settings** shows configured and active ports separately. When a replacement port is busy, the proxy can keep its previous listener. HTTPS redirects follow the active listener on the incoming address. If none is available, visitors receive HTTP 503. Swapping ports can briefly interrupt new connections.
 
-Before upgrading, keep a copy of your old settings with the previous executable. Older releases reject new JSON fields, so use the matching backup if you roll back.
+Before upgrading, keep a copy of your old settings and `admin-audit.json` with the previous executable. For a downgrade after WAF edits, archive the current audit file securely and restore the compatible copy while the service is stopped. Older builds cannot read audit entries containing `wafChanges`. Older releases reject new JSON fields, so use the matching backup if you roll back.
 
 ### Upgrade and recovery
 
@@ -421,6 +535,7 @@ The proxy writes important events to the Windows *Application* log under the sou
 | 200, 201 | **A server is down**, a server is up again |
 | 210 | A site asks for Windows sign-in |
 | 211 | A server address leads back to the proxy itself |
+| 212 | WAF detection or block, limited to 60 events per UTC minute |
 | 300 | A visitor asked for a name without a valid certificate |
 | 301 | **A certificate expires soon** |
 | 302 | A certificate can't be used, for example because its key can't be read |
@@ -491,6 +606,7 @@ A successful comparison returns JSON and exits 0. Exit 1 indicates drift, an exc
 - Visitors can use TLS 1.2 and, from Windows Server 2022 on, TLS 1.3. Older encryption is refused.
 - It forwards web traffic only: no remote desktop, databases or mail.
 - It contains .NET, ASP.NET Core and YARP, copyright .NET Foundation and Contributors, under the MIT license.
+- The executable embeds Pondhawk.Waf.CoreRuleSet 0.2.9, the OWASP Core Rule Set and libinjection. Read the [third-party notices and licenses](http://localhost:9900/Pondhawk.Waf.LICENSE.txt) on the configured admin port.
 - The executable includes the [user-country database](https://github.com/sapics/ip-location-db#country) under [PDDL 1.0](https://opendatacommons.org/licenses/pddl/1-0/) and the [MaxMind.Db reader](https://github.com/maxmind/MaxMind-DB-Reader-dotnet) under Apache 2.0. The admin server provides a [copy of the license](http://localhost:9900/MaxMind.Db.LICENSE.txt) on its configured port. The database is offline. Updates are optional and manual.
 
 ## Verify and update the country database
@@ -582,6 +698,10 @@ pwsh -NoProfile -File .agents/skills/hyproxy-release/scripts/package.ps1
 
 ### Project skills
 
-The source repository includes a workflow index in `AGENTS.md` and nine Codex skills in `.agents/skills`. For example, ask `$hyproxy-review` to review a branch, `$hyproxy-config` to extend a setting or `$hyproxy-country` to check a change to trusted countries, group membership or the offline database. After editing skills, run `python tests/skills/validate.py` with the development dependencies above. The verification, packaging and read-only diagnostic scripts also work directly from PowerShell without Codex.
+The source repository includes a workflow index in `AGENTS.md` and Codex skills in `.agents/skills`. For example, ask `$hyproxy-review` to review a branch, `$hyproxy-config` to extend a setting or `$hyproxy-country` to check a change to trusted countries, group membership or the offline database.
+
+For firewall changes, try “Use `$hyproxy-waf` to verify that detection preserves the forwarded request and that a block reaches no backend.”
+
+After editing skills, run `python tests/skills/validate.py` with the development dependencies above. The verification, packaging and read-only diagnostic scripts also work directly from PowerShell without Codex.
 
 To inspect an offline data folder, use `pwsh -NoProfile -File .agents/skills/hyproxy-diagnose/scripts/diagnose.ps1 -DataPath 'C:\Cases\ProxyCopy'`. Omit `-DataPath` to inspect the local installation. The summary excludes raw settings, event messages and traffic records.

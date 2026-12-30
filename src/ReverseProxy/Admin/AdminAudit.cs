@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using ReverseProxy.Config;
 using ReverseProxy.Hosting;
@@ -22,11 +23,11 @@ internal sealed class AdminAudit(AppPaths paths, TimeProvider time, ILogger<Admi
         }
     }
 
-    public void Record(string name, string action, AccessChange[]? countryChanges = null)
+    public void Record(string name, string action, AccessChange[]? countryChanges = null, AccessChange[]? wafChanges = null)
     {
         lock (_lock)
         {
-            Entry[] items = [new Entry(time.GetUtcNow(), name, action, countryChanges), .. Load().Take(Limit - 1)];
+            Entry[] items = [new Entry(time.GetUtcNow(), name, action, countryChanges, wafChanges), .. Load().Take(Limit - 1)];
             if (_latest is null)
             {
                 return; // Do not replace an unreadable file with an empty history.
@@ -78,6 +79,8 @@ internal sealed class AdminAudit(AppPaths paths, TimeProvider time, ILogger<Admi
         _failed = true;
     }
 
-    internal sealed record Entry(DateTimeOffset Time, string Name, string Action, AccessChange[]? CountryChanges = null);
+    internal sealed record Entry(DateTimeOffset Time, string Name, string Action, AccessChange[]? CountryChanges = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        AccessChange[]? WafChanges = null);
     internal sealed record Snapshot(IReadOnlyList<Entry> Items, string? Problem);
 }

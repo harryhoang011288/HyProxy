@@ -19,6 +19,7 @@ public sealed class TrafficMonitor(TimeProvider time)
     private readonly Window _live = new(Slices, SecondsPerSlice);
     private readonly Window _hour = new(60, 60);
     private readonly Window _day = new(96, 15 * 60);
+    private readonly WafCounters _waf = new();
     private long _count;
     private int _inProgress;
 
@@ -37,6 +38,10 @@ public sealed class TrafficMonitor(TimeProvider time)
         {
             record = record with { Id = ++_count };
             _latest[(_count - 1) % Remembered] = record;
+            if (record.WafRule is { } rule)
+            {
+                _waf.Add(record.Site, rule, record.DenialReason == TrafficDenial.Waf);
+            }
 
             var now = time.GetUtcNow().ToUnixTimeSeconds();
             var index = CountryIndex(record.Country);
@@ -44,6 +49,14 @@ public sealed class TrafficMonitor(TimeProvider time)
             _hour.Add(record, now, index);
             _day.Add(record, now, index);
             return record;
+        }
+    }
+
+    internal WafReport SecurityReport()
+    {
+        lock (_lock)
+        {
+            return _waf.Snapshot(Started, time.GetUtcNow());
         }
     }
 

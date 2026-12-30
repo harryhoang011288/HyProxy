@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Http;
 using ReverseProxy.Access;
 using ReverseProxy.Proxying;
 using ReverseProxy.Traffic;
+using ReverseProxy.Waf;
 using Yarp.ReverseProxy.Configuration;
 using Yarp.ReverseProxy.Forwarder;
 using Yarp.ReverseProxy.Health;
@@ -53,6 +54,8 @@ public sealed class ActiveConfig
 {
     private readonly Dictionary<string, SiteConfig> _sites;
     private readonly CountrySelections _countries;
+    private readonly RequestInspector? _globalInspector;
+    private readonly Dictionary<string, RequestInspector?> _siteInspectors;
     private readonly Lazy<IReadOnlyList<string>> _countryWarnings;
     private readonly string _revision = Guid.NewGuid().ToString("N");
     private const string RevisionKey = "revision";
@@ -61,12 +64,17 @@ public sealed class ActiveConfig
     {
         AllowedClients = AddressList.Parse(config.AllowedClients);
         _countries = new CountrySelections(config);
+        _globalInspector = RequestInspector.Create(config.Waf);
+        _siteInspectors = config.Sites.Where(site => site.Waf is not null).ToDictionary(
+            site => site.Name, site => RequestInspector.Create(site.Waf), StringComparer.OrdinalIgnoreCase);
         _countryWarnings = new(() => FindCountryWarnings(config));
         Rules = new RuleSet(config.Rules);
         _sites = config.Sites.ToDictionary(site => site.Name, StringComparer.OrdinalIgnoreCase);
         Routes = [.. config.Sites.SelectMany(site => site.Hosts.Select(host => ToRoute(site, host)))];
         Clusters = [.. config.Sites.Select(ToCluster)];
     }
+
+    internal RequestInspector? InspectorFor(SiteConfig site) => site.Waf is null ? _globalInspector : _siteInspectors[site.Name];
 
     public AddressList AllowedClients { get; }
     public RuleSet Rules { get; }
@@ -193,7 +201,10 @@ public sealed class ActiveConfig
 
         var by = result.Rule is { } rule ? $"The rule \"{rule}\" allows it" : "No rule blocks it";
         var which = allowed.Count == servers.Length ? "" : $", but only on {string.Join(" and ", allowed)}";
-        return new(true, $"{by}{which}. It goes to the site \"{site.Name}\".", country);
+        var firewall = InspectorFor(site) is { } inspector
+            ? " This preview does not evaluate the WAF." + (inspector.Blocking ? " A real request may still be blocked." : "")
+            : "";
+        return new(true, $"{by}{which}. It goes to the site \"{site.Name}\".{firewall}", country);
     }
 
     private RouteConfig ToRoute(SiteConfig site, string host) => new()

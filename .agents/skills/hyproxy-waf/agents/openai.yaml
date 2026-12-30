@@ -1,0 +1,4 @@
+interface:
+  display_name: "HyProxy Web Application Firewall"
+  short_description: "Design and verify WAF inspection, detection and blocking"
+  default_prompt: "Use $hyproxy-waf to plan a per-site HTTP method rule and show how to test detection-only mode, blocking and rollback."

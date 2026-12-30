@@ -33,6 +33,29 @@ public class AdminPageTests
     private static async Task<JsonNode> GetAsync(HttpClient browser, string path) => JsonNode.Parse(await browser.GetStringAsync(path, Token))!;
 
     [Fact]
+    public async Task Waf_protection_preview_validates_a_single_section_without_publishing_it()
+    {
+        const string url = "/api/waf/protection/preview";
+        await using var proxy = await TestProxy.StartAsync(TestProxy.Config());
+        using var browser = await SignInAsync(proxy);
+        var current = proxy.Server.Store.Current;
+        var result = await PostAsync(browser, url, new
+        {
+            json = """{"revision":"r2","threatNetworks":["192.0.2.19/24"],"patches":[{"id":"Preview","path":"/reports"}]}""",
+        });
+        Assert.Equal("192.0.2.0/24", (string?)result["protection"]!["threatNetworks"]![0]);
+        Assert.Equal("Preview", (string?)result["protection"]!["patches"]![0]!["id"]);
+        foreach (var json in new[] { """{"revision":"r1","revision":"r2"}""", """{"revision":"r1","mode":"off"}""",
+            """{"revision":"r2","threatNetworks":["invalid"]}""", "null" })
+        {
+            using var response = await browser.PostAsJsonAsync(url, new { json }, Token);
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        }
+
+        Assert.Same(current, proxy.Server.Store.Current);
+    }
+
+    [Fact]
     public async Task Nothing_works_without_signing_in()
     {
         await using var proxy = await TestProxy.StartAsync(TestProxy.Config());
@@ -40,6 +63,7 @@ public class AdminPageTests
         Assert.True((bool)(await GetAsync(browser, "/api/hello"))["passwordSet"]!);
         (HttpMethod Method, string Path)[] calls =
         [
+            (HttpMethod.Get, "/api/waf/report"), (HttpMethod.Post, "/api/waf/protection/preview"),
             (HttpMethod.Get, "/api/config/history"), (HttpMethod.Get, "/api/config/export"),
             (HttpMethod.Post, "/api/config/import"), (HttpMethod.Post, "/api/config/restore"),
             (HttpMethod.Get, "/api/live"), (HttpMethod.Get, "/api/events"), (HttpMethod.Get, "/api/config"), (HttpMethod.Put, "/api/config"),
@@ -253,6 +277,35 @@ public class AdminPageTests
         await SendAsync(HttpStatusCode.Conflict); // The active version has changed since the review.
         Assert.Empty(backend.Requests);
         Assert.Empty(backend.Probes);
+    }
+
+    [Fact]
+    public async Task Firewall_settings_are_validated_and_audited_only_on_commit()
+    {
+        var site = TestProxy.Site("docs", "http://127.0.0.1:1") with { HealthCheck = new() { Enabled = false } };
+        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig(site));
+        using var browser = await SignInAsync(proxy);
+        var current = proxy.Server.Store.Current;
+        var policy = new WafSettings { Mode = WafMode.Block, BlockedPaths = ["/"] };
+        Task<HttpResponseMessage> SaveAsync(WafSettings waf) => browser.PutAsJsonAsync("/api/config",
+            new { config = current.Config with { Waf = waf }, basedOn = current.Version }, ConfigJson.Options, Token);
+        using var invalid = await SaveAsync(policy with { MaxBodyBytes = -1 });
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        Assert.Contains("waf.maxBodyBytes", await invalid.Content.ReadAsStringAsync(Token));
+        Assert.Same(current, proxy.Server.Store.Current);
+
+        using var saved = await SaveAsync(policy);
+        saved.EnsureSuccessStatusCode();
+        using var stale = await SaveAsync(policy with { Mode = WafMode.Off });
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        var exported = await GetAsync(browser, "/api/config/export");
+        Assert.Equal("block", (string?)exported["waf"]!["mode"]);
+        var preview = await PostAsync(browser, "/api/test-access", new { client = "127.0.0.1", url = "http://docs.example.com/" });
+        Assert.Contains("does not evaluate the WAF", (string?)preview["message"]);
+        var entries = (await GetAsync(browser, "/api/accounts"))["audit"]!["items"]!.AsArray();
+        var committed = Assert.Single(entries, item => item!["wafChanges"] is not null);
+        Assert.Equal("Saved settings", (string?)committed!["action"]);
+        Assert.Contains(committed["wafChanges"]!.AsArray(), row => (string?)row!["name"] == "Global WAF");
     }
 
     [Fact]

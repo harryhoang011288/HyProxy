@@ -4,6 +4,8 @@ import { trafficChart } from './chart.js';
 import { countryLabel } from './countries.js';
 import { firstSteps } from './sites.js';
 import { state } from './state.js';
+import { wafAction, wafFinding } from './waf.js';
+import { showSecurityReport } from './waf-report.js';
 
 const rowsToShow = 200;
 const denials = {
@@ -12,6 +14,7 @@ const denials = {
   addressList: 'IP address list',
   accessRule: 'Access rule',
   rateLimit: 'Rate limit',
+  waf: 'WAF',
 };
 const locationName = code => code ? countryLabel(code) : 'Unknown';
 const siteKey = site => site ? 'site:' + site : 'unrouted';
@@ -33,6 +36,8 @@ const filters = {
   failed: request => results[request.result](request)[0] === 'error',
   reloading: request => request.result === 'reloading',
   blocked: request => results[request.result](request)[0] === 'blocked',
+  wafDetect: request => wafAction(request) === 'wafDetect',
+  wafBlock: request => wafAction(request) === 'wafBlock',
 };
 
 export const title = 'Traffic';
@@ -50,7 +55,8 @@ export function open(page) {
   const search = h('input', { type: 'search', placeholder: 'Client, address or server', 'aria-label': 'Find requests', oninput: redraw });
   const kind = h('select', { 'aria-label': 'Which requests', onchange: redraw },
     h('option', { value: 'all' }, 'All requests'), h('option', { value: 'failed' }, 'Only failed'),
-    h('option', { value: 'reloading' }, 'Only reload 503s'), h('option', { value: 'blocked' }, 'Only blocked'));
+    h('option', { value: 'reloading' }, 'Only reload 503s'), h('option', { value: 'blocked' }, 'Only blocked'),
+    h('option', { value: 'wafDetect' }, 'WAF detections'), h('option', { value: 'wafBlock' }, 'WAF blocks'));
   const website = h('select', { 'aria-label': 'Website', onchange: redraw });
   const country = h('select', { 'aria-label': 'Country', onchange: redraw });
   const reason = h('select', { 'aria-label': 'Denial reason', onchange: redraw },
@@ -78,7 +84,8 @@ export function open(page) {
     h('section', { class: 'activity', 'aria-label': 'Requests' }, chart.legend, chart.picture, metrics, chart.details, countries.element),
     h('section', { class: 'latest' },
       h('header', {}, h('h2', {}, 'Latest requests'),
-        h('div', { class: 'toolbar' }, h('div', { class: 'search' }, icon('search'), search), kind, pause)),
+        h('div', { class: 'toolbar' }, h('div', { class: 'search' }, icon('search'), search), kind, pause,
+          h('button', { type: 'button', onclick: showSecurityReport }, 'Security report'))),
       h('div', { class: 'traffic-filters' }, website, country, reason),
       h('div', { class: 'table' }, h('table', { class: 'requests' },
         h('thead', {}, h('tr', {},
@@ -94,7 +101,7 @@ export function open(page) {
     const text = search.value.trim().toLowerCase();
     return filters[kind.value](request) && (text === ''
       || [request.client, `${request.host}${request.path}`, request.server, request.site, request.detail,
-        locationName(request.country), denials[request.denialReason] ?? ''].some(value => value.toLowerCase().includes(text)));
+        locationName(request.country), denials[request.denialReason] ?? '', wafFinding(request)].some(value => value.toLowerCase().includes(text)));
   }
 
   function updateOptions() {
@@ -207,13 +214,17 @@ function countryTotals() {
 
 function row(request) {
   const [picture, text] = results[request.result](request);
-  const address = request.method === '' ? 'Connection attempt' : `${request.method} ${request.host}${request.path}`;
+  const address = request.wafRule ? 'Request details hidden'
+    : request.method === '' ? 'Connection attempt' : `${request.method} ${request.host}${request.path}`;
   const detail = request.denialReason === 'accessRule' || request.blockedByRule ? `By the rule "${request.detail}"` : request.detail;
+  const finding = wafFinding(request);
   const size = request.received + request.sent;
   return h('tr', { 'data-id': request.id },
     h('td', { class: 'time' }, formatTime(new Date(request.time))),
     h('td', { class: 'client', title: request.client }, request.client, h('span', { class: 'detail' }, locationName(request.country))),
-    h('td', { class: 'address', title: address }, address, detail !== '' && h('span', { class: 'detail' }, detail)),
+    h('td', { class: 'address', title: address }, address,
+      finding && h('span', { class: 'detail' }, finding),
+      detail && request.denialReason !== 'waf' && h('span', { class: 'detail' }, detail)),
     h('td', { class: 'result' }, picture === null ? text : h('span', { class: 'with-icon' }, icon(picture), text),
       request.denialReason && request.denialReason !== 'rateLimit' && h('span', { class: 'detail' }, denials[request.denialReason])),
     h('td', { class: 'server', title: request.server }, request.site || '—',

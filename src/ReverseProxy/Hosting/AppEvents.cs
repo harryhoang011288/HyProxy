@@ -23,6 +23,7 @@ public static class AppEvents
     public static readonly EventId ServerUp = new(201, nameof(ServerUp));
     public static readonly EventId WindowsSignIn = new(210, nameof(WindowsSignIn));
     public static readonly EventId RequestLoop = new(211, nameof(RequestLoop));
+    public static readonly EventId WafMatch = new(212, nameof(WafMatch));
     public static readonly EventId CertificateMissing = new(300, nameof(CertificateMissing));
     public static readonly EventId CertificateExpiring = new(301, nameof(CertificateExpiring));
     public static readonly EventId CertificateUnusable = new(302, nameof(CertificateUnusable));

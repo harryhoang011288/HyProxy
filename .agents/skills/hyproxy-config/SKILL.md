@@ -13,6 +13,8 @@ Work from `src/ReverseProxy/Config`. Identify which input paths the change affec
 2. Put normalization and field errors in the relevant `ConfigCheck` partial, such as `SiteValidation.cs` or `RuleValidation.cs`. Use indexed JSON field paths that the dashboard can highlight. Resolve references to configured names and addresses while preserving rule order and scope.
 3. Trace the value through `ActiveConfig` or its direct runtime consumer. Check whether the CLI, admin editor, export and synchronization should expose it. Credentials and private keys stay outside the shared configuration.
 
+For `$hyproxy-waf` settings, test absent fields, global policy inheritance, site overrides and explicit Off. Validate names, paths and limits in `WafValidation.cs`. Check `ChangeReview.DescribeWaf` for policy changes. Show changes to effective enforcement in import and restore comparisons, including any protection lost when restoring an older file.
+
 For country migrations, keep `countryMode` and `blockedCountries` input-only in `ConfigJson.ReadPreviewConfig`. Reject conflicts with `requireTrustedCountry` or `trustedCountryGroups`. Test both old modes, empty and nonempty block lists, malformed text and a current-format export. A nonempty legacy block list in `blockSelected` becomes an explicit trusted list that also denies unknown locations. See `$hyproxy-country` for country policy and database changes.
 
 ## Review dashboard changes
