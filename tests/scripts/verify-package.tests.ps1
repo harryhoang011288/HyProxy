@@ -30,9 +30,9 @@ function New-FixtureArchive([string[]]$Entries, [switch]$Link, [switch]$Empty) {
     (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
 }
 
-function Assert-Rejected([string]$Digest, [string]$Reason) {
+function Assert-Rejected([string]$Digest, [string]$Reason, [hashtable]$Options = @{}) {
     try {
-        & $verify -Archive $archive -ExpectedSha256 $Digest -PackageFolder $package | Out-Null
+        & $verify -Archive $archive -ExpectedSha256 $Digest -PackageFolder $package @Options | Out-Null
     }
     catch {
         if ($_.Exception.Message -notlike $Reason) { throw }
@@ -41,12 +41,94 @@ function Assert-Rejected([string]$Digest, [string]$Reason) {
     throw "Expected verification to fail ($Reason)."
 }
 
+function Test-ReleaseSignatures {
+    # Never access a real certificate store, signing key, timestamp server or trust policy.
+    . (Join-Path $PSScriptRoot '../../scripts/package-signatures.ps1')
+    $pin = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' # SHA-256 of abc
+    $policy = @{ Promotion = $true; ExpectedSignerSha256 = $pin }
+    $timestamp = 'http://timestamp.example.test/'
+    $signer = [pscustomobject]@{
+        RawData = [Text.Encoding]::ASCII.GetBytes('abc')
+        HasPrivateKey = $true
+        NotBefore = [datetime]::Now.AddDays(-1)
+        NotAfter = [datetime]::Now.AddDays(1)
+    }
+    $results = @{}
+    function Get-ChildItem([string]$Path, [switch]$CodeSigningCert) {
+        if ($Path -ne 'Cert:\CurrentUser\My' -or !$CodeSigningCert) { throw 'Unexpected certificate query.' }
+        $signer
+    }
+    function Set-AuthenticodeSignature($LiteralPath, $Certificate, $IncludeChain, $HashAlgorithm, $TimestampServer) {
+        $file = [IO.Path]::GetFileName($LiteralPath)
+        if ($file -notin $names[0..3] -or $LiteralPath -ne (Join-Path $package $file) -or
+            $Certificate -ne $signer -or $HashAlgorithm -ne 'SHA256' -or $IncludeChain -ne 'NotRoot' -or
+            $TimestampServer -ne $timestamp) { throw 'Incorrect signing inputs.' }
+        $results[$file] = [pscustomobject]@{
+            Status = 'Valid'
+            SignatureType = 'Authenticode'
+            SignerCertificate = $signer
+            TimeStamperCertificate = $true
+        }
+        $results[$file]
+    }
+    function Get-AuthenticodeSignature($LiteralPath) {
+        $file = [IO.Path]::GetFileName($LiteralPath)
+        if ($LiteralPath -ne (Join-Path $package $file)) { throw 'Unexpected signature path.' }
+        if ($results.ContainsKey($file)) { return $results[$file] }
+        [pscustomobject]@{ Status = 'NotSigned' }
+    }
+
+    Assert-Rejected $approved '*supply both*' @{ Promotion = $true }
+    Assert-Rejected $approved '*supply both*' @{ ExpectedSignerSha256 = $pin }
+    Assert-Rejected $approved '*supply both*' @{ Promotion = $false; ExpectedSignerSha256 = $pin }
+    Assert-Rejected $approved '*ExpectedSignerSha256*' @{ Promotion = $true; ExpectedSignerSha256 = 'bad' }
+    Assert-Rejected $approved '*Authenticode*' $policy
+    foreach ($reason in 'WrongPin', 'Expired', 'NoKey', 'InvalidUrl') {
+        $signer.HasPrivateKey = $reason -ne 'NoKey'
+        $signer.NotAfter = if ($reason -eq 'Expired') { [datetime]::Now.AddDays(-1) } else { [datetime]::Now.AddDays(1) }
+        $expectedSigner = if ($reason -eq 'WrongPin') { '0' * 64 } else { $pin }
+        $server = if ($reason -eq 'InvalidUrl') { 'file:///timestamp' } else { $timestamp }
+        try {
+            Set-PackageSignatures $package $expectedSigner $server
+            throw "Signing accepted $reason."
+        } catch {
+            if ($_.Exception.Message -notlike 'Expected one current*' -and
+                $_.Exception.Message -notlike 'Provide an approved timestamp*') { throw }
+        }
+    }
+    if ($results.Count) { throw 'Signing started before validating inputs.' }
+    Set-PackageSignatures $package $pin $timestamp
+    $report = & $verify -Archive $archive -ExpectedSha256 $approved -PackageFolder $package @policy
+    if ($results.Count -ne 4 -or $report.SignaturesVerified -ne 4 -or $report.SignerCertificateSha256 -ne $pin) {
+        throw 'Expected four verified signatures from the approved signer.'
+    }
+    Assert-Rejected ('0' * 64) '*approved SHA-256*' $policy
+    foreach ($name in $names[0..3]) {
+        $record = $results[$name]
+        $record.Status = 'HashMismatch'
+        Assert-Rejected $approved "*Authenticode*$name*" $policy
+        $record.Status = 'Valid'
+        $record.SignatureType = 'Catalog'
+        Assert-Rejected $approved "*Authenticode*$name*" $policy
+        $record.SignatureType = 'Authenticode'
+        $record.TimeStamperCertificate = $null
+        Assert-Rejected $approved "*Authenticode*$name*" $policy
+        $record.TimeStamperCertificate = $true
+        $record.SignerCertificate = [pscustomobject]@{ RawData = [byte[]]@(1) }
+        Assert-Rejected $approved "*$name*approved signer*" $policy
+        $record.SignerCertificate = $signer
+    }
+}
+
 try {
     [void][IO.Directory]::CreateDirectory($docs)
     foreach ($name in $names) { [IO.File]::WriteAllText((Join-Path $package $name), $name) }
     $approved = New-FixtureArchive $names
     $result = & $verify -Archive $archive -ExpectedSha256 $approved.ToLowerInvariant() -PackageFolder $package
-    if ($result.FilesVerified -ne 6 -or $result.SHA256 -ne $approved) { throw 'Incorrect verification result.' }
+    if ($result.FilesVerified -ne 6 -or $result.SHA256 -ne $approved -or $result.SignaturesVerified -ne 0) {
+        throw 'Incorrect verification result.'
+    }
+    Test-ReleaseSignatures
 
     Assert-Rejected ('0' * 64) '*approved SHA-256*'
     Assert-Rejected 'not-a-hash' '*ExpectedSha256*'

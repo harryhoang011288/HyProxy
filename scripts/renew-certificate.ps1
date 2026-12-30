@@ -5,7 +5,8 @@ Check, enroll or renew an exact DNS name using Windows PKI.
 .DESCRIPTION
 Run once per day for each approved name. No certificate is removed. Use -WhatIf for a dry run.
 Use -CheckOnly with the approved certificate thumbprint to verify selection and SSL trust
-without submitting or resuming an enrollment request. Run with the service's key access.
+without submitting or resuming an enrollment request. This tests the caller's key access.
+For the virtual account pilot, verify the scoped grant and live service separately.
 #>
 [CmdletBinding(SupportsShouldProcess, DefaultParameterSetName = 'Renew')]
 param(

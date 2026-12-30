@@ -32,6 +32,8 @@ For `-Suite DotNet`, select classes from `tests/ReverseProxy.Tests`. Omit `-Filt
 | Operations plan, administrator roster and reload budgets | `CommandLineTests`, `AccountTests`, `TrafficLogTests` and `TrafficReloadTests` |
 | Publisher heartbeat and settings recovery | `SyncHealthTests` and `ConfigStoreTests` with separate local folders |
 | Windows event summaries and test alert | `-Suite Installer` uses test doubles for the service and Application log |
+| Signed promotion and staging evidence | `-Suite Installer` exercises the verifier and [assessment checker](../../../docs/assessment.md) with synthetic signatures, reports and expiring exceptions |
+| Virtual account pilot | `-Suite Installer` covers startup, identity mismatch, permissions, [key access](../../../docs/service-key.md) and rollback. Use Windows staging to verify effective rights, live TLS, renewal and SMB |
 | Diagnostics | `-Suite PowerShell` includes the installer tests and offline data |
 
 For sustained reload checks, `FullyQualifiedName~TrafficReloadTests` selects both the header and country tests. Run them separately from unrelated tests. Use the README's `HYPROXY_LOAD_SECONDS` example for detailed output. Report throughput, policy denials, reload 503s, latency and sampled process memory separately.

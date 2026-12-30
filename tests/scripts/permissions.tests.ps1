@@ -6,7 +6,7 @@ $scriptPath = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../scripts
 $tokens = $errors = $null
 $tree = [Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$errors)
 if ($errors) { throw $errors[0].Message }
-foreach ($name in 'Get-InstallationDescriptor', 'Assert-InstallationItem', 'Assert-InstallationFolders', 'Initialize-InstallationFolders') {
+foreach ($name in 'Get-InstallationDescriptor', 'Assert-InstallationItem', 'Assert-InstallationFolders', 'Initialize-InstallationFolders', 'Get-InstallationSddl') {
     $function = $tree.Find({
         param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -15,7 +15,7 @@ foreach ($name in 'Get-InstallationDescriptor', 'Assert-InstallationItem', 'Asse
 }
 
 function New-TestGrant($Sid, $Mask, $Flags = 0, $Qualifier = 'AccessAllowed') {
-    [pscustomobject]@{ SecurityIdentifier = @{ Value = $Sid }; AccessMask = $Mask; AceFlags = $Flags; AceQualifier = $Qualifier }
+    [pscustomobject]@{ SecurityIdentifier = @{ Value = $Sid }; AccessMask = $Mask; AceFlags = $Flags; AceQualifier = $Qualifier; AceType = $Qualifier }
 }
 
 function Assert-Refused([string] $Message, [scriptblock] $Action) {
@@ -35,6 +35,8 @@ $accounts = Join-Path $DataFolder 'admin-accounts.json'
 $backup = Join-Path $DataFolder 'backups/settings.json'
 $log = Join-Path $DataFolder 'logs/traffic.csv'
 $system = 'S-1-5-18'
+$VirtualServiceAccount = $false
+$PilotSid = 'S-1-5-80-2403955503-325323481-1114525378-1819778719-2703670786'
 $admins = 'S-1-5-32-544'
 $users = 'S-1-5-32-545'
 $full = 0x1f01ff
@@ -88,6 +90,48 @@ try {
             $DataFolder = $accounts
             Assert-Refused 'Expected an installation folder' { Assert-InstallationFolders }
         }
+        & {
+            if ((Get-InstallationSddl $DataFolder).Contains($PilotSid)) { throw 'Unexpected default pilot grant.' }
+            $VirtualServiceAccount = $true
+            $base = @((New-TestGrant $system $full), (New-TestGrant $admins $full), (New-TestGrant 'S-1-3-4' 0x20000 3))
+            $root = $base + @((New-TestGrant $PilotSid 0x1201bf), (New-TestGrant $PilotSid 0x1301bf 10), (New-TestGrant $PilotSid 0x13019f 9))
+            $folder = $base + @((New-TestGrant $PilotSid 0x1301bf 18), (New-TestGrant $PilotSid 0x13019f 25))
+            $file = $base + (New-TestGrant $PilotSid 0x13019f 16)
+            $override[$DataFolder] = @{ Owner = @{ Value = $admins }; DiscretionaryAcl = $root; ControlFlags = 0x1000 }
+            foreach ($item in Get-ChildItem $DataFolder -Recurse) {
+                $grants = if ($item.PSIsContainer) { $folder } else { $file }
+                $override[$item.FullName] = @{ Owner = @{ Value = $PilotSid }; DiscretionaryAcl = $grants }
+            }
+            Assert-InstallationFolders
+            & { $VirtualServiceAccount = $false; Assert-Refused $DataFolder { Assert-InstallationFolders } }
+            $override[$DataFolder].Owner.Value = $PilotSid
+            Assert-Refused $DataFolder { Assert-InstallationFolders }
+            $override[$DataFolder].Owner.Value = $admins
+            $override[$DataFolder].ControlFlags = 0
+            Assert-Refused $DataFolder { Assert-InstallationFolders }
+            $override[$DataFolder].ControlFlags = 0x1000
+            $root[2].AceFlags = 0 # OWNER RIGHTS on this directory only
+            Assert-Refused $DataFolder { Assert-InstallationFolders }
+            $root[2].AceFlags = 3
+            $root[4].AceFlags = 14 # One generation of subdirectories only
+            Assert-Refused $DataFolder { Assert-InstallationFolders }
+            $root[4].AceFlags = 10
+            foreach ($grant in (New-TestGrant $PilotSid 0x10000), (New-TestGrant $PilotSid 0x20 9), (New-TestGrant $users 1)) {
+                $override[$DataFolder].DiscretionaryAcl = $root + $grant
+                Assert-Refused $DataFolder { Assert-InstallationFolders }
+            }
+            $override[$DataFolder].DiscretionaryAcl = $root
+            foreach ($mask in 0x20, 0x40000, 0x80000, $full) {
+                $override[$log].DiscretionaryAcl = $file + (New-TestGrant $PilotSid $mask)
+                Assert-Refused $log { Assert-InstallationFolders }
+            }
+            $override[$log].DiscretionaryAcl = $file[0,1,3] # Missing OWNER RIGHTS
+            Assert-Refused $log { Assert-InstallationFolders }
+            $override[$log].DiscretionaryAcl = $file
+            $override[$program] = @{ Owner = @{ Value = $admins }; DiscretionaryAcl = $programGrants + (New-TestGrant $PilotSid 2) }
+            Assert-Refused $program { Assert-InstallationFolders }
+            $override.Clear()
+        }
     }
     if ($env:OS -eq 'Windows_NT') {
         # Exercise Windows descriptor decoding, including signed generic rights masks, entirely in memory.
@@ -102,6 +146,13 @@ try {
             $sddl += '(A;OICI;GRGX;;;BU)'
             Assert-InstallationItem (Get-Item -LiteralPath $ProgramFolder) $false
             Assert-Refused $DataFolder { Assert-InstallationFolders }
+            $VirtualServiceAccount = $true
+            $sddl = Get-InstallationSddl $DataFolder
+            $dataRoot = Get-Item -LiteralPath $DataFolder
+            function Get-ChildItem {}
+            Assert-InstallationItem $dataRoot $true
+            $sddl = Get-InstallationSddl $ProgramFolder
+            Assert-InstallationItem (Get-Item -LiteralPath $ProgramFolder) $false
         }
     }
     foreach ($file in $program, $accounts, $backup, $log) {

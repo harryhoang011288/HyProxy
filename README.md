@@ -17,31 +17,33 @@ It is one `.exe` that runs as a Windows service. Nothing else needs to be instal
 
 ## Install
 
-1. Obtain the SHA-256 digest from an independent approved release record. Use a trusted copy of the matching repository's `scripts` folder outside the six-file ZIP. In Windows PowerShell, check the ZIP before extraction and the extracted files before running package code. Use a fresh staging folder writable only by administrators.
+1. For promotion, obtain the final ZIP SHA-256 and the signing certificate SHA-256 from an independent approved release record. Use a trusted copy of the matching repository's `scripts` folder outside the six-file ZIP. In Windows PowerShell, check the ZIP before extraction and the extracted files before running package code. Use a fresh staging folder writable only by administrators.
 
    ```powershell
    $zip = 'C:\Install\HyProxy-1.1.0-win-x64.zip'
    $package = 'C:\Install\ReverseProxy'
-   $approved = Read-Host 'Approved SHA-256 from the release record'
+   $approved = Read-Host 'Approved final ZIP SHA-256'
+   $signer = Read-Host 'Approved signer certificate SHA-256'
    if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $approved) { throw 'Unapproved ZIP' }
    Expand-Archive -LiteralPath $zip -DestinationPath $package -ErrorAction Stop
-   & C:\Trusted\HyProxy\scripts\verify-package.ps1 -Archive $zip -ExpectedSha256 $approved -PackageFolder $package
+   $check = & C:\Trusted\HyProxy\scripts\verify-package.ps1 -Promotion -ExpectedSignerSha256 $signer -Archive $zip -ExpectedSha256 $approved -PackageFolder $package
+   if ($check.FilesVerified -ne 6 -or $check.SignaturesVerified -ne 4) { throw 'Incomplete verification' }
    ```
 
-   Stop on any error. A checksum downloaded beside the archive alone cannot prove its origin. The installer assumes this independent check passed. Repeat it if the staging folder changes. For locally signed builds, approve the final ZIP after signing.
+   Stop on any error. A checksum downloaded beside the archive alone cannot prove its origin. The installer assumes this independent check passed. Repeat it if the staging folder changes. Require timestamped Authenticode signatures on the executable and all three scripts. The trusted checkout includes `package-signatures.ps1` beside the verifier. See `docs/signing.md` in that checkout for signing and approval. Digest-only verification remains available for development and older package inventory.
 
 2. Open 64-bit Windows PowerShell **as an administrator** in the verified folder.
 
 3. Check existing folder permissions and whether ports 80, 443 and 9900 are free. This changes nothing.
 
    ```powershell
-   powershell -ExecutionPolicy Bypass -File .\install.ps1 -CheckPorts
+   powershell -NoProfile -ExecutionPolicy AllSigned -File .\install.ps1 -CheckPorts
    ```
 
-4. Install it. After `-Allow`, enter the addresses of your visitors, separated by commas without spaces.
+4. For the default LocalSystem installation, use the following command. For an isolated staging pilot, use [the virtual account procedure](#pilot-a-virtual-service-account) instead. After `-Allow`, enter the addresses of your visitors, separated by commas without spaces.
 
    ```powershell
-   powershell -ExecutionPolicy Bypass -File .\install.ps1 -Allow 10.0.0.0/8,192.168.1.20
+   powershell -NoProfile -ExecutionPolicy AllSigned -File .\install.ps1 -Allow 10.0.0.0/8,192.168.1.20
    ```
 
    The script asks for a new admin password. It checks the service and firewall before enabling automatic startup on a new installation.
@@ -49,7 +51,7 @@ It is one `.exe` that runs as a Windows service. Nothing else needs to be instal
 5. From the verified folder, check the running installation. Open <http://localhost:9900> on the server and sign in as `admin` with the password you chose.
 
    ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -CheckInstallation
+   powershell -NoProfile -ExecutionPolicy AllSigned -File .\install.ps1 -CheckInstallation
    ```
 
 Other options of `install.ps1`: `-HttpPort`, `-HttpsPort` (0 switches one off), `-AdminPort` and `-Address`.
@@ -58,9 +60,33 @@ Other options of `install.ps1`: `-HttpPort`, `-HttpsPort` (0 switches one off), 
 
 `-CheckInstallation` is read-only. It compares the installed executable, two helper scripts and two guides with the verified folder. It checks the program and data trees, service path and process, public and loopback admin listeners, admin version and password status, and the named firewall rule in active policy. It fails on missing listeners, even when an upgrade tolerated an already busy public port.
 
-- **Permissions.** Limit the data tree, including settings, accounts, backups and logs, to LocalSystem and built-in Administrators. The program tree can also trust Windows TrustedInstaller and grant others read and execute access. The installer stops on unexpected owners, unsafe grants or links. It preserves existing permissions. Investigate the reported item and check effective access and parent permissions before retrying.
+- **Permissions.** By default, limit the data tree, including settings, accounts, backups and logs, to LocalSystem and built-in Administrators. The virtual account pilot adds scoped access for one service SID. The program tree can also trust Windows TrustedInstaller and grant others read and execute access. The installer stops on unexpected owners, unsafe grants or links. It preserves existing permissions. Investigate the reported item and check effective access and parent permissions before retrying.
 - **Firewall.** The installer scopes the `ReverseProxy` inbound TCP rule to the executable and configured HTTP and HTTPS ports. It narrows a matching legacy all-port rule while preserving address and profile restrictions. It refuses disabled, unrelated or differently scoped port rules. If you change ports in Settings, coordinate the firewall change separately and repeat the check. Keep the admin port out of inbound allow rules.
-- **Sign-off.** Record the approved digest, reviewer, date and result per machine. Confirm effective file permissions, listener addresses, firewall profiles, group policy and blocked direct IIS access. Include the [share permissions review](docs/sync.md#verify-share-permissions) for synchronized installations.
+- **Sign-off.** Record the approved ZIP digest, signer fingerprint, signature checks, service identity, reviewer, date and result per machine. Confirm effective file permissions, listener addresses, firewall profiles, group policy and blocked direct IIS access. Include the [share permissions review](docs/sync.md#verify-share-permissions) for synchronized installations.
+
+### Pilot a virtual service account
+
+Use a clean, isolated Windows staging node with a recovery snapshot. Keep it out of the traffic pool. Check the signed package first. Use the following commands in elevated 64-bit Windows PowerShell from the verified folder. The initial pilot accepts loopback clients only. Stop if any step fails.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy AllSigned -File .\install.ps1 -VirtualServiceAccount -CheckPorts
+if ($LASTEXITCODE) { throw 'Preflight failed' }
+powershell -NoProfile -ExecutionPolicy AllSigned -File .\install.ps1 -VirtualServiceAccount
+if ($LASTEXITCODE) { throw 'Pilot installation failed' }
+powershell -NoProfile -ExecutionPolicy AllSigned -File .\install.ps1 -VirtualServiceAccount -CheckInstallation
+if ($LASTEXITCODE) { throw 'Pilot verification failed' }
+```
+
+Windows manages `NT SERVICE\ReverseProxy` without a supplied password. The installer creates a manual service under that identity and checks the registered account, quoted path, process owner SID, listeners and dashboard before enabling automatic startup. Repeat `-VirtualServiceAccount` on every check and upgrade. There is no in-place account conversion. An existing service, program folder or data folder from a different installation requires separate review.
+
+- **Local access.** The pilot gets read and execute access to the program, read and write access on the data root, and permission to replace files and subdirectories within it. Data files receive no execute grant for the service. The service can change settings, accounts, backups and active logs. Keep release artifacts, independent records and recovery copies elsewhere. Check effective group rights, parent permissions, event logging, backup creation and log rotation. Use administrator-owned copies for historical log restriction. The archive tool declines to rewrite a service-writable tree.
+- **TLS.** Follow `docs/service-key.md` in the trusted checkout. Grant Read only on each approved frontend private key and use `scripts/check-service-key.ps1 -Thumbprint $approvedThumbprints` to check the grants. Keep enrollment separate. Drain and restart after changing key access, then verify the actual leaf, chain and site response from a fresh client. Repeat after renewal and rollback.
+- **Sharing.** If enabled, [verify the staging share](docs/sync.md#verify-share-permissions) under the actual remote identity. Test publication, read-only followers, outage and recovery. Compare settings and country fingerprints and each node's ports. Record when sharing is outside scope.
+- **Recovery.** Rehearse a restart and [rollback](#rehearse-a-rollback) using a signed package that supports the pilot and compatible settings. Confirm the same process SID after each start. A failed first installation can leave protected files even if service registration was removed. Preserve evidence, remove any pilot-specific key grants with the PKI owner and restore the clean staging snapshot before retrying. The service SID persists across reinstalls. Review retained permissions before reusing the service name.
+
+### Independent assessment before migration
+
+Agree the scope, time window, restrictions and recovery contacts with an independent reviewer. Use `docs/assessment.md` in the trusted checkout to prepare the handoff. Compare the report with the exact release revision and signed ZIP. Require a passed service pilot or an approved, time-limited exception. Each high-impact finding needs independent retest evidence or a documented owner, safeguards, approval and expiry. Use `scripts/review-assessment.ps1` to reconcile the checklist and report digest. The owner must confirm the actual findings, reviewer independence and release signatures before deciding on migration.
 
 ### If IIS or another program uses port 80 or 443
 
@@ -101,7 +127,7 @@ Bind local IIS backends to loopback where possible. Keep port 8080 closed to oth
 
 1. **Check whether the site uses Windows sign-in.** Such sites can't go through this version of the proxy, see [below](#sites-with-windows-sign-in).
 2. **Add the site**: on the admin page, choose *Sites*, *Add site*. Enter the name visitors use, such as `intranet.example.com`, and the address of the server behind it, such as `http://10.0.0.11:8080`. *Test* shows whether the proxy can reach it.
-3. **Add its certificate**, for `https://`: on the server, run `certlm.msc` and import the certificate with its private key (`.pfx`) into *Personal*. The proxy finds it by the host name within a minute. The same goes for a renewed certificate: no restart, no setting to change.
+3. **Add its certificate**, for `https://`: on the server, run `certlm.msc` and import the certificate with its private key (`.pfx`) into *Personal*. The proxy finds it by the host name within a minute. Renewed certificates are detected automatically when the service already has key access. For the [virtual account pilot](#pilot-a-virtual-service-account), grant access to the new key and restart after permission changes.
 4. **Point the name to the proxy** in DNS.
 
 The servers see the proxy's address as the client. The visitor's real address is in the `X-Forwarded-For` header. `X-Forwarded-Proto` and `X-Forwarded-Host` hold the original `http` or `https` and host name. To see visitors' addresses in the IIS log, open *Logging*, *Select Fields* in IIS Manager and add the request header `X-Forwarded-For`.
@@ -189,9 +215,9 @@ Replace the example name and template with values approved by your certificate a
 
 The script uses [Windows Get-Certificate](https://learn.microsoft.com/en-us/powershell/module/pki/get-certificate?view=windowsserver2025-ps). It checks exact DNS names, resumes a matching pending request and requests a replacement within 30 days of expiration or the last quarter of the lifetime, whichever is shorter. It leaves older certificates in place. Check trust and key access in *Certificates*. For public ACME or wildcard certificates, continue using your existing issuer and import workflow.
 
-Keep the script beside its matching executable. It calls `ReverseProxy.exe certificate --host intranet.example.com` to check which usable exact-name certificate the proxy selects, preferring trusted chains and then newer issues. Run it with the same machine-store key access as the service. A wildcard alone does not suppress enrollment. If the selected certificate differs from the one just issued, the script reports the mismatch for review.
+Keep the script beside its matching executable. It calls `ReverseProxy.exe certificate --host intranet.example.com` to check which usable exact-name certificate the proxy selects, preferring trusted chains and then newer issues. Its result depends on the caller’s key access. Keep the enrollment identity separate from the virtual service account. A wildcard alone does not suppress enrollment. If the selected certificate differs from the one just issued, the script reports the mismatch for review.
 
-For each exact name on staging, run this read-only check under the service identity in Windows PowerShell with the PKI module. Supply the approved 40-hex-digit certificate thumbprint from the issuance record.
+For each exact name on staging, run this read-only check in Windows PowerShell with the PKI module and the relevant machine-store access. For a virtual account, use an authorized PKI operator and confirm service access separately through the running pilot. Never enable interactive service sign-in. Supply the approved 40-hex-digit certificate thumbprint from the issuance record.
 
 ```powershell
 $expected = Read-Host 'Approved certificate thumbprint'
@@ -315,7 +341,7 @@ Before upgrading, keep a copy of your old settings with the previous executable.
 
 1. Check for duplicate JSON properties and site paths with empty segments, semicolons or trailing dots. The new validator rejects these. Correct them before upgrading. No new settings fields are required.
 2. If `config.json` is missing on an existing installation, restore a reviewed copy from `config.last-good.json` or `backups` in `C:\ProgramData\ReverseProxy`. Verify local ports and run `ReverseProxy.exe check`. A running publisher keeps its last valid settings and pauses publication until repaired. A follower without any usable local copy needs restored listener settings and a restart. Initialize local settings on each machine before enabling synchronization.
-3. Repeat [package verification](#install) for the new release, then run its installer. Previously unavailable public ports can remain unavailable. On failure the installer attempts to restore the previous executable, helpers and service state. Rollback removes a newly created firewall rule and retains any narrowing of an old all-port rule. Repeat `-CheckInstallation` before returning the node to traffic.
+3. Repeat [package verification](#install) for the new release, then run its installer. Previously unavailable public ports can remain unavailable. On failure the installer attempts to restore the previous executable, helpers and service state. Rollback removes a newly created firewall rule and retains any narrowing of an old all-port rule. Repeat `-CheckInstallation` before returning the node to traffic. For a pilot include `-VirtualServiceAccount` on the upgrade and both checks.
 4. If automatic rollback also fails, keep the service stopped while checking the Application event log and the installed files. Restore the previous package (including the matching renewal script) and verified settings. Check `ReverseProxy.previous.exe` in the program folder if the old binary has been moved. Run `ReverseProxy.exe check` before starting the service, then verify the ports in *Settings*.
 
 ### Rehearse a rollback
@@ -351,10 +377,10 @@ Run these commands in PowerShell as an administrator.
 | --- | --- |
 | Start, stop, restart | `Start-Service ReverseProxy`, `Stop-Service ReverseProxy`, `Restart-Service ReverseProxy` |
 | Replace a forgotten password | `& 'C:\Program Files\ReverseProxy\ReverseProxy.exe' set-password` |
-| Update | Follow [upgrade and recovery](#upgrade-and-recovery). Verify the new package and run its `install.ps1` without options. Settings stay. |
+| Update | Follow [upgrade and recovery](#upgrade-and-recovery). Verify the new package and run its `install.ps1`. Repeat `-VirtualServiceAccount` for a pilot. Settings stay. |
 | Back up the settings | Copy `C:\ProgramData\ReverseProxy\config.json`. The proxy also keeps the last 20 versions in `backups`, next to it. |
 | Edit the settings by hand | Change `config.json`. The proxy notices within a few seconds. If there is a mistake in the file, it keeps the last good settings and reports the mistake on the admin page and in the event log. |
-| Uninstall | `powershell -ExecutionPolicy Bypass -File 'C:\Program Files\ReverseProxy\uninstall.ps1'`. With `-RemoveData`, this also deletes settings, password and logs. |
+| Uninstall | `powershell -NoProfile -ExecutionPolicy AllSigned -File 'C:\Program Files\ReverseProxy\uninstall.ps1'`. With `-RemoveData`, this also deletes settings, password and logs. |
 
 ### Admin page from your own computer
 
@@ -458,8 +484,8 @@ A successful comparison returns JSON and exits 0. Exit 1 indicates drift, an exc
 
 ## Good to know
 
-- The service runs as the Windows system account (LocalSystem). That lets it read the private keys of all certificates, including renewed ones, without extra permissions for each. Only administrators can open the folder with settings, password and logs.
-- The program is not digitally signed. If your company only allows signed programs, sign `ReverseProxy.exe` and the scripts with your own certificate first.
+- The default service runs as LocalSystem, which has broad machine privileges. A [virtual service account](#pilot-a-virtual-service-account) is available for a staging pilot with explicit key grants.
+- Development and CI packages are unsigned. For a release, use the signing procedure in `docs/signing.md` from the trusted checkout and [verify promotion](#install) before running package code.
 - Visitors can use TLS 1.2 and, from Windows Server 2022 on, TLS 1.3. Older encryption is refused.
 - It forwards web traffic only: no remote desktop, databases or mail.
 - It contains .NET, ASP.NET Core and YARP, copyright .NET Foundation and Contributors, under the MIT license.
@@ -521,7 +547,7 @@ pwsh -NoProfile -File .agents/skills/hyproxy-test/scripts/verify.ps1
 
 The verification script runs Release tests, Node tests, PowerShell tests and an Edge smoke test against a temporary loopback service. The PowerShell tests simulate upgrade and rollback failures and certificate enrollment using isolated folders and test doubles. To focus on one area, append `-Suite JavaScript`, `-Suite Browser`, `-Suite PowerShell` or `-Suite DotNet -Filter 'FullyQualifiedName~RoutingTests'`. CI runs `-Suite LinuxTimeout` separately on Linux for the TCP backlog test that Windows skips.
 
-Use `-Suite Installer` on Windows or Linux (PowerShell 7.3+) for offline package, permission, installation, IIS rule, share, enrollment, recovery, historical log and event collector checks. The fixtures leave host services, firewalls, shares and machine certificates untouched.
+Use `-Suite Installer` on Windows or Linux (PowerShell 7.3+) for offline package, permission, installation, IIS rule, share, enrollment, recovery, historical log, event collector, virtual account, key permission, signing and independent assessment checks. The fixtures leave host services, firewalls, shares and machine certificates untouched.
 
 The suite includes two four-client loopback runs. One checks header consistency during repeated edits. The other alternates site and global country checks while keeping a protected path closed. It verifies backend dispatch counts, denial reasons, group membership and unknown-country totals. To measure longer runs in isolation, set `HYPROXY_LOAD_SECONDS` to 3–300 seconds per test.
 

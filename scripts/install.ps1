@@ -10,7 +10,12 @@ Installs the reverse proxy on this Windows server, or updates it.
 Use a verified release in an administrator-controlled folder. The script first checks permissions and ports.
 If another program such as IIS blocks installation, the script identifies it and changes nothing.
 
-To update, run the install.ps1 of the new version without any parameters. Settings, password and logs stay.
+To update, run install.ps1 of the new version. Repeat -VirtualServiceAccount for a pilot.
+Settings, password and logs stay.
+
+.PARAMETER VirtualServiceAccount
+Pilot NT SERVICE\ReverseProxy on a clean staging node. Repeat this switch on every check and upgrade.
+Never converts an existing service. Grant read access to each approved TLS key separately.
 
 .PARAMETER Allow
 Who may use the proxy: addresses (10.0.0.25), blocks (10.0.0.0/8) or ranges (10.0.0.10-10.0.0.50), separated by
@@ -36,10 +41,10 @@ Compare an existing installation with this verified package and check local perm
 and the active ReverseProxy firewall rule. Does not install, change settings or restart the service.
 
 .EXAMPLE
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -CheckPorts
+powershell -NoProfile -ExecutionPolicy AllSigned -File .\install.ps1 -CheckPorts
 
 .EXAMPLE
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Allow 10.0.0.0/8,192.168.1.20
+powershell -NoProfile -ExecutionPolicy AllSigned -File .\install.ps1 -Allow 10.0.0.0/8,192.168.1.20
 #>
 [CmdletBinding(PositionalBinding = $false, DefaultParameterSetName = 'Ports')]
 param(
@@ -48,6 +53,7 @@ param(
     [ValidateRange(0, 65535)] [int] $HttpsPort = 443,
     [ValidateRange(1, 65535)] [int] $AdminPort = 9900,
     [string] $Address = '*',
+    [switch] $VirtualServiceAccount,
     [Parameter(ParameterSetName = 'Ports')] [switch] $CheckPorts,
     [Parameter(ParameterSetName = 'Installed')] [switch] $CheckInstallation
 )
@@ -57,6 +63,9 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 $ServiceName = 'ReverseProxy'
+$PilotAccount = "NT SERVICE\$ServiceName"
+# Stable service SID for ReverseProxy. Check it against Windows before starting the pilot.
+$PilotSid = 'S-1-5-80-2403955503-325323481-1114525378-1819778719-2703670786'
 $PackageFolder = $PSScriptRoot
 $NewExe = Join-Path $PackageFolder 'ReverseProxy.exe'
 $ProgramFolder = Join-Path $env:ProgramFiles 'ReverseProxy'
@@ -171,6 +180,56 @@ function Get-PortProblem([int] $Port, [string] $Address, [int] $OwnProcess) {
     }
 }
 
+function Get-PilotSid {
+    return [Security.Principal.NTAccount]::new($PilotAccount).Translate([Security.Principal.SecurityIdentifier]).Value
+}
+
+function Assert-ServiceAccount($Registration) {
+    if (!$Registration) {
+        if ($VirtualServiceAccount -and ((Test-Path -LiteralPath $ProgramFolder) -or (Test-Path -LiteralPath $DataFolder))) {
+            throw 'Start the virtual account pilot on a clean staging node. Review existing files separately.'
+        }
+        return
+    }
+    if (!$VirtualServiceAccount) {
+        if ($Registration.StartName -eq $PilotAccount) { throw 'Repeat -VirtualServiceAccount for this installation.' }
+        return
+    }
+    if ($Registration.StartName -ne $PilotAccount) {
+        throw "Expected $PilotAccount. The installer cannot convert an existing service."
+    }
+    if ($Registration.PathName -ne ('"' + $Exe + '"')) { throw 'Expected the exact quoted pilot executable path.' }
+    if ((Get-PilotSid) -ne $PilotSid) { throw "Unexpected service SID for $PilotAccount." }
+}
+
+function New-PilotService {
+    # Create directly with a Windows-managed virtual account. No password or intermediate LocalSystem service.
+    $options = @{
+        Name = $ServiceName
+        DisplayName = 'Reverse proxy'
+        PathName = '"' + $Exe + '"'
+        ServiceType = [byte]16 # Own process
+        ErrorControl = [byte]1
+        StartMode = 'Manual'
+        DesktopInteract = $false
+        StartName = $PilotAccount
+    }
+    $result = Invoke-CimMethod -ClassName Win32_Service -MethodName Create -Arguments $options -ErrorAction Stop
+    if ($result.ReturnValue -ne 0) { throw "Cannot create $PilotAccount (service error $($result.ReturnValue))." }
+}
+
+function Assert-PilotProcess($Registration) {
+    Assert-ServiceAccount $Registration
+    $process = Get-CimInstance Win32_Process -Filter "ProcessId = $([uint32]$Registration.ProcessId)" -ErrorAction Stop
+    if (!$process -or $process.ExecutablePath -ne $Exe) {
+        throw [System.Security.SecurityException]::new('Cannot confirm the pilot process path.')
+    }
+    $owner = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -ErrorAction Stop
+    if ($owner.ReturnValue -ne 0 -or $owner.Sid -ne $PilotSid) {
+        throw [System.Security.SecurityException]::new('The running process does not have the expected service SID.')
+    }
+}
+
 function Get-InstallationDescriptor([string] $Path) {
     $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
     return [System.Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
@@ -187,15 +246,47 @@ function Assert-InstallationItem($Item, [bool] $PrivateData) {
     if (!$PrivateData) {
         $trusted += 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464' # TrustedInstaller
     }
+    $pilotData = $PrivateData -and $VirtualServiceAccount
+    $dataRoot = $path -eq $DataFolder
     $descriptor = Get-InstallationDescriptor $path
-    if (!$descriptor.Owner -or $descriptor.Owner.Value -notin $trusted -or $null -eq $descriptor.DiscretionaryAcl) {
+    $owners = $trusted
+    if ($pilotData -and !$dataRoot) { $owners += $PilotSid }
+    if (!$descriptor.Owner -or $descriptor.Owner.Value -notin $owners -or $null -eq $descriptor.DiscretionaryAcl) {
         throw "Review the owner and permissions on $path before installing."
     }
+    $pilotRights = 0
+    $childFolders = 0
+    $childFiles = 0
+    $ownerLimited = $false
     foreach ($entry in $descriptor.DiscretionaryAcl) {
-        if ($entry.AceQualifier -eq 'AccessDenied') { continue }
+        if (!$pilotData -and $entry.AceQualifier -eq 'AccessDenied') { continue }
         if ($entry.AceQualifier -ne 'AccessAllowed') { throw "Cannot verify permissions on $path." }
         $sid = $entry.SecurityIdentifier.Value
         if ($sid -in $trusted) { continue }
+        if ($pilotData) {
+            if ($entry.AceType -ne 'AccessAllowed' -or
+                ($entry.AceFlags -band [Security.AccessControl.AceFlags]::NoPropagateInherit)) {
+                throw "Review nonstandard permissions on $path."
+            }
+            $template = $entry.AceFlags -band [Security.AccessControl.AceFlags]::InheritOnly
+            if ($sid -eq 'S-1-3-4' -and $entry.AccessMask -eq 0x20000 -and !$template) {
+                if ($Item.PSIsContainer -and ([int]$entry.AceFlags -band 3) -ne 3) {
+                    throw "OWNER RIGHTS must apply to files and subfolders of $path."
+                }
+                $ownerLimited = $true # OWNER RIGHTS limits implicit owner access to READ_CONTROL.
+                continue
+            }
+            if ($sid -eq $PilotSid -and !($entry.AccessMask -band (-bnot 0x1301bf))) {
+                if (!$template) { $pilotRights = $pilotRights -bor $entry.AccessMask }
+                if ($entry.AceFlags -band [Security.AccessControl.AceFlags]::ContainerInherit) {
+                    $childFolders = $childFolders -bor $entry.AccessMask
+                }
+                if ($entry.AceFlags -band [Security.AccessControl.AceFlags]::ObjectInherit) {
+                    $childFiles = $childFiles -bor $entry.AccessMask
+                }
+                continue
+            }
+        }
         # Program Files can inherit a CREATOR OWNER template. Only trusted accounts can create children.
         if (!$PrivateData -and $sid -eq 'S-1-3-0' -and ($entry.AceFlags -band [Security.AccessControl.AceFlags]::InheritOnly)) {
             continue
@@ -203,6 +294,14 @@ function Assert-InstallationItem($Item, [bool] $PrivateData) {
         # Permit only read/execute and synchronize (including generic read/execute) outside the trusted set.
         if ($PrivateData -or ($entry.AccessMask -band (-bnot 0xA01200A9))) {
             throw "Review the permissions granted to $sid on $path before installing."
+        }
+    }
+    if ($pilotData) {
+        $expected = if ($dataRoot) { 0x1201bf } elseif ($Item.PSIsContainer) { 0x1301bf } else { 0x13019f }
+        if (!$ownerLimited -or $pilotRights -ne $expected -or
+            ($Item.PSIsContainer -and ($childFolders -ne 0x1301bf -or $childFiles -ne 0x13019f)) -or
+            ($dataRoot -and !($descriptor.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclProtected))) {
+            throw "Review virtual account permissions on $path before installing."
         }
     }
     if ($Item.PSIsContainer) {
@@ -221,12 +320,23 @@ function Assert-InstallationFolders {
     }
 }
 
+function Get-InstallationSddl([string] $Path) {
+    $sddl = 'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
+    if ($Path -eq $ProgramFolder) {
+        $sddl += '(A;OICI;0x1200a9;;;BU)'
+        if ($VirtualServiceAccount) { $sddl += "(A;OICI;0x1200a9;;;$PilotSid)" }
+    } elseif ($VirtualServiceAccount) {
+        # No delete on the root, no execute on files and no implicit WRITE_DAC for service-owned children.
+        $sddl += "(A;OICI;RC;;;OW)(A;;0x1201bf;;;$PilotSid)(A;CIIO;0x1301bf;;;$PilotSid)(A;OIIO;0x13019f;;;$PilotSid)"
+    }
+    return $sddl
+}
+
 function Initialize-InstallationFolders {
     # Set protected permissions at creation, without changing existing permissions or following links.
     foreach ($path in $ProgramFolder, $DataFolder) {
         if (Test-Path -LiteralPath $path) { continue }
-        $sddl = 'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
-        if ($path -eq $ProgramFolder) { $sddl += '(A;OICI;0x1200a9;;;BU)' }
+        $sddl = Get-InstallationSddl $path
         $security = New-Object System.Security.AccessControl.DirectorySecurity
         $security.SetSecurityDescriptorSddlForm($sddl, 'Owner, Group, Access')
         [IO.Directory]::CreateDirectory($path, $security) | Out-Null
@@ -273,6 +383,7 @@ function Assert-ProxyRunning([string] $ExpectedVersion) {
     if (!$running -or $running.State -ne 'Running' -or !$running.ProcessId -or $running.PathName.Trim('"') -ne $Exe) {
         throw 'The expected service is not running.'
     }
+    if ($VirtualServiceAccount) { Assert-PilotProcess $running }
     $listeners = @(Get-NetTCPConnection -State Listen -OwningProcess $running.ProcessId -ErrorAction Stop)
     foreach ($listener in $listeners) {
         if ($listener.LocalPort -eq $listen.adminPort -and $listener.LocalAddress -notin '127.0.0.1', '::1') {
@@ -293,6 +404,11 @@ function Assert-ProxyRunning([string] $ExpectedVersion) {
 }
 
 function Start-Proxy([string] $ExpectedVersion) {
+    if ($VirtualServiceAccount) {
+        $registration = Get-CimInstance Win32_Service -Filter "Name = '$ServiceName'" -ErrorAction Stop
+        if (!$registration) { throw 'Missing pilot registration.' }
+        Assert-ServiceAccount $registration
+    }
     Start-Service $ServiceName
     for ($i = 0; $i -lt 30; $i++) {
         try {
@@ -400,7 +516,11 @@ function Install-Program {
         }
         Move-Item -LiteralPath $IncomingExe -Destination $Exe
         if (!$service) {
-            New-Service $ServiceName -BinaryPathName "`"$Exe`"" -DisplayName 'Reverse proxy' -StartupType Manual -Description 'Receives web requests and passes them on to the servers behind it.' | Out-Null
+            if ($VirtualServiceAccount) {
+                New-PilotService
+            } else {
+                New-Service $ServiceName -BinaryPathName ('"' + $Exe + '"') -DisplayName 'Reverse proxy' -StartupType Manual -Description 'Receives web requests and passes them on to the servers behind it.' | Out-Null
+            }
             $created = $true
         }
 
@@ -454,6 +574,7 @@ if ($service -and $service.PathName.Trim('"') -ne $Exe) {
 }
 
 # Check the existing trees before reading configuration or executing an installed binary.
+Assert-ServiceAccount $service
 Assert-InstallationFolders
 $hasConfig = Test-Path -LiteralPath $ConfigFile
 if (!$hasConfig -and (Test-RecoveryNeeded)) {

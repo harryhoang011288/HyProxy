@@ -2,15 +2,23 @@
 <#
 .SYNOPSIS
 Build the Windows distribution in isolation and verify its ZIP and checksum.
+.DESCRIPTION
+Default builds are unsigned and intended for testing. For a release, supply both the approved
+code signing certificate SHA-256 (DER) and the timestamp server URL. Sign only staged copies.
 #>
 [CmdletBinding()]
 param(
     [ValidateNotNullOrEmpty()][string]$OutputDirectory,
-    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')][string]$ExpectedVersion
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')][string]$ExpectedVersion,
+    [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ReleaseSignerSha256,
+    [ValidateNotNullOrEmpty()][uri]$TimestampServer
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if ($PSBoundParameters.ContainsKey('ReleaseSignerSha256') -ne $PSBoundParameters.ContainsKey('TimestampServer')) {
+    throw 'For a signed release supply both -ReleaseSignerSha256 and -TimestampServer.'
+}
 if (!$IsWindows) { throw 'Run on Windows to verify the published executable.' }
 
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../../..')).ProviderPath
@@ -93,33 +101,38 @@ try {
     }
 
     # Keep the installer at ZIP root and the guide at its README-relative path.
-    $contents = [ordered]@{
-        'ReverseProxy.exe'      = $exe
+    $support = [ordered]@{
         'install.ps1'           = Join-Path $root 'scripts/install.ps1'
         'uninstall.ps1'         = Join-Path $root 'scripts/uninstall.ps1'
         'renew-certificate.ps1' = Join-Path $root 'scripts/renew-certificate.ps1'
         'README.md'             = Join-Path $root 'README.md'
         'docs/sync.md'          = Join-Path $root 'docs/sync.md'
     }
+    [void][IO.Directory]::CreateDirectory((Join-Path $publish 'docs'))
+    foreach ($item in $support.GetEnumerator()) {
+        Copy-Item -LiteralPath $item.Value -Destination (Join-Path $publish $item.Key)
+    }
+    $policy = @{}
+    if ($ReleaseSignerSha256) {
+        . (Join-Path $root 'scripts/package-signatures.ps1')
+        Set-PackageSignatures $publish $ReleaseSignerSha256 $TimestampServer
+        $actual = & $exe version
+        if ($LASTEXITCODE -ne 0 -or "$actual" -cne $version) { throw 'The signed executable failed its version check.' }
+        $policy = @{ Promotion = $true; ExpectedSignerSha256 = $ReleaseSignerSha256 }
+    }
     $zipPath = Join-Path $scratch $name
     $zip = [IO.Compression.ZipFile]::Open($zipPath, 'Create')
     try {
-        foreach ($entry in $contents.GetEnumerator()) {
-            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $entry.Value, $entry.Key, 'Fastest')
+        foreach ($entry in @('ReverseProxy.exe') + $support.Keys) {
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Join-Path $publish $entry), $entry, 'Fastest')
         }
     } finally {
         $zip.Dispose()
     }
 
-    # Compare the ZIP with the original inputs using the same independent verifier operators use.
-    [void][IO.Directory]::CreateDirectory((Join-Path $publish 'docs'))
-    foreach ($item in $contents.GetEnumerator()) {
-        if ($item.Key -ne 'ReverseProxy.exe') {
-            Copy-Item -LiteralPath $item.Value -Destination (Join-Path $publish $item.Key)
-        }
-    }
+    # Verify the ZIP against the final staged bytes before publishing any output.
     $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    & (Join-Path $root 'scripts/verify-package.ps1') -Archive $zipPath -ExpectedSha256 $hash -PackageFolder $publish | Out-Null
+    $verified = & (Join-Path $root 'scripts/verify-package.ps1') -Archive $zipPath -ExpectedSha256 $hash -PackageFolder $publish @policy
     Set-Content -LiteralPath "$zipPath.sha256" -Value "$hash  $name" -Encoding ascii
     [void][IO.Directory]::CreateDirectory($destination)
     $archive = Join-Path $destination $name
@@ -131,6 +144,8 @@ try {
         Bytes = (Get-Item -LiteralPath $archive).Length
         Checksum = "$archive.sha256"
         SHA256 = $hash
+        SignaturesVerified = $verified.SignaturesVerified
+        SignerCertificateSha256 = $verified.SignerCertificateSha256
     }
 } finally {
     if (Test-Path -LiteralPath $scratch -PathType Container) {

@@ -5,12 +5,14 @@
 <#
 .SYNOPSIS
 Removes the reverse proxy from this server. Settings, password and logs stay.
+For a virtual account pilot, review retained permissions and remove individual pilot key grants
+with the certificate administrator first. Recreating the service reuses its SID.
 
 .PARAMETER RemoveData
 Deletes the settings, the password and all traffic logs as well.
 
 .EXAMPLE
-powershell -ExecutionPolicy Bypass -File "C:\Program Files\ReverseProxy\uninstall.ps1"
+powershell -NoProfile -ExecutionPolicy AllSigned -File "C:\Program Files\ReverseProxy\uninstall.ps1"
 #>
 [CmdletBinding()]
 param([switch] $RemoveData)

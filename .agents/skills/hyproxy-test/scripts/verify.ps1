@@ -62,7 +62,8 @@ try {
         $shell = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File')
         $engine = if ($IsWindows) { 'powershell.exe' } else { 'pwsh' }
         foreach ($test in 'verify-package', 'permissions', 'install', 'check-iis-access', 'check-sync-access',
-            'renew-certificate', 'test-rollback', 'review-traffic-logs', 'check-monitoring') {
+            'renew-certificate', 'test-rollback', 'review-traffic-logs', 'check-monitoring',
+            'virtual-service', 'check-service-key', 'review-assessment') {
             Invoke-HyProxyCheck $engine ($shell + "tests/scripts/$test.tests.ps1")
         }
     }

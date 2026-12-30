@@ -32,9 +32,18 @@ jobs:
           $revision = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0 -or $revision -ne $env:GITHUB_SHA) { throw 'Unexpected checkout revision.' }
           $package = & ./.agents/skills/hyproxy-release/scripts/package.ps1
+          if ($package.SignaturesVerified -ne 0) { throw 'CI must build an unsigned test package.' }
+          $folder = Join-Path $env:RUNNER_TEMP "unsigned-$([guid]::NewGuid())"
+          Expand-Archive -LiteralPath $package.Archive -DestinationPath $folder -ErrorAction Stop
+          try {
+            & ./scripts/verify-package.ps1 -Promotion -ExpectedSignerSha256 ('0' * 64) -Archive $package.Archive -ExpectedSha256 $package.SHA256 -PackageFolder $folder
+            throw 'Promotion accepted the unsigned test package.'
+          } catch {
+            if ($_.Exception.Message -notlike 'Expected a valid embedded, timestamped Authenticode signature on ReverseProxy.exe.*') { throw }
+          }
           $package | Format-List
           "Windows verification, packaging and isolated rollback checks passed for $revision." >> $env:GITHUB_STEP_SUMMARY
-          "HyProxy $($package.Version) test ZIP SHA-256 is $($package.SHA256)." >> $env:GITHUB_STEP_SUMMARY
+          "HyProxy $($package.Version) unsigned test ZIP SHA-256 is $($package.SHA256). Release signing and promotion are separate." >> $env:GITHUB_STEP_SUMMARY
 
   linux-connect-timeout:
     runs-on: ubuntu-latest

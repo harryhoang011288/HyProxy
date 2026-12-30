@@ -29,7 +29,7 @@ Variables set in an interactive shell only affect programs launched from that sh
 
 ## Verify share permissions
 
-On the file server, review both the SMB share and NTFS permissions before connecting followers. A LocalSystem service normally uses the domain computer account for remote access. Use the actual service identities and list all approved additional writers. From a trusted checkout, run this read-only check for a dedicated local share.
+On the file server, review both the SMB share and NTFS permissions before connecting followers. Both LocalSystem and the [virtual service account](../README.md#pilot-a-virtual-service-account) normally use the domain computer account for remote access. The virtual account isolates local permissions. Other services using the same computer account can share its network rights. Use separate staging machines for publisher and followers and verify the identity seen by the file server. List all approved additional writers. From a trusted checkout, run this read-only check for a dedicated local share.
 
 ```powershell
 & .\scripts\check-sync-access.ps1 -ShareName HyProxy -Publisher 'CONTOSO\PROXY01$' -Follower 'CONTOSO\PROXY02$','CONTOSO\PROXY03$' -Operator 'CONTOSO\ProxyAdmins'

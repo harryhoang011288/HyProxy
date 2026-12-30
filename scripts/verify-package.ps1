@@ -7,7 +7,9 @@ Checks an approved HyProxy ZIP and the six files extracted from it without runni
 Use a trusted copy of this script outside the package. Obtain the SHA-256 digest from an independent
 release record. Check the digest before extraction, then use this script immediately before installing.
 Keep the staging directory writable only by trusted administrators throughout verification and installation.
-The script throws on failure. It does not install, unblock or modify files.
+For promotion always supply -Promotion and -ExpectedSignerSha256. Without both, use the digest-only
+mode solely to check development builds or historical packages. The script throws on failure.
+It does not install, unblock or modify files.
 
 .PARAMETER Archive
 The release ZIP file, kept outside PackageFolder.
@@ -19,18 +21,30 @@ cannot authenticate the publisher.
 .PARAMETER PackageFolder
 The clean directory containing the extracted executable, scripts, README and docs/sync.md.
 
+.PARAMETER Promotion
+Require a valid embedded, timestamped Authenticode signature on the executable and all three scripts.
+
+.PARAMETER ExpectedSignerSha256
+The independently approved SHA-256 fingerprint of the DER signing certificate.
+
 .EXAMPLE
-.\scripts\verify-package.ps1 -Archive C:\Install\HyProxy.zip -ExpectedSha256 $approvedHash -PackageFolder C:\Install\ReverseProxy
+.\scripts\verify-package.ps1 -Promotion -ExpectedSignerSha256 $signer -Archive C:\Install\HyProxy.zip -ExpectedSha256 $approvedHash -PackageFolder C:\Install\ReverseProxy
 #>
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string] $Archive,
     [Parameter(Mandatory)][ValidatePattern('\A[0-9a-fA-F]{64}\z')][string] $ExpectedSha256,
-    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string] $PackageFolder
+    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string] $PackageFolder,
+    [switch] $Promotion,
+    [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string] $ExpectedSignerSha256
 )
 
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
+if (($PSBoundParameters.ContainsKey('Promotion') -or $PSBoundParameters.ContainsKey('ExpectedSignerSha256')) -and
+    (!$Promotion -or !$ExpectedSignerSha256)) {
+    throw 'For promotion supply both -Promotion and -ExpectedSignerSha256.'
+}
 Add-Type -AssemblyName System.IO.Compression
 
 function Test-PackageLink($Item) {
@@ -97,9 +111,18 @@ try {
     $stream.Dispose()
 }
 
+$verified = 0
+if ($Promotion) {
+    . (Join-Path $PSScriptRoot 'package-signatures.ps1')
+    Assert-PackageSignatures $folder.FullName $ExpectedSignerSha256
+    $verified = $signedFiles.Count
+}
+
 [pscustomobject]@{
     Archive = $source.FullName
     PackageFolder = $folder.FullName
     SHA256 = $hash.ToLowerInvariant()
     FilesVerified = $expected.Count
+    SignaturesVerified = $verified
+    SignerCertificateSha256 = $ExpectedSignerSha256
 }
