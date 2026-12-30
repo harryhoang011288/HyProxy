@@ -17,14 +17,22 @@ It is one `.exe` that runs as a Windows service. Nothing else needs to be instal
 
 ## Install
 
-1. Extract the zip file on the server, for example to `C:\Install\ReverseProxy`.
-2. Open PowerShell **as an administrator** and go to that folder:
+1. Obtain the SHA-256 digest from an independent approved release record. Use a trusted copy of the matching repository's `scripts` folder outside the six-file ZIP. In Windows PowerShell, check the ZIP before extraction and the extracted files before running package code. Use a fresh staging folder writable only by administrators.
 
    ```powershell
-   cd C:\Install\ReverseProxy
+   $zip = 'C:\Install\HyProxy-1.1.0-win-x64.zip'
+   $package = 'C:\Install\ReverseProxy'
+   $approved = Read-Host 'Approved SHA-256 from the release record'
+   if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $approved) { throw 'Unapproved ZIP' }
+   Expand-Archive -LiteralPath $zip -DestinationPath $package -ErrorAction Stop
+   & C:\Trusted\HyProxy\scripts\verify-package.ps1 -Archive $zip -ExpectedSha256 $approved -PackageFolder $package
    ```
 
-3. Check that ports 80, 443 and 9900 are free. This changes nothing. If a program uses one of them, the script names it.
+   Stop on any error. A checksum downloaded beside the archive alone cannot prove its origin. The installer assumes this independent check passed. Repeat it if the staging folder changes. For locally signed builds, approve the final ZIP after signing.
+
+2. Open 64-bit Windows PowerShell **as an administrator** in the verified folder.
+
+3. Check existing folder permissions and whether ports 80, 443 and 9900 are free. This changes nothing.
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\install.ps1 -CheckPorts
@@ -36,11 +44,23 @@ It is one `.exe` that runs as a Windows service. Nothing else needs to be instal
    powershell -ExecutionPolicy Bypass -File .\install.ps1 -Allow 10.0.0.0/8,192.168.1.20
    ```
 
-   The script asks for a new password for the admin page, installs the service, opens the Windows firewall for it and starts it.
+   The script asks for a new admin password. It checks the service and firewall before enabling automatic startup on a new installation.
 
-5. Open <http://localhost:9900> on the server and sign in as `admin` with the password you chose.
+5. From the verified folder, check the running installation. Open <http://localhost:9900> on the server and sign in as `admin` with the password you chose.
+
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -CheckInstallation
+   ```
 
 Other options of `install.ps1`: `-HttpPort`, `-HttpsPort` (0 switches one off), `-AdminPort` and `-Address`.
+
+### Verify the Windows installation
+
+`-CheckInstallation` is read-only. It compares the installed executable, two helper scripts and two guides with the verified folder. It checks the program and data trees, service path and process, public and loopback admin listeners, admin version and password status, and the named firewall rule in active policy. It fails on missing listeners, even when an upgrade tolerated an already busy public port.
+
+- **Permissions.** Limit the data tree, including settings, accounts, backups and logs, to LocalSystem and built-in Administrators. The program tree can also trust Windows TrustedInstaller and grant others read and execute access. The installer stops on unexpected owners, unsafe grants or links. It preserves existing permissions. Investigate the reported item and check effective access and parent permissions before retrying.
+- **Firewall.** The installer scopes the `ReverseProxy` inbound TCP rule to the executable and configured HTTP and HTTPS ports. It narrows a matching legacy all-port rule while preserving address and profile restrictions. It refuses disabled, unrelated or differently scoped port rules. If you change ports in Settings, coordinate the firewall change separately and repeat the check. Keep the admin port out of inbound allow rules.
+- **Sign-off.** Record the approved digest, reviewer, date and result per machine. Confirm effective file permissions, listener addresses, firewall profiles, group policy and blocked direct IIS access. Include the [share permissions review](docs/sync.md#verify-share-permissions) for synchronized installations.
 
 ### If IIS or another program uses port 80 or 443
 
@@ -52,7 +72,7 @@ Choose one of these ways.
 2. Install the proxy.
 3. Add each IIS site to the proxy, with `http://localhost:8080` as its server.
 
-Don't open port 8080 in the Windows firewall. That way, nobody gets around the proxy.
+Bind local IIS backends to loopback where possible. Keep port 8080 closed to other machines, including in existing IIS firewall rules.
 
 **Give the proxy an IP address of its own**, if IIS has to stay as it is. In this example, the server has the fixed address 10.0.0.5, and 10.0.0.6 is free:
 
@@ -102,6 +122,14 @@ Each VM can keep its own port 443. Point the public names at the HyProxy VM. Cre
 | `payroll.example.com` | `10.0.0.5:443` | `https://payroll-vm.internal.example.com:443` | `payroll.example.com` on VM 2 |
 
 Use your own names and addresses. With `sendOriginalHost` enabled, the backend connection goes to the private destination while the original website name is used for the HTTP Host header and TLS server name. Configure the [IIS HTTPS bindings](https://learn.microsoft.com/en-us/iis/configuration/system.applicationhost/sites/site/bindings/binding) and backend certificates for those names. HyProxy also needs a matching frontend certificate for each public name. The two hops can use different issuers.
+
+On each separate IIS host, restrict its backend port to the approved proxy addresses as IIS sees them, accounting for NAT and IPv6. For a dedicated single-port rule, run this read-only check locally from the trusted checkout. Substitute the internal rule name and actual addresses.
+
+```powershell
+& .\scripts\check-iis-access.ps1 -RuleName 'Portal-From-HyProxy' -Port 443 -ProxyAddress '192.0.2.10','2001:db8::10'
+```
+
+The check compares one enabled inbound rule in active policy with the exact list. Confirm that relevant profiles enforce a default inbound block and review other applicable rules and network controls for broader access.
 
 Before changing public DNS, check the following on an isolated staging deployment.
 
@@ -242,7 +270,7 @@ Before upgrading, keep a copy of your old settings with the previous executable.
 
 1. Check for duplicate JSON properties and site paths with empty segments, semicolons or trailing dots. The new validator rejects these. Correct them before upgrading. No new settings fields are required.
 2. If `config.json` is missing on an existing installation, restore a reviewed copy from `config.last-good.json` or `backups` in `C:\ProgramData\ReverseProxy`. Verify local ports and run `ReverseProxy.exe check`. A running publisher keeps its last valid settings and pauses publication until repaired. A follower without any usable local copy needs restored listener settings and a restart. Initialize local settings on each machine before enabling synchronization.
-3. Run the new installer. It checks the service process, listener ownership and admin version. Public ports already unavailable before an upgrade can remain unavailable. If replacement or startup fails, the installer attempts to restore the previous executable, helper files and service state.
+3. Repeat [package verification](#install) for the new release, then run its installer. Previously unavailable public ports can remain unavailable. On failure the installer attempts to restore the previous executable, helpers and service state. Rollback removes a newly created firewall rule and retains any narrowing of an old all-port rule. Repeat `-CheckInstallation` before returning the node to traffic.
 4. If automatic rollback also fails, keep the service stopped while checking the Application event log and the installed files. Restore the previous package (including the matching renewal script) and verified settings. Check `ReverseProxy.previous.exe` in the program folder if the old binary has been moved. Run `ReverseProxy.exe check` before starting the service, then verify the ports in *Settings*.
 
 ## Everyday tasks
@@ -253,7 +281,7 @@ Run these commands in PowerShell as an administrator.
 | --- | --- |
 | Start, stop, restart | `Start-Service ReverseProxy`, `Stop-Service ReverseProxy`, `Restart-Service ReverseProxy` |
 | Replace a forgotten password | `& 'C:\Program Files\ReverseProxy\ReverseProxy.exe' set-password` |
-| Update | Extract the new version and run its `install.ps1` without options. Settings stay. If the new version doesn't start, the script goes back to the old one. |
+| Update | Follow [upgrade and recovery](#upgrade-and-recovery). Verify the new package and run its `install.ps1` without options. Settings stay. |
 | Back up the settings | Copy `C:\ProgramData\ReverseProxy\config.json`. The proxy also keeps the last 20 versions in `backups`, next to it. |
 | Edit the settings by hand | Change `config.json`. The proxy notices within a few seconds. If there is a mistake in the file, it keeps the last good settings and reports the mistake on the admin page and in the event log. |
 | Uninstall | `powershell -ExecutionPolicy Bypass -File 'C:\Program Files\ReverseProxy\uninstall.ps1'`. With `-RemoveData`, this also deletes settings, password and logs. |
@@ -335,7 +363,7 @@ dotnet publish src/ReverseProxy -c Release -r win-x64 -o dist/ReverseProxy
 ```
 
 ```powershell
-Copy-Item scripts/*.ps1, README.md dist/ReverseProxy
+Copy-Item scripts/install.ps1, scripts/uninstall.ps1, scripts/renew-certificate.ps1, README.md dist/ReverseProxy
 Copy-Item docs dist/ReverseProxy -Recurse -Force
 ```
 
@@ -363,6 +391,8 @@ pwsh -NoProfile -File .agents/skills/hyproxy-test/scripts/verify.ps1
 ```
 
 The verification script runs Release tests, Node tests, PowerShell tests and an Edge smoke test against a temporary loopback service. The PowerShell tests simulate upgrade and rollback failures and certificate enrollment using isolated folders and test doubles. To focus on one area, append `-Suite JavaScript`, `-Suite Browser`, `-Suite PowerShell` or `-Suite DotNet -Filter 'FullyQualifiedName~RoutingTests'`. CI runs `-Suite LinuxTimeout` separately on Linux for the TCP backlog test that Windows skips.
+
+Use `-Suite Installer` on Windows or Linux for package, permission, installation, IIS rule and share checks. The fixtures leave host services, firewalls and shares untouched.
 
 The suite includes two four-client loopback runs. One checks header consistency during repeated edits. The other alternates site and global country checks while keeping a protected path closed. It verifies backend dispatch counts, denial reasons, group membership and unknown-country totals. To measure longer runs in isolation, set `HYPROXY_LOAD_SECONDS` to 3–300 seconds per test.
 

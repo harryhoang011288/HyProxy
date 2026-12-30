@@ -27,6 +27,18 @@ $env:HYPROXY_SYNC_DIRECTORY = '\\fileserver\HyProxy\production'
 
 Variables set in an interactive shell only affect programs launched from that shell. A missing variable or unknown role when synchronization is configured prevents startup.
 
+## Verify share permissions
+
+On the file server, review both the SMB share and NTFS permissions before connecting followers. A LocalSystem service normally uses the domain computer account for remote access. Use the actual service identities and list all approved additional writers. From a trusted checkout, run this read-only check for a dedicated local share.
+
+```powershell
+& .\scripts\check-sync-access.ps1 -ShareName HyProxy -Publisher 'CONTOSO\PROXY01$' -Follower 'CONTOSO\PROXY02$','CONTOSO\PROXY03$' -Operator 'CONTOSO\ProxyAdmins'
+```
+
+The check expects direct SMB Change and NTFS Modify for the publisher, and direct Read for each follower. The NTFS grants must cover the folder and inherit to files. It flags unexpected writers and denies for review. LocalSystem and built-in Administrators are trusted. Omit `-Operator` when no additional writers are approved.
+
+Check effective group membership, alternative shares, file-specific permissions and parent delete rights separately. Verify that only the publisher and trusted operators can create, replace or delete settings, manifests and the publisher lock. A successful read from the proxy cannot establish those restrictions. Record the reviewer, date and results for each identity.
+
 ## What is shared
 
 The publisher writes a validated JSON export, including sites, server addresses, rules, the client allowlist, country settings, logging options and custom headers. Keep secrets out of custom headers and URLs. Admin accounts and passwords, keys, TLS certificates, logs, audit records and backup files stay local. Each follower substitutes its own `listen` section before validating and saving. For example, a follower must enable HTTPS if a shared site requires HTTPS redirection.

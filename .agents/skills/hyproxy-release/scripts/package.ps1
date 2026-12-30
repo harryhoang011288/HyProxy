@@ -94,27 +94,15 @@ try {
         $zip.Dispose()
     }
 
-    $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
-    try {
-        if ($zip.Entries.Count -ne $contents.Count) { throw 'Unexpected ZIP entry count.' }
-        foreach ($item in $contents.GetEnumerator()) {
-            $entry = $zip.GetEntry($item.Key)
-            if (!$entry -or !$entry.Length) { throw "Missing or empty ZIP entry $($item.Key)." }
-            $stream = $entry.Open()
-            try {
-                $actual = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash
-            } finally {
-                $stream.Dispose()
-            }
-            if ($actual -ne (Get-FileHash -LiteralPath $item.Value -Algorithm SHA256).Hash) {
-                throw "ZIP verification failed for $($item.Key)."
-            }
+    # Compare the ZIP with the original inputs using the same independent verifier operators use.
+    [void][IO.Directory]::CreateDirectory((Join-Path $publish 'docs'))
+    foreach ($item in $contents.GetEnumerator()) {
+        if ($item.Key -ne 'ReverseProxy.exe') {
+            Copy-Item -LiteralPath $item.Value -Destination (Join-Path $publish $item.Key)
         }
-    } finally {
-        $zip.Dispose()
     }
-
     $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    & (Join-Path $root 'scripts/verify-package.ps1') -Archive $zipPath -ExpectedSha256 $hash -PackageFolder $publish | Out-Null
     Set-Content -LiteralPath "$zipPath.sha256" -Value "$hash  $name" -Encoding ascii
     [void][IO.Directory]::CreateDirectory($destination)
     $archive = Join-Path $destination $name

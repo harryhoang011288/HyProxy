@@ -30,6 +30,8 @@ Pass `-ExpectedVersion X.Y.Z` to check a requested version. Use `-OutputDirector
 
 The script checks the self-contained executable, installer, uninstaller, renewal script, README and synchronization guide. When changing the distribution, keep its manifest, installer and uninstaller in agreement. Report both output paths and the SHA-256 digest. Packaging leaves installed services untouched.
 
+The packager uses the [package verifier](../../../scripts/verify-package.ps1) against its original inputs. Before deployment, follow the [install steps](../../../README.md#install) with a separately approved ZIP digest and trusted checkout. Keep all three verification tools outside the six-file archive. On Windows staging, run `powershell -NoProfile -File .\install.ps1 -CheckInstallation` from the verified package after installation. Check the dedicated IIS rules and any [share permissions](../../../docs/sync.md#verify-share-permissions) on their own hosts. Review firewall changes separately after any listener port change.
+
 The package check runs `version`, `init`, `check` and `show` on isolated data. It also runs `country-db --data` against that folder. Require a successful exit, a dated `Bundled` database without an error and a SHA-256 matching `src/ReverseProxy/Access/user-country.mmdb` before creating the ZIP. This checks packaging integrity. Verify source provenance separately when refreshing data. Keep the renewal script together with the executable providing the certificate lookup command. Verify the installer failure and rollback tests before publishing.
 
 ## Deliver only the requested changes

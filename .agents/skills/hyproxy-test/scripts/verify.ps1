@@ -1,13 +1,13 @@
 #Requires -Version 7.2
 <#
 .SYNOPSIS
-Run HyProxy's Windows verification or one selected suite. LinuxTimeout runs the Linux-only test.
+Run HyProxy's Windows verification or one selected suite. Installer runs offline fixtures. LinuxTimeout runs the Linux-only test.
 .PARAMETER Filter
 A VSTest filter for -Suite DotNet. A run that executes no tests fails.
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('All', 'DotNet', 'JavaScript', 'PowerShell', 'Browser', 'LinuxTimeout')]
+    [ValidateSet('All', 'DotNet', 'JavaScript', 'Installer', 'PowerShell', 'Browser', 'LinuxTimeout')]
     [string]$Suite = 'All',
     [ValidateNotNullOrEmpty()][string]$Filter
 )
@@ -58,9 +58,14 @@ try {
     if ($Suite -in 'PowerShell', 'Browser') {
         Invoke-HyProxyCheck dotnet @('build', 'src/ReverseProxy', '-c', 'Release', '--nologo')
     }
-    if ($Suite -in 'All', 'PowerShell') {
+    if ($Suite -in 'All', 'PowerShell', 'Installer') {
         $shell = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File')
-        Invoke-HyProxyCheck powershell.exe ($shell + 'tests/scripts/install.tests.ps1')
+        $engine = if ($IsWindows) { 'powershell.exe' } else { 'pwsh' }
+        foreach ($test in 'verify-package', 'permissions', 'install', 'check-iis-access', 'check-sync-access') {
+            Invoke-HyProxyCheck $engine ($shell + "tests/scripts/$test.tests.ps1")
+        }
+    }
+    if ($Suite -in 'All', 'PowerShell') {
         Invoke-HyProxyCheck powershell.exe ($shell + 'tests/scripts/renew-certificate.tests.ps1')
         Invoke-HyProxyCheck powershell.exe ($shell + @('tests/scripts/diagnose.tests.ps1', '-ProxyPath',
             (Join-Path $root 'src/ReverseProxy/bin/Release/net10.0/ReverseProxy.exe')))

@@ -37,4 +37,6 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
+      - name: Verify offline deployment checks under PowerShell 7
+        run: pwsh -NoProfile -File .agents/skills/hyproxy-test/scripts/verify.ps1 -Suite Installer
       - run: pwsh -NoProfile -File .agents/skills/hyproxy-test/scripts/verify.ps1 -Suite LinuxTimeout

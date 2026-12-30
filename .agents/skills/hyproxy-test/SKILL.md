@@ -26,15 +26,16 @@ For `-Suite DotNet`, select classes from `tests/ReverseProxy.Tests`. Omit `-Filt
 | Traffic privacy and denial reporting | `ForwardingTests`, `TrafficLogTests`, `TrafficCountryTests` |
 | Accounts and session expiry | `AdminSessionTests`, `AccountTests` |
 | Dashboard edits, polling and navigation | `-Suite JavaScript` for logic and races, `-Suite Browser` for Edge interactions |
-| Installer, certificate enrollment or diagnostics | `-Suite PowerShell` with mock services, enrollment providers and offline data |
+| Package verification, installation, ACLs, IIS rules or sync share permissions | `-Suite Installer` on Windows or Linux using synthetic packages and mocked host policies |
+| Certificate enrollment or diagnostics | `-Suite PowerShell` includes the installer tests, enrollment providers and offline data |
 
 For sustained reload checks, `FullyQualifiedName~TrafficReloadTests` selects both the header and country tests. Run them separately from unrelated tests. Use the README's `HYPROXY_LOAD_SECONDS` example for detailed output. Report throughput, policy denials, reload 503s, latency and sampled process memory separately.
 
 ## Verify platform coverage
 
 - **Skill changes** — Run `python tests/skills/validate.py` with `tests/skills/requirements.txt` installed. Check the index, frontmatter, interface prompts and links. Exercise modified helpers separately using temporary data.
-- **Linux** — Run `-Suite DotNet` and `-Suite JavaScript` separately. Use `-Suite LinuxTimeout` to reproduce the dedicated CI job. The full Linux .NET suite already includes this TCP backlog case. For diagnostics, `pwsh -NoProfile -File tests/scripts/diagnose.tests.ps1` exercises the offline and mocked fixtures. CLI validation needs `-ProxyPath` and Windows PowerShell coverage still requires Windows.
-- **Windows** — Run `pwsh -NoProfile -File $verify` for .NET, JavaScript, Windows PowerShell and Edge. The focused Browser suite rebuilds the embedded UI before starting an isolated proxy. Use `$hyproxy-release` for the separate packaging step. Windows skips the backlog case, so check Linux results for the same commit before claiming full coverage.
+- **Linux** — Run `-Suite DotNet`, `-Suite JavaScript` and `-Suite Installer` separately. Use `-Suite LinuxTimeout` to reproduce the dedicated CI job. The full Linux .NET suite already includes this TCP backlog case. For diagnostics, `pwsh -NoProfile -File tests/scripts/diagnose.tests.ps1` exercises the offline and mocked fixtures. CLI validation needs `-ProxyPath` and Windows PowerShell coverage still requires Windows.
+- **Windows** — Run `pwsh -NoProfile -File $verify` for .NET, JavaScript, Windows PowerShell and Edge. The Installer suite uses Windows PowerShell 5.1 on Windows and PowerShell 7 on Linux. Real firewall policy and effective permissions require staging checks. The focused Browser suite rebuilds the embedded UI before starting an isolated proxy. Use `$hyproxy-release` for the separate packaging step. Windows skips the backlog case, so check Linux results for the same commit before claiming full coverage.
 
 The script stops at the first failure. Run independent suites separately when needed. Never point a fixture at production data.
 
