@@ -133,6 +133,8 @@ public sealed record WafSettings
     public int MaxUrlBytes { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WafAdvancedSettings? Advanced { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WafProtectionSettings? Protection { get; init; }
 
     // JsonStringEnumConverter accepts combined names such as "off,block" as Block.
     private sealed class ModeConverter : JsonConverter<WafMode>

@@ -127,6 +127,18 @@ internal sealed record ChangeReview(bool Preview, string? ReviewedVersion, bool 
             if (policy.MaxBodyBytes > 0) parts.Add($"Body up to {policy.MaxBodyBytes} bytes");
             if (policy.MaxHeaderBytes > 0) parts.Add($"Headers up to {policy.MaxHeaderBytes} bytes");
             if (policy.MaxUrlBytes > 0) parts.Add($"URL up to {policy.MaxUrlBytes} bytes");
+            if (policy.Protection is { } protection)
+            {
+                var digest = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(protection)))[..16];
+                parts.Add($"Protection {protection.Revision} ({digest}), {protection.ThreatNetworks.Count} networks, {protection.BotAgents.Count} bot patterns, missing agent {protection.MatchMissingAgent}");
+                Add("Patches", [.. protection.Patches.Select(p =>
+                    $"{p.Id} ({p.Method} {p.Path}{(p.ExpiresUtc is { } expiry ? $" until {expiry:O}" : "")})")]);
+                if (protection.TemporaryBlock is { } block)
+                {
+                    parts.Add($"Block for {block.DurationSeconds}s after {block.Strikes} blocks in {block.WindowSeconds}s");
+                }
+            }
+
             if (policy.Advanced is { } advanced)
             {
                 // Distinguish literal-only changes without copying a rule's configured text into the audit.

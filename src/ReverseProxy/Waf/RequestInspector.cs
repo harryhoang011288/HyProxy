@@ -21,6 +21,8 @@ internal sealed class RequestInspector(WafSettings policy)
     private readonly PathPattern[] _paths = [.. policy.BlockedPaths.Select(path => new PathPattern(path))];
     private readonly FrozenSet<string> _query = policy.BlockedQueryNames.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
+    public ProtectionInspector? Protection { get; } = policy.Protection is { } protection
+        ? new(protection, policy.Mode == WafMode.Block) : null;
     public AdvancedInspector? Advanced { get; } = policy.Advanced is { } advanced ? new(advanced) : null;
     public bool Blocking => policy.Mode == WafMode.Block;
     public int BodyLimit => policy.MaxBodyBytes;

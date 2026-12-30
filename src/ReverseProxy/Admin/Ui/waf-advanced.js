@@ -1,5 +1,6 @@
 import { h } from './dom.js';
 import { number, select } from './form.js';
+import { wafRows } from './waf-rows.js';
 
 export function advancedWaf(form, policy, mode) {
   const enabled = form.check('waf.advanced', 'Enable advanced inspection', Boolean(policy));
@@ -7,8 +8,8 @@ export function advancedWaf(form, policy, mode) {
   const bytes = number(policy?.inspectionBytes ?? 65536, 0, 262144);
   const threshold = number(policy?.threshold ?? 5, 1, 100);
   bytes.required = threshold.required = true;
-  const rules = entries(form, 'rules', 'rule', 32, policy?.rules ?? [], customRule);
-  const exclusions = entries(form, 'exclusions', 'exclusion', 64, policy?.exclusions ?? [], exclusion);
+  const rules = wafRows(form, 'waf.advanced.rules', 'rule', 32, policy?.rules ?? [], customRule);
+  const exclusions = wafRows(form, 'waf.advanced.exclusions', 'exclusion', 64, policy?.exclusions ?? [], exclusion);
   const warning = h('p', { class: 'hint', role: 'status' });
   const fields = h('fieldset', { class: 'fields', 'aria-label': 'Advanced inspection settings' },
     h('div', { class: 'stack' }, core.field,
@@ -52,51 +53,6 @@ export function advancedWaf(form, policy, mode) {
     exclusions: exclusions.read(),
   } : undefined;
   return { element, read };
-}
-
-// Resolve indexes when a validation response arrives, so deleting a row never misdirects the next error.
-function entries(form, key, label, maximum, initial, build) {
-  const rows = h('div', { class: 'fields waf-rows' });
-  const add = h('button', { type: 'button', onclick: () => {
-    const row = append({});
-    changed();
-    row.querySelector('input').focus();
-  } }, 'Add ' + label);
-  const element = h('div', { class: 'stack' }, rows, h('div', { class: 'buttons' }, add));
-  const prefix = `waf.advanced.${key}`;
-  form.watch(prefix, add, element);
-
-  function append(item) {
-    const row = h('fieldset', { class: 'waf-entry' });
-    const field = (name, ...args) => form.field(() => `${prefix}[${[...rows.children].indexOf(row)}].${name}`, ...args);
-    const editor = build(field, item);
-    row.read = editor.read;
-    row.append(h('legend'), editor.fields, h('div', { class: 'buttons' },
-      h('button', { type: 'button', class: 'quiet', onclick: () => {
-        row.remove();
-        changed();
-        add.focus();
-      } }, 'Remove ' + label)));
-    rows.append(row);
-    return row;
-  }
-
-  function renumber() {
-    add.disabled = rows.childElementCount >= maximum;
-    [...rows.children].forEach((row, index) => {
-      row.firstElementChild.textContent = (key === 'rules' ? 'Custom rule ' : 'Exclusion ') + (index + 1);
-    });
-  }
-
-  function changed() {
-    renumber();
-    // Buttons do not fire input. Mark the form dirty and invalidate any open access preview.
-    rows.dispatchEvent(new Event('input', { bubbles: true }));
-  }
-
-  initial.forEach(append);
-  renumber();
-  return { element, read: () => [...rows.children].map(row => row.read()) };
 }
 
 const text = (value = '', properties = {}) => h('input', { value, autocomplete: 'off', spellcheck: 'false', ...properties });

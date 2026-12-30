@@ -1,3 +1,5 @@
+using System.Text;
+using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -12,12 +14,44 @@ internal sealed class ConfigApi(ConfigStore store, AccountApi accounts)
         routes.MapGet("/api/config", () => Response(store.Current));
         routes.MapPut("/api/config", (HttpContext context, SaveRequest request) => Change(context, "Saved settings", () =>
             store.Save(request.Config, request.BasedOn, new ChangeReview(false, request.ReviewedVersion, false))));
+        routes.MapPost("/api/waf/protection/preview", PreviewProtection);
         routes.MapGet("/api/config/history", () => store.History());
         routes.MapGet("/api/config/export", () => Results.File(store.Export(), "application/json", "config.json"));
         routes.MapPost("/api/config/import/preview", (HttpContext context, ImportRequest request) => Import(context, request, true));
         routes.MapPost("/api/config/restore/preview", (HttpContext context, RestoreRequest request) => Restore(context, request, true));
         routes.MapPost("/api/config/import", (HttpContext context, ImportRequest request) => Import(context, request, false));
         routes.MapPost("/api/config/restore", (HttpContext context, RestoreRequest request) => Restore(context, request, false));
+    }
+
+    private sealed record ProtectionRequest(string Json);
+
+    // Validate the section in isolation. Applying an update still goes through normal versioned config saving.
+    private static IResult PreviewProtection(ProtectionRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Json) || Encoding.UTF8.GetByteCount(request.Json) > 512 * 1024)
+        {
+            return Results.BadRequest(new { Message = "Choose a protection JSON file up to 512 KiB." });
+        }
+
+        WafProtectionSettings? update;
+        try
+        {
+            update = JsonSerializer.Deserialize<WafProtectionSettings>(request.Json, ConfigJson.Options);
+        }
+        catch (JsonException)
+        {
+            return Results.BadRequest(new { Message = "Check the protection JSON syntax, field names, duplicate keys and UTC times." });
+        }
+
+        if (update is null)
+        {
+            return Results.BadRequest(new { Message = "Supply a protection object with a revision." });
+        }
+
+        var (config, problems) = ConfigCheck.Run(new ProxyConfig { Waf = new() { Protection = update } });
+        return problems.Count > 0
+            ? Results.BadRequest(new { Message = "Check the protection settings.", Problems = problems })
+            : Results.Json(new { config.Waf!.Protection }, ConfigJson.Options);
     }
 
     private IResult Import(HttpContext context, ImportRequest request, bool preview) => Change(context, "Imported settings", () =>

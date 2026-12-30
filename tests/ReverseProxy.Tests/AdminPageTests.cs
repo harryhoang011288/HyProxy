@@ -33,6 +33,29 @@ public class AdminPageTests
     private static async Task<JsonNode> GetAsync(HttpClient browser, string path) => JsonNode.Parse(await browser.GetStringAsync(path, Token))!;
 
     [Fact]
+    public async Task Waf_protection_preview_validates_a_single_section_without_publishing_it()
+    {
+        const string url = "/api/waf/protection/preview";
+        await using var proxy = await TestProxy.StartAsync(TestProxy.Config());
+        using var browser = await SignInAsync(proxy);
+        var current = proxy.Server.Store.Current;
+        var result = await PostAsync(browser, url, new
+        {
+            json = """{"revision":"r2","threatNetworks":["192.0.2.19/24"],"patches":[{"id":"Preview","path":"/reports"}]}""",
+        });
+        Assert.Equal("192.0.2.0/24", (string?)result["protection"]!["threatNetworks"]![0]);
+        Assert.Equal("Preview", (string?)result["protection"]!["patches"]![0]!["id"]);
+        foreach (var json in new[] { """{"revision":"r1","revision":"r2"}""", """{"revision":"r1","mode":"off"}""",
+            """{"revision":"r2","threatNetworks":["invalid"]}""", "null" })
+        {
+            using var response = await browser.PostAsJsonAsync(url, new { json }, Token);
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        }
+
+        Assert.Same(current, proxy.Server.Store.Current);
+    }
+
+    [Fact]
     public async Task Nothing_works_without_signing_in()
     {
         await using var proxy = await TestProxy.StartAsync(TestProxy.Config());
@@ -40,6 +63,7 @@ public class AdminPageTests
         Assert.True((bool)(await GetAsync(browser, "/api/hello"))["passwordSet"]!);
         (HttpMethod Method, string Path)[] calls =
         [
+            (HttpMethod.Get, "/api/waf/report"), (HttpMethod.Post, "/api/waf/protection/preview"),
             (HttpMethod.Get, "/api/config/history"), (HttpMethod.Get, "/api/config/export"),
             (HttpMethod.Post, "/api/config/import"), (HttpMethod.Post, "/api/config/restore"),
             (HttpMethod.Get, "/api/live"), (HttpMethod.Get, "/api/events"), (HttpMethod.Get, "/api/config"), (HttpMethod.Put, "/api/config"),

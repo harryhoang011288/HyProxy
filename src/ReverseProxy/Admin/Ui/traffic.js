@@ -5,6 +5,7 @@ import { countryLabel } from './countries.js';
 import { firstSteps } from './sites.js';
 import { state } from './state.js';
 import { wafAction, wafFinding } from './waf.js';
+import { showSecurityReport } from './waf-report.js';
 
 const rowsToShow = 200;
 const denials = {
@@ -83,7 +84,8 @@ export function open(page) {
     h('section', { class: 'activity', 'aria-label': 'Requests' }, chart.legend, chart.picture, metrics, chart.details, countries.element),
     h('section', { class: 'latest' },
       h('header', {}, h('h2', {}, 'Latest requests'),
-        h('div', { class: 'toolbar' }, h('div', { class: 'search' }, icon('search'), search), kind, pause)),
+        h('div', { class: 'toolbar' }, h('div', { class: 'search' }, icon('search'), search), kind, pause,
+          h('button', { type: 'button', onclick: showSecurityReport }, 'Security report'))),
       h('div', { class: 'traffic-filters' }, website, country, reason),
       h('div', { class: 'table' }, h('table', { class: 'requests' },
         h('thead', {}, h('tr', {},

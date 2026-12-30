@@ -352,13 +352,51 @@ In a WAF editor, turn on *Enable advanced inspection* in *Detect only* mode. Omi
 }
 ```
 
-- **Scores.** The first basic match ends inspection. Otherwise each distinct custom rule and supported core signature adds points once. Traffic shows the first ID and total score. Block mode returns 403 at or above the threshold (1–100, default 5). Lower scores still appear as detections.
+- **Scores.** The first protection or basic match ends inspection. Otherwise each distinct custom rule and supported core signature adds points once. Traffic shows the first ID and total score. Block mode returns 403 at or above the threshold (1–100, default 5). Lower scores still appear as detections.
 - **Custom rules.** Use up to 32 distinct, case-sensitive IDs starting with an ASCII letter, followed by letters, digits, underscores or hyphens (32 characters total). Scope each to a path prefix and optionally a method. Match a literal substring of 1–128 characters in a path, decoded query value, incoming header value or body field using `path`, `query`, `header` or `body`. Optional field names match exactly. Names and substrings ignore case. A rule scores 1–100 points, default 5. A path rule checks both interpretations of the path.
 - **Exclusions.** Up to 64 entries can suppress the score of one custom ID or six-digit inbound CRS ID on a required path prefix. Both path interpretations must match. Copy the ID after `custom.` or `crs.` from Traffic. Use a narrow prefix. Exclusions never suppress basic checks or incomplete inspections.
 - **OWASP coverage.** The bundled Core Rule Set 4.30.0 runs in process at paranoia level 1. HyProxy scores logged inbound signatures in 910000–948999, including checks for SQL injection, cross-site scripting, path traversal and command injection. Critical, error, warning and notice severities score 5, 4, 3 and 2. This is a subset of CRS. It uses the engine's request phases with HyProxy's decoded fields. Raw body, file content, response and higher paranoia checks are excluded. Set `coreRuleSet` to false to use custom checks alone. Rule updates ship with the executable. Test the pinned dependency, license notices and signature fixtures together before upgrading. Keep the previous executable and compatible configuration for rollback.
 - **Limits.** The body budget defaults to 65,536 bytes, up to 262,144. Use zero to skip bodies and remove any body rules. The tighter of the budget and the basic size limit applies. Blocking buffers at most that many bytes plus one in memory. Detection copies a bounded amount as the backend reads and can report `incompleteBody` on early responses. Allow for the shared engine's initial load and concurrent uploads when sizing the service.
 - **Formats.** Supported nonempty bodies are uncompressed UTF-8 JSON (including +json), URL-encoded forms, plain text and multipart forms. JSON scalars use the nearest property name, including array entries. Root values and plain text have no name. Multipart checks text fields and filenames. Limits include 32 JSON levels, 256 properties, 256 body fields, 256-character body field names and 256 query parameters. The engine also limits argument counts and total decoded field bytes.
 - **Incomplete checks.** In Block mode invalid syntax returns 400, unsupported media or encoding 415, inspection limits 413 (414 for query count), and engine errors, regex timeouts or exhausted inspection slots 503. These decisions apply regardless of score. Detection records the finding and preserves forwarding. Verify the formats, workload and limits on staging before enabling blocking.
+
+### Protection updates
+
+Choose *Enable protection updates* to add a versioned set of threat networks, bot patterns and virtual patches. Edit the fields directly or prepare an offline JSON file. This example uses documentation addresses and a temporary patch for one endpoint.
+
+```json
+{
+  "revision": "office-1",
+  "threatNetworks": ["192.0.2.0/24"],
+  "botAgents": ["ExampleCrawler"],
+  "matchMissingAgent": false,
+  "patches": [
+    { "id": "PausePreview", "path": "/reports/preview", "method": "POST", "expiresUtc": "2030-01-01T00:00:00Z" }
+  ],
+  "temporaryBlock": { "strikes": 5, "windowSeconds": 60, "durationSeconds": 300 }
+}
+```
+
+1. Obtain the indicators through a trusted channel. Keep a copy of the current settings and use *Export protection JSON* to back up the protection draft. The revision is an operator label of 1–40 ASCII letters, digits, dots, underscores or hyphens. Give each update a new label. HyProxy does not authenticate feeds or poll remote URLs.
+2. Select a UTF-8 protection JSON file of up to 512 KiB. Choose *Review update*, expand the proposed JSON and check every network and patch. *Apply to draft* replaces the entire protection section. Other WAF checks, the mode and unrelated settings stay unchanged. Saving activates the draft. Test in *Detect only* before switching to *Block*. The same object goes under `waf.protection` in a full configuration.
+3. For a rollback, review and apply the previous protection file or restore the previous settings from configuration history. To remove these checks alone, clear *Enable protection updates* and save. Keep the underlying application up to date even when a patch is active.
+
+Protection checks run before the basic and advanced checks. A match returns 403 in Block mode and records a detection in Detect only.
+
+| Check in evaluation order | Behavior |
+| --- | --- |
+| Temporary IP block | Optional. Count actual WAF denials for one site and direct IP in a fixed window starting at the first denial. At 2–1000 strikes in 1–3600 seconds, block subsequent requests for 1–86400 seconds. Detections, engine failures and hits during an active block never add strikes. |
+| Threat network | Match the direct IPv4 or IPv6 peer against up to 4,096 addresses, CIDR networks or inclusive ranges. Forwarded addresses have no effect. |
+| Virtual patch | Up to 32 patches with distinct IDs using the custom rule ID format. Match either interpretation of a path prefix and optionally an HTTP method. Use UTC ending in `Z` or `+00:00`. A missing expiry keeps the patch active until removed. |
+| Bot controls | Match a missing or blank User-Agent if selected, or one of up to 64 literal case-insensitive substrings of up to 128 characters each. User-Agent values are self-reported and cannot prove identity. |
+
+**Shared addresses.** When a gateway replaces client addresses, one temporary block can affect all visitors behind it. Verify the direct IP in Traffic first. Each policy tracks at most 10,000 site and address pairs. At capacity new pairs wait for a free slot while all normal checks continue. Restarting the process or activating new settings resets strike counts and temporary blocks. Synchronized nodes share settings and maintain independent counts.
+
+### Security reporting
+
+In *Traffic → Security report*, review detections and blocks grouped by site and first rule since process start. The report counts each matching request once. It stores up to 256 site and rule pairs per process and groups additional pairs under *Other sites and rules*. This accounting continues when CSV logging is disabled or the event limit is reached.
+
+Use *Download JSON* on each proxy. On a central review machine running the dashboard, select up to 16 trusted snapshots under *Load reports* (256 KiB per file). The browser combines them with the local snapshot. Each selection replaces the previous selection. Repeated snapshots from the same process contribute only their newest counts. Restarts create new source IDs. Check the source time ranges before comparing counts. Reports contain source IDs, times, configured site names, rule IDs and counts. Files stay in the browser. Export before restarting if you need to retain the totals.
 
 **Security events.** A match adds the rule ID to the Traffic row. The CSV `detail` field records, for example, `WAF detect queryName` or `WAF block method`. Only blocking sets `denial_reason` to `waf`. Matched rows hide the method, host, path, query and error details. Event 212 records the action, rule ID, site and settings version for the first 60 matches per proxy per UTC minute. The event limit does not affect Traffic or CSV logging. Keep secrets out of policies. Configuration history and the local admin audit can include configured rules.
 

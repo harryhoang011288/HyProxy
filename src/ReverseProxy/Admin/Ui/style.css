@@ -374,6 +374,7 @@ details.more > .fields { margin-top: 1rem; }
 .waf-entry legend { padding-inline: 0.35rem; margin: 0; }
 .waf-entry .fields, .waf-entry .side-by-side { gap: 0.85rem; }
 .waf-entry .buttons { justify-content: flex-end; }
+.waf-json { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.87rem; }
 
 .toast { position: fixed; bottom: 1.25rem; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--page); padding: 0.8rem 1.2rem; border-radius: 1rem; box-shadow: 0 6px 20px #0002; }
 .toast:empty { display: none; }

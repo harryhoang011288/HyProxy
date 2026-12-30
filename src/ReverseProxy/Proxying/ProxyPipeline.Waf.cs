@@ -23,10 +23,12 @@ internal sealed partial class ProxyPipeline
             return next(context);
         }
 
-        if (inspector.Inspect(context.Request, note.Path) is { } match)
+        var first = inspector.Protection?.Inspect(context.Request, note.Path, note.Site, ClientOf(context), time.GetUtcNow())
+            ?? inspector.Inspect(context.Request, note.Path);
+        if (first is { } match)
         {
             RecordMatch(note, match, inspector.Blocking);
-            return inspector.Blocking ? Reject(context, match) : next(context);
+            return inspector.Blocking ? Reject(context, inspector, match) : next(context);
         }
 
         var canReadBody = context.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody == true
@@ -82,7 +84,7 @@ internal sealed partial class ProxyPipeline
             RecordMatch(note, match, block);
             if (block)
             {
-                return Reject(context, match);
+                return Reject(context, inspector, match);
             }
         }
 
@@ -101,7 +103,7 @@ internal sealed partial class ProxyPipeline
             else if (await BodyLimit.ExceededAsync(context.Request, inspector.BodyLimit, note.Settings.TimeoutSeconds, context.RequestAborted))
             {
                 RecordMatch(note, WafMatch.BodySize, blocking: true);
-                await Reject(context, WafMatch.BodySize);
+                await Reject(context, inspector, WafMatch.BodySize);
                 return;
             }
 
@@ -130,9 +132,17 @@ internal sealed partial class ProxyPipeline
         await DecideAsync(context, next, note, inspector, body);
     }
 
-    private static Task Reject(HttpContext context, WafMatch match) =>
-        Stop(context, match.Status, TrafficResult.Blocked, "", "Access blocked",
+    private Task Reject(HttpContext context, RequestInspector inspector, WafMatch match)
+    {
+        // Count a strike once at the actual denial. A hit during a ban cannot prolong it.
+        if (match.Rule is not ("temporaryBlock" or "inspectionError"))
+        {
+            inspector.Protection?.Blocks?.Strike(RequestNote.Of(context).Site, ClientOf(context), time.GetUtcNow());
+        }
+
+        return Stop(context, match.Status, TrafficResult.Blocked, "", "Access blocked",
             "The request was blocked by the website's security policy.", TrafficDenial.Waf);
+    }
 
     private void RecordMatch(RequestNote note, WafMatch match, bool blocking)
     {

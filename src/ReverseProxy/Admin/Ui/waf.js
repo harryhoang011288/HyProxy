@@ -8,12 +8,14 @@ export function wafDraft(policy, globalPolicy) {
 
 export function wafStatus(policy) {
   if (!policy || policy.mode === 'off') return wafModes.off;
-  const { advanced } = policy;
+  const { advanced, protection } = policy;
   const basic = [policy.allowedMethods, policy.blockedPaths, policy.blockedQueryNames, policy.blockedHeaderNames]
     .some(list => list?.length) || policy.maxBodyBytes || policy.maxHeaderBytes || policy.maxUrlBytes;
-  const mode = wafModes[policy.mode ?? 'detect'];
-  if (advanced && (advanced.coreRuleSet !== false || advanced.rules?.length || advanced.inspectionBytes > 0)) return mode + ' · Advanced';
-  return basic ? mode : mode + ' · No checks configured';
+  const status = [wafModes[policy.mode ?? 'detect']];
+  if (advanced && (advanced.coreRuleSet !== false || advanced.rules?.length || advanced.inspectionBytes > 0)) status.push('Advanced');
+  if (protection) status.push(`Protection ${protection.revision}`);
+  if (!basic && status.length === 1) status.push('No checks configured');
+  return status.join(' · ');
 }
 
 export function siteWafStatus(policy, globalPolicy) {
@@ -39,6 +41,10 @@ const ruleLabels = {
   unsupportedBody: 'Unsupported request body',
   invalidBody: 'Invalid request body',
   inspectionError: 'Inspection error',
+  temporaryBlock: 'Temporary IP block',
+  botAgent: 'Bot user agent',
+  missingAgent: 'Missing user agent',
+  threatNetwork: 'Threat network',
 };
 
 export function wafAction(request) {
@@ -52,7 +58,7 @@ export function wafFinding(request) {
   const label = action === 'wafBlock' ? 'WAF block' : 'WAF detection';
   const id = request.wafRule;
   // Only known check names and validated rule IDs belong in the request list and search.
-  const signature = /^(?:custom\.[A-Za-z][A-Za-z0-9_-]{0,31}|crs\.(?:9[1-3]\d|94[0-8])\d{3})$/;
+  const signature = /^(?:(?:custom|patch)\.[A-Za-z][A-Za-z0-9_-]{0,31}|crs\.(?:9[1-3]\d|94[0-8])\d{3})$/;
   const rule = Object.hasOwn(ruleLabels, id) ? `${ruleLabels[id]} (${id})` : signature.test(id) ? id : '';
   const score = Number.isSafeInteger(request.wafScore) && request.wafScore >= 0 ? `Score ${request.wafScore}` : '';
   return [label, rule, score].filter(Boolean).join(' · ');

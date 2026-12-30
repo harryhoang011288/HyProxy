@@ -3,6 +3,7 @@ import { lines, number, openEditor, select } from './form.js';
 import { remember, save, state } from './state.js';
 import { siteWafStatus, wafDraft, wafEntries, wafModes, wafStatus } from './waf.js';
 import { advancedWaf } from './waf-advanced.js';
+import { wafProtection } from './waf-protection.js';
 
 const title = 'Web application firewall (WAF)';
 
@@ -72,6 +73,7 @@ function policyFields(form, draft) {
   const header = number(draft.maxHeaderBytes ?? 0, 0, 65536);
   const body = number(draft.maxBodyBytes ?? 0, 0, 16777216);
   const advanced = advancedWaf(form, draft.advanced, mode);
+  const protection = wafProtection(form, draft.protection);
 
   const read = () => ({
     ...draft, mode: mode.value,
@@ -83,6 +85,7 @@ function policyFields(form, draft) {
     maxHeaderBytes: header.valueAsNumber || 0,
     maxBodyBytes: body.valueAsNumber || 0,
     advanced: advanced.read(),
+    protection: protection.read(),
   });
 
   function describe() {
@@ -90,7 +93,7 @@ function policyFields(form, draft) {
     const messages = {
       off: 'The WAF keeps these settings and skips all checks.',
       detect: 'Matches appear in Traffic. Requests continue to the server.',
-      block: all ? 'The path / blocks every request in scope.' : 'The WAF stops requests that fail a basic check or reach the advanced score threshold.',
+      block: all ? 'The path / blocks every request in scope.' : 'The WAF stops requests that fail a basic or protection check or reach the advanced score threshold.',
     };
     fill(effect, icon(mode.value === 'block' ? 'warning' : 'info'), h('span', {}, messages[mode.value]));
   }
@@ -111,7 +114,7 @@ function policyFields(form, draft) {
         form.field('waf.maxUrlBytes', 'URL bytes', url, 'Up to 16,384'),
         form.field('waf.maxHeaderBytes', 'Header bytes', header, 'Up to 65,536'),
         form.field('waf.maxBodyBytes', 'Body bytes', body, 'Up to 16,777,216'))),
-    advanced.element);
+    advanced.element, protection.element);
   mode.addEventListener('input', describe);
   paths.addEventListener('input', describe);
   describe();

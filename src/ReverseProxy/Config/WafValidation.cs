@@ -28,6 +28,7 @@ public sealed partial class ConfigCheck
 
         return policy with
         {
+            Protection = CheckProtection(policy.Protection, $"{field}.protection"),
             Advanced = CheckAdvanced(policy.Advanced, $"{field}.advanced"),
             AllowedMethods = Entries("allowedMethods", policy.AllowedMethods, Token, uppercase: true),
             BlockedPaths = Entries("blockedPaths", policy.BlockedPaths, WafPath, maxLength: 256),
@@ -62,6 +63,9 @@ public sealed partial class ConfigCheck
             return [.. tidy.Distinct(StringComparer.OrdinalIgnoreCase)];
         }
     }
+
+    private static bool RuleId(string id) => id.Length is > 0 and <= 32 && char.IsAsciiLetter(id[0])
+        && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-');
 
     private string Token(string value, string key)
     {
@@ -128,8 +132,7 @@ public sealed partial class ConfigCheck
             var target = rule.Target.Trim().ToLowerInvariant();
             var method = rule.Method.Trim().ToUpperInvariant();
             var name = rule.Name.Trim();
-            if (id.Length is 0 or > 32 || !char.IsAsciiLetter(id[0])
-                || !id.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-') || !ids.Add(id))
+            if (!RuleId(id) || !ids.Add(id))
             {
                 Problem($"{field}.id", "Use a unique ID starting with a letter and up to 32 ASCII letters, digits, underscores or hyphens.");
             }

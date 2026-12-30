@@ -168,14 +168,23 @@ public class WafConfigTests
         using var follower = new ConfigStore(folder.Paths, log, sync);
         var config = new ProxyConfig
         {
-            Waf = new() { Mode = WafMode.Block, MaxUrlBytes = 256 },
-            Sites = [Site with { Waf = new() { BlockedPaths = ["/reports"] } }],
+            Waf = new()
+            {
+                Mode = WafMode.Block, MaxUrlBytes = 256,
+                Protection = new() { Revision = "r1", ThreatNetworks = ["192.0.2.14/24"], TemporaryBlock = new() },
+            },
+            Sites = [Site with { Waf = new() { BlockedPaths = ["/reports"], Advanced = new() { Threshold = 7 } } }],
         };
         Assert.True(follower.ApplyShared(ConfigJson.Write(config)));
         var current = follower.Current;
         Assert.Equal(8060, current.Config.Listen.HttpPort);
         Assert.Equal(WafMode.Block, current.Config.Waf!.Mode);
         Assert.Equal(["/reports"], current.Config.Sites[0].Waf!.BlockedPaths);
+        Assert.Equal(7, current.Config.Sites[0].Waf!.Advanced!.Threshold);
+        Assert.Equal(["192.0.2.0/24"], current.Config.Waf.Protection!.ThreatNetworks);
+        Assert.Equal(5, current.Config.Waf.Protection.TemporaryBlock!.Strikes);
+        Assert.False(follower.ApplyShared("""{"waf":{"protection":{"revision":"r2","threatNetworks":["invalid"]}}}"""u8.ToArray()));
+        Assert.Same(current, follower.Current);
         Assert.False(follower.ApplyShared("""{"waf":{"maxBodyBytes":-1}}"""u8.ToArray()));
         Assert.Same(current, follower.Current);
         Assert.Equal(follower.Export(), File.ReadAllBytes(folder.Paths.Config));
