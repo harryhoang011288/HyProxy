@@ -1,0 +1,61 @@
+name: Isolated Windows WAF pilot
+on:
+  push:
+    branches:
+      - codex/windows-waf-pilot
+permissions:
+  contents: read
+
+jobs:
+  windows-pilot:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - name: Check out validation scripts
+        uses: actions/checkout@v7
+        with:
+          path: harness
+          sparse-checkout: tests/windows-pilot
+          persist-credentials: false
+      - name: Check out the original merged source
+        uses: actions/checkout@v7
+        with:
+          path: source
+          ref: fc8071fee572263d48915455ea6f011ddd520d9b
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install the process measurement dependency
+        run: 'python -m pip install --only-binary=:all: psutil==7.2.2'
+      - name: Verify a fresh build and run the three pilot stages
+        shell: pwsh
+        run: |
+          $options = @{
+            RepoRoot = (Resolve-Path source).Path
+            BuildFromSource = $true
+            Results = (Join-Path $PWD 'windows-results')
+          }
+          $iis = Join-Path $env:ProgramFiles 'IIS Express\iisexpress.exe'
+          if (Test-Path -LiteralPath $iis -PathType Leaf) {
+            $options.IisExpressPath = $iis
+          } else {
+            Write-Warning 'IIS Express is unavailable on this runner. Only the loopback HTTP fixtures will run.'
+          }
+          & ./harness/tests/windows-pilot/Invoke-WindowsPilot.ps1 @options
+          $verified = Get-Content ./windows-results/native.json -Raw | ConvertFrom-Json
+          if ($verified.Fixtures -ne 'Passed') { throw 'Pilot did not complete.' }
+          "IIS Express result — $($verified.IISExpress)" >> $env:GITHUB_STEP_SUMMARY
+          Get-Content ./windows-results/summary.md >> $env:GITHUB_STEP_SUMMARY
+      - name: Retain synthetic results and build identity
+        uses: actions/upload-artifact@v6
+        with:
+          name: hyproxy-windows-pilot-fc8071f
+          path: |
+            windows-results/**/*.json
+            windows-results/summary.md
+          if-no-files-found: error
+          retention-days: 7
