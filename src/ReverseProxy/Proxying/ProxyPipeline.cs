@@ -69,9 +69,14 @@ internal sealed partial class ProxyPipeline(ConfigStore store, TrafficMonitor mo
         {
             monitor.End();
             var note = RequestNote.Of(context);
-            if (note.Finding is null && note.DetectBodyLimit > 0 && bytes.Received > note.DetectBodyLimit)
+            if (note.DetectBodyLimit > 0)
             {
-                RecordMatch(note, WafMatch.BodySize, blocking: false);
+                // Use only observed bytes, including when the backend replied before the upload finished.
+                var decision = bytes.Received > note.DetectBodyLimit ? WafMatch.BodySize : note.Finding;
+                if (decision is { } match)
+                {
+                    RecordMatch(note, match, blocking: false);
+                }
             }
 
             // Keep the dashboard's history path-only, including requests finishing across a reload.

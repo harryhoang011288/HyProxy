@@ -55,6 +55,71 @@ public sealed class WafUploadTests
         }
     }
 
+    [Theory]
+    [InlineData(WafMode.Detect, false)]
+    [InlineData(WafMode.Detect, true)]
+    [InlineData(WafMode.Block, false)]
+    [InlineData(WafMode.Block, true)]
+    public async Task Size_takes_precedence_over_an_advanced_header_score_once(WafMode mode, bool chunked)
+    {
+        await using var backend = await TestBackend.StartAsync(handler: async context =>
+        {
+            using var body = new MemoryStream();
+            await context.Request.Body.CopyToAsync(body, context.RequestAborted);
+            await context.Response.Body.WriteAsync(body.ToArray(), context.RequestAborted);
+        });
+        var policy = new WafSettings
+        {
+            Mode = mode,
+            MaxBodyBytes = 8,
+            Advanced = new()
+            {
+                CoreRuleSet = false,
+                InspectionBytes = 0,
+                Threshold = 5,
+                Rules = [new() { Id = "Low", Target = "header", Name = "X-Label", Contains = "blue", Score = 1 }],
+            },
+        };
+        await using var proxy = await TestProxy.StartAsync(Config(backend, mode, 8) with { Waf = policy });
+        using var client = proxy.Client();
+        long last = 0;
+        int dispatched = 0;
+        foreach (var scored in new[] { false, true })
+        {
+            foreach (var length in new[] { 7, 8, 9 })
+            {
+                var bytes = "123456789"u8[..length].ToArray();
+                using var request = new HttpRequestMessage(HttpMethod.Post, proxy.Url(Host)) { Content = new ByteArrayContent(bytes) };
+                request.Headers.TransferEncodingChunked = chunked;
+                if (scored) request.Headers.Add("X-Label", "blue");
+                using var response = await client.SendAsync(request, Token);
+                var row = await proxy.LoggedAsync(item => item.Id > last);
+                last = row.Id;
+                bool blocked = mode == WafMode.Block && length > 8;
+                Assert.Equal(blocked ? 413 : 200, (int)response.StatusCode);
+                Assert.Equal(length > 8 ? "bodySize" : scored ? "custom.Low" : null, row.WafRule);
+                Assert.Equal(blocked ? TrafficDenial.Waf : null, row.DenialReason);
+                if (!blocked)
+                {
+                    Assert.Equal(bytes, await response.Content.ReadAsByteArrayAsync(Token));
+                    Assert.Equal(length, row.Received);
+                    dispatched++;
+                }
+                Assert.Equal(dispatched, backend.Requests.Count);
+            }
+        }
+
+        var entries = proxy.Server.Monitor.TuningReport().Entries;
+        var size = Assert.Single(entries, entry => entry.Rule == "bodySize");
+        Assert.Equal(mode == WafMode.Block ? 2 : 0, size.Blocks);
+        Assert.Equal(mode == WafMode.Detect ? 2 : 0, size.WouldBlock);
+        Assert.Equal(2, Assert.Single(entries, entry => entry.Rule == "custom.Low").BelowThreshold);
+        var events = proxy.Server.Events.Latest.Where(item => item.Id == AppEvents.WafMatch.Id).ToList();
+        Assert.Equal(4, events.Count);
+        Assert.Equal(2, events.Count(item => item.Message.Contains("bodySize")));
+        Assert.DoesNotContain(events, item => item.Message.Contains("blue"));
+    }
+
     [Fact]
     public async Task Detection_streams_an_unfinished_upload_and_keeps_the_original_policy()
     {
