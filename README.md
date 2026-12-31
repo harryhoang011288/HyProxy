@@ -652,7 +652,9 @@ New-Item -Path "$folder/docs" -ItemType Directory -ErrorAction Stop | Out-Null
 Copy-Item docs/sync.md -Destination "$folder/docs" -ErrorAction Stop
 ```
 
-Published builds use .NET ReadyToRun for individual assemblies and leave the single executable uncompressed. This reduces startup work and increases the installed file size. The distribution ZIP still uses compression. Allow space for both the new executable and the previous copy used for rollback. Ordinary `dotnet build` and `dotnet test` use the framework-dependent build.
+Published builds use .NET ReadyToRun for individual assemblies and leave the executable uncompressed for quick startup. The distribution ZIP still uses compression. Allow space for both the new executable and the previous copy used for rollback. Ordinary `dotnet build` and `dotnet test` use the framework-dependent build.
+
+The single-file build omits selected optional framework assemblies, including MVC, Razor and Blazor. It keeps the retained assemblies intact for reflection. When adding a dependency, review `OmitUnusedFrameworkFeatures` in [ReverseProxy.csproj](src/ReverseProxy/ReverseProxy.csproj). The packaging script checks the bundle against its dependency manifest and rejects references to omitted assemblies before signing. Test features that load assemblies by name against the published executable as well.
 
 For release builds use the protected signing procedure in `docs/signing.md` in the trusted checkout. The version number is in `Directory.Build.props`.
 
@@ -692,7 +694,7 @@ $result | ConvertTo-Json
 
 The script checks the revision and clean working tree, validates project skills, runs the full Windows suite, rehearses rollback, and verifies that promotion rejects the unsigned test package. Retain the success record with the test logs. Its hashes identify the test build. For signed release approval use the separate checks in [Install](#install).
 
-Windows CI also runs a [paired startup comparison](tests/windows-candidate/README.md#comparing-cold-startup) against the Phase 18 package on the same runner. Review `startup.json` alongside `identity.json` for process readiness, the first 24 simultaneous GETs, the equivalent warm burst and package sizes.
+Windows CI also runs a [paired startup comparison](tests/windows-candidate/README.md#comparing-cold-startup) against the Phase 19 package on the same runner. The executable must stay smaller than that fixed baseline. Review `startup.json` alongside `identity.json` for process readiness, the first 24 simultaneous GETs, the equivalent warm burst and both executable and ZIP sizes.
 
 For individual suites, run `pwsh -NoProfile -File .agents/skills/hyproxy-test/scripts/verify.ps1` with `-Suite JavaScript`, `-Suite Browser`, `-Suite PowerShell` or `-Suite DotNet -Filter 'FullyQualifiedName~RoutingTests'`. Edge exercises a temporary loopback service. The PowerShell tests simulate upgrade and rollback failures and certificate enrollment using isolated folders and test doubles. CI runs `-Suite LinuxTimeout` separately on Linux for the TCP backlog test that Windows skips.
 

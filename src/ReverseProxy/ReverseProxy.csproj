@@ -42,4 +42,27 @@
     </ItemGroup>
   </Target>
 
+  <!-- This app uses an empty Kestrel builder and embedded UI. Keep whole assemblies for
+       reflection and ReadyToRun, but omit optional features from the two runtime packs.
+       Package verification checks all retained assemblies for references to these files. -->
+  <Target Name="OmitUnusedFrameworkFeatures" AfterTargets="ComputeResolvedFilesToPublishList"
+          Condition="'$(PublishSingleFile)' == 'true' and '$(SelfContained)' == 'true'">
+    <ItemGroup>
+      <_WebPack Include="@(RuntimePackAsset)" Condition="'%(RuntimePackAsset.AssetType)' == 'runtime' and
+          '%(RuntimePackAsset.NuGetPackageId)' == 'Microsoft.AspNetCore.App.Runtime.$(RuntimeIdentifier)'" />
+      <_CorePack Include="@(RuntimePackAsset)" Condition="'%(RuntimePackAsset.AssetType)' == 'runtime' and
+          '%(RuntimePackAsset.NuGetPackageId)' == 'Microsoft.NETCore.App.Runtime.$(RuntimeIdentifier)'" />
+
+      <OmittedFrameworkAssembly Include="@(_WebPack)" Condition="
+          $([System.Text.RegularExpressions.Regex]::IsMatch('%(_WebPack.Filename)', '^Microsoft\.AspNetCore\.(Mvc|Components|Razor|Identity|SignalR|Http\.Connections|Rewrite|StaticAssets|StaticFiles)(\.|$)')) or
+          $([System.Text.RegularExpressions.Regex]::IsMatch('%(_WebPack.Filename)', '^(Microsoft\.Extensions\.Identity\..+|Microsoft\.JSInterop|System\.Formats\.Cbor)$'))" />
+      <OmittedFrameworkAssembly Include="@(_CorePack)" Condition="
+          $([System.Text.RegularExpressions.Regex]::IsMatch('%(_CorePack.Filename)', '^(Microsoft\.CSharp|System\.(Formats\.Tar|Linq\.AsyncEnumerable|Text\.Encoding\.CodePages|Threading\.Tasks\.Dataflow))$'))" />
+
+      <!-- GeneratePublishDependencyFile reads RuntimePackAsset separately from the bundle. -->
+      <RuntimePackAsset Remove="@(OmittedFrameworkAssembly)" />
+      <ResolvedFileToPublish Remove="@(OmittedFrameworkAssembly)" />
+    </ItemGroup>
+  </Target>
+
 </Project>

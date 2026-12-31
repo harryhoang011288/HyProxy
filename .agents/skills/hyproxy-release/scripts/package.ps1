@@ -49,8 +49,11 @@ try {
     Push-Location -LiteralPath $root
     try {
         $sdk = Get-HyProxySdk
-        & dotnet publish $project -c Release -r win-x64 --artifacts-path (Join-Path $scratch 'build') -o $publish --nologo | Out-Host
+        $bundle = Join-Path $scratch 'bundle.json'
+        & dotnet publish $project -c Release -r win-x64 --artifacts-path (Join-Path $scratch 'build') -o $publish --nologo `
+            '-getItem:FilesToBundle,OmittedFrameworkAssembly' "-getResultOutputFile:$bundle" | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed ($LASTEXITCODE)." }
+        & ./scripts/verify-bundle.ps1 -Report $bundle
     } finally { Pop-Location }
     $files = @(Get-ChildItem -LiteralPath $publish -Force)
     if ($files.Count -ne 1 -or $files[0].Name -cne 'ReverseProxy.exe' -or $files[0].PSIsContainer) {
