@@ -28,13 +28,21 @@ if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected a three-par
 if ($ExpectedVersion -and $ExpectedVersion -ne $version) {
     throw "Requested $ExpectedVersion but Directory.Build.props specifies $version."
 }
+# The installer and rollback helper consume the numeric CLI version. Keep the
+# candidate label on the Windows product version and archive instead.
+$productVersion = $version
+$suffix = $props.SelectSingleNode('/Project/PropertyGroup/VersionSuffix')
+if ($suffix) {
+    if ($suffix.InnerText -cnotmatch '\Arc\.[1-9][0-9]*\z') { throw 'Expected a release candidate suffix such as rc.1.' }
+    $productVersion = "$version-$($suffix.InnerText)"
+}
 
 $destination = if ($OutputDirectory) {
     $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 } else {
     Join-Path $root 'dist'
 }
-$name = "HyProxy-$version-win-x64.zip"
+$name = "HyProxy-$productVersion-win-x64.zip"
 $id = [guid]::NewGuid().ToString('N')
 if ((Test-Path -LiteralPath (Join-Path $destination $name)) -or
     (Test-Path -LiteralPath (Join-Path $destination "$name.sha256"))) {
@@ -52,6 +60,9 @@ try {
         throw "Expected one self-contained ReverseProxy.exe in $publish."
     }
     $exe = $files[0].FullName
+    if ([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion -cne $productVersion) {
+        throw "The published executable does not identify product version $productVersion."
+    }
 
     # Keep the installer at ZIP root and the guide at its README-relative path.
     $support = [ordered]@{
@@ -144,6 +155,7 @@ try {
     [IO.File]::Move("$zipPath.sha256", "$archive.sha256")
     [pscustomobject]@{
         Version = $version
+        ProductVersion = $productVersion
         Archive = $archive
         Bytes = (Get-Item -LiteralPath $archive).Length
         Checksum = "$archive.sha256"

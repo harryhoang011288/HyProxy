@@ -54,9 +54,13 @@ function Test-ReleaseSignatures {
         NotAfter = [datetime]::Now.AddDays(1)
     }
     $results = @{}
+    $duplicate = $false
+    $failOn = $null
+    $noTimestampOn = $null
     function Get-ChildItem([string]$Path, [switch]$CodeSigningCert) {
         if ($Path -ne 'Cert:\CurrentUser\My' -or !$CodeSigningCert) { throw 'Unexpected certificate query.' }
         $signer
+        if ($duplicate) { $signer }
     }
     function Set-AuthenticodeSignature($LiteralPath, $Certificate, $IncludeChain, $HashAlgorithm, $TimestampServer) {
         $file = [IO.Path]::GetFileName($LiteralPath)
@@ -64,10 +68,10 @@ function Test-ReleaseSignatures {
             $Certificate -ne $signer -or $HashAlgorithm -ne 'SHA256' -or $IncludeChain -ne 'NotRoot' -or
             $TimestampServer -ne $timestamp) { throw 'Incorrect signing inputs.' }
         $results[$file] = [pscustomobject]@{
-            Status = 'Valid'
+            Status = if ($file -eq $failOn) { 'UnknownError' } else { 'Valid' }
             SignatureType = 'Authenticode'
             SignerCertificate = $signer
-            TimeStamperCertificate = $true
+            TimeStamperCertificate = if ($file -ne $noTimestampOn) { $true }
         }
         $results[$file]
     }
@@ -83,8 +87,10 @@ function Test-ReleaseSignatures {
     Assert-Rejected $approved '*supply both*' @{ Promotion = $false; ExpectedSignerSha256 = $pin }
     Assert-Rejected $approved '*ExpectedSignerSha256*' @{ Promotion = $true; ExpectedSignerSha256 = 'bad' }
     Assert-Rejected $approved '*Authenticode*' $policy
-    foreach ($reason in 'WrongPin', 'Expired', 'NoKey', 'InvalidUrl') {
+    foreach ($reason in 'WrongPin', 'Expired', 'Future', 'NoKey', 'Duplicate', 'InvalidUrl') {
+        $duplicate = $reason -eq 'Duplicate'
         $signer.HasPrivateKey = $reason -ne 'NoKey'
+        $signer.NotBefore = if ($reason -eq 'Future') { [datetime]::Now.AddHours(1) } else { [datetime]::Now.AddDays(-1) }
         $signer.NotAfter = if ($reason -eq 'Expired') { [datetime]::Now.AddDays(-1) } else { [datetime]::Now.AddDays(1) }
         $expectedSigner = if ($reason -eq 'WrongPin') { '0' * 64 } else { $pin }
         $server = if ($reason -eq 'InvalidUrl') { 'file:///timestamp' } else { $timestamp }
@@ -97,6 +103,28 @@ function Test-ReleaseSignatures {
         }
     }
     if ($results.Count) { throw 'Signing started before validating inputs.' }
+
+    $failOn = 'install.ps1'
+    try {
+        Set-PackageSignatures $package $pin $timestamp
+        throw 'Signing continued after an invalid status.'
+    } catch {
+        if ($_.Exception.Message -ne 'Signing failed for install.ps1.') { throw }
+    }
+    if ($results.Count -ne 2 -or !$results.ContainsKey('ReverseProxy.exe')) { throw 'Unexpected signing sequence.' }
+    $failOn = $null
+    $results.Clear()
+
+    # A successful signing status alone does not establish that timestamping worked.
+    $noTimestampOn = 'renew-certificate.ps1'
+    try {
+        Set-PackageSignatures $package $pin $timestamp
+        throw 'Signing accepted an untimestamped file.'
+    } catch {
+        if ($_.Exception.Message -ne 'Expected a valid embedded, timestamped Authenticode signature on renew-certificate.ps1.') { throw }
+    }
+    $noTimestampOn = $null
+    $results.Clear()
     Set-PackageSignatures $package $pin $timestamp
     $report = & $verify -Archive $archive -ExpectedSha256 $approved -PackageFolder $package @policy
     if ($report.ExecutableSha256 -cne $expectedExeHash) { throw 'Wrong executable digest during promotion.' }

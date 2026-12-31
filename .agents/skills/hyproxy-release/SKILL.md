@@ -11,6 +11,8 @@ Check `git status --short --branch`, the target branch, and `Directory.Build.pro
 
 ## Check upgrade and rollback requirements
 
+For a release candidate, keep `Version` numeric and set `VersionSuffix` to `rc.N` in `Directory.Build.props`. For example, `1.2.0` with `rc.1` produces `HyProxy-1.2.0-rc.1-win-x64.zip`. Check the full Windows `ProductVersion` against the approved label. The CLI, installer and rollback checks still use `1.2.0`. Keep historical pilot and recovery versions pinned. For a stable build remove `VersionSuffix` and repeat verification against the new revision.
+
 - Follow [Upgrade and recovery](../../../README.md#upgrade-and-recovery). Check backend certificates and trust on every proxy. The legacy `acceptAnyCertificate` flag cannot bypass validation. Warn operators that older CSV files may contain query values.
 - For a database refresh, use `$hyproxy-country` to check the publisher's checksum before updating the source resource. Compare the date and digest in the [build instructions](../../../README.md#build-it-from-the-source-code) with the bundled snapshot. A local `country-db.bin` takes precedence across upgrades.
 - Include the [synchronized rollout](../../../docs/sync.md#country-database-compatibility) when applicable. Stage the same verified data everywhere, pause edits, restart the publisher first, then drain and restart followers. Verify active fingerprints, synchronization and local listeners before returning each machine to traffic.

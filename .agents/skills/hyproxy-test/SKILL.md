@@ -42,6 +42,8 @@ For sustained reload checks, `FullyQualifiedName~TrafficReloadTests` selects bot
 
 ## Verify platform coverage
 
+When testing a release candidate, check the Windows job's `ProductVersion` against the full candidate label and `Version` against the numeric installer version. Run `pwsh -NoProfile -File tests/scripts/verify-package.tests.ps1` for offline signing and promotion cases, including a missing timestamp after a successful signing status. These use test doubles. Use `$hyproxy-release` for actual signing on an authorized host.
+
 For a complete Windows candidate check follow [Development checks](../../../README.md#development-checks) and run `& .\tests\scripts\verify-windows.ps1 -ExpectedRevision $reviewedCommit` on a fresh, trusted checkout. This is the CI entry point. Record the full SHA and test package hashes with the logs. The script also exercises rejection of unsigned promotion. Signed approval and staging remain separate.
 
 - **Skill changes** — Run `python tests/skills/validate.py` with `tests/skills/requirements.txt` installed. It checks the index, frontmatter, interface prompts, local links and skill references in the README, skills and prompts. Exercise modified helpers separately using temporary data.

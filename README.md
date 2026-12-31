@@ -11,6 +11,8 @@ Visitors connect to this program, and it passes their requests on to the web ser
 
 It is one `.exe` that runs as a Windows service. Nothing else needs to be installed.
 
+**Release candidate 1.2.0-rc.1.** The Windows product version and ZIP name include the candidate label. The command line and admin page report `1.2.0` for compatibility with the installer. Use unsigned packages for isolated testing only. The WAF stays off for existing settings without a policy. Upgrade every synchronized node before saving WAF settings and keep the [matching recovery files](#upgrade-and-recovery).
+
 ## What you need
 
 - Windows Server 2016 or later, 64-bit.
@@ -21,7 +23,7 @@ It is one `.exe` that runs as a Windows service. Nothing else needs to be instal
 1. For promotion, obtain the final ZIP SHA-256 and the signing certificate SHA-256 from an independent approved release record. Use a trusted copy of the matching repository's `scripts` folder outside the six-file ZIP. In Windows PowerShell, check the ZIP before extraction and the extracted files before running package code. Use a fresh staging folder writable only by administrators.
 
    ```powershell
-   $zip = 'C:\Install\HyProxy-1.1.0-win-x64.zip'
+   $zip = 'C:\Install\HyProxy-1.2.0-rc.1-win-x64.zip'
    $package = 'C:\Install\ReverseProxy'
    $approved = Read-Host 'Approved final ZIP SHA-256'
    $signer = Read-Host 'Approved signer certificate SHA-256'
@@ -464,7 +466,7 @@ Before upgrading, keep a copy of your old settings and `admin-audit.json` with t
 
 Before changing the staging node, save the previous verified package, that node's reviewed settings and any local country override in protected storage. Record the revision, executable and settings SHA-256 digests, version, database fingerprint, certificate identities and listener values together in an independently approved recovery record. Keep accounts and keys in their own protected recovery process.
 
-From a trusted checkout, supply the original approved values and local paths. Use 0 for a disabled public port. The following example expects default listeners.
+From a trusted checkout, supply the original approved values and local paths. Use 0 for a disabled public port. The following example illustrates a return to 1.1.0 with default listeners. Identify the exact recovery build by its approved digest because different builds can report the same numeric version.
 
 ```powershell
 $recovery = @{
