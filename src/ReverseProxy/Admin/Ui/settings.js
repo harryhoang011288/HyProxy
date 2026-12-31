@@ -1,5 +1,5 @@
 // Ports, the traffic log and the password of this page.
-import { h, fill, icon, drawWhenChanged } from './dom.js';
+import { h, fill, icon, drawWhenChanged, formatNumber } from './dom.js';
 import { busy, Form, number, saving, toast } from './form.js';
 import { call, currentName, useKey } from './api.js';
 import { remember, save, state } from './state.js';
@@ -11,12 +11,16 @@ export const title = 'Settings';
 export function open(page) {
   const ports = h('div', { class: 'stack' });
   const routes = h('div', { class: 'stack wrap', role: 'status', 'aria-label': 'Route status' });
+  const inspection = h('div', { class: 'stack wrap' });
   const sync = h('p', { role: 'status' });
   const firewall = globalWaf();
   fill(page, h('header', {}, h('h1', {}, title)), portForm(ports),
     h('section', {}, h('h2', {}, 'Route status'), routes),
-    firewall.element, logForm(), passwordForm(), countryDatabase(), about(), configHistory(sync));
+    firewall.element,
+    h('section', { 'aria-labelledby': 'inspection-title' }, h('h2', { id: 'inspection-title' }, 'WAF inspection health'), inspection),
+    logForm(), passwordForm(), countryDatabase(), about(), configHistory(sync));
 
+  const drawInspection = drawWhenChanged(health => showInspection(inspection, health));
   const drawRoutes = drawWhenChanged(route => {
     const labels = { ready: 'Routes ready', pending: 'Applying routes', retrying: 'Retrying route update', failed: 'Route update failed' };
     fill(routes,
@@ -34,6 +38,7 @@ export function open(page) {
   return () => {
     drawPorts(state.live.ports);
     drawRoutes(state.live.routes);
+    drawInspection(state.live.inspection);
     firewall.update();
     const { role, problem, countryDatabaseVerified, publisherProblem, publisherHeartbeatUtc } = state.live.sync;
     const labels = {
@@ -49,6 +54,25 @@ export function open(page) {
     sync.textContent = [labels[role], problem, check, heartbeat, publisherProblem].filter(Boolean).join(' ');
     sync.className = problem || publisherProblem || (follower && !countryDatabaseVerified) ? 'problem' : 'quiet-text';
   };
+}
+
+function showInspection(panel, health) {
+  const engine = { uninitialized: 'Engine idle', ready: 'Engine ready', unavailable: 'Engine unavailable' };
+  const preparation = { unused: 'No warmup yet', succeeded: 'Warmup succeeded', failed: 'Warmup failed' };
+  const last = { none: 'none yet', succeeded: 'succeeded', engine: 'engine error', timeout: 'timed out',
+    inputLimit: 'input limit reached', invalidUri: 'invalid URI' };
+  const problem = health.enabled && health.engine === 'unavailable';
+  const queue = health.queue;
+  fill(panel,
+    h('p', { class: problem ? 'problem' : 'answer' },
+      icon(problem ? 'error' : !health.enabled ? 'off' : health.engine === 'ready' ? 'ok' : 'warning'),
+      h('span', {}, h('strong', {}, health.enabled ? 'Core Rule Set enabled' : 'Core Rule Set off'),
+        ' · ', engine[health.engine], ' · ', preparation[health.preparation], ' · Last evaluation ', last[health.lastEvaluation])),
+    h('p', {}, `Active ${queue.active} of ${queue.permits} · Waiting ${queue.depth} of ${queue.queueLimit} · Peak queue ${queue.peakDepth}`),
+    h('p', { class: 'quiet-text' }, 'All sites since process start'),
+    h('p', {}, `Completed ${formatNumber(health.completed)} · Engine errors ${formatNumber(health.engineErrors)} · Timeouts ${formatNumber(health.timeouts)}`),
+    h('p', {}, `Waits ${formatNumber(queue.waits)} · Total wait ${formatNumber(queue.totalWaitMs)} ms · Longest wait ${formatNumber(queue.maxWaitMs)} ms`),
+    h('p', {}, `Queue full ${formatNumber(queue.full)} · Wait expired ${formatNumber(queue.expired)} · Cancelled while waiting ${formatNumber(queue.cancelled)}`));
 }
 
 /** A form that saves one part of the settings: "listen" or "log". */

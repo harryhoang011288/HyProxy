@@ -2,6 +2,7 @@ using System.Security.Cryptography.X509Certificates;
 using ReverseProxy.Config;
 using ReverseProxy.Hosting;
 using ReverseProxy.Tls;
+using ReverseProxy.Waf;
 
 namespace ReverseProxy.Admin;
 
@@ -22,6 +23,7 @@ internal sealed class StatusApi(ProxyServer server, TimeProvider time)
             server.Monitor.InProgress,
             snapshot.Version,
             Routes = routes,
+            Inspection = CoreRules.Status(snapshot.Config),
             Sync = server.Store.SyncStatus,
             Metrics = new { Live = new { metrics.Live.Countries, metrics.Live.Reloading }, metrics.Hour, metrics.Day },
             History = metrics.Live.Counts,

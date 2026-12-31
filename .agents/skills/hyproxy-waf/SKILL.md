@@ -31,6 +31,10 @@ Prepare CRS only for effective policies before public startup or first activatio
 - Track actual denials in `TemporaryBlocks` only in blocking mode. Test site and address isolation, the fixed window, capacity, expiry, concurrent strikes and reload. A hit during a temporary block or an engine failure must never increase the duration.
 - Use `WafReport` for authenticated aggregate reports. Keep source IDs local to each process, bound the number of counters and combine cumulative snapshots only once per source. Never add request content or client addresses to reports. Keep v1 totals compatible. For local tuning, test settings versions across reloads, below-threshold and would-block counts, actual denials, failure categories and overflow. Verify that more than eight contributors still score in full and display only bounded IDs.
 
+## Monitor inspection health
+
+Read `CoreRules.Status` from authenticated live status. Keep preparation separate from the last visitor evaluation. Verify that a status poll cannot build the engine. Queue pressure is process-wide. Test queue capacity, timed-out waits, cancelled visitors and permit release with private `InspectionSlots`. Retain cancellation redaction without a WAF event, strike or report decision. Never collect request text in health counters.
+
 ## Report the decision
 
 - In detection-only mode record the finding separately and continue with the original request. Let `ProxyPipeline.RecordAsync` report the actual forwarding outcome. A backend 403 is still a forwarded response.
