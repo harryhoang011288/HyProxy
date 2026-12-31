@@ -12,6 +12,8 @@ $verify = '.agents/skills/hyproxy-test/scripts/verify.ps1'
 pwsh -NoProfile -File $verify -Suite DotNet -Filter 'FullyQualifiedName~ConfigStoreTests|FullyQualifiedName~RoutingTests'
 ```
 
+Use [candidate qualification](../../../tests/windows-candidate/README.md) against the exact verified Windows package. Check cold bursts, warm load and reload accounting. Require the matching identity and measurement hashes. The historical pilot remains pinned.
+
 ## Select checks by impact
 
 For `-Suite DotNet`, select classes from `tests/ReverseProxy.Tests`. Omit `-Filter` to run them all. A run with no passing cases fails even if VSTest returns success.

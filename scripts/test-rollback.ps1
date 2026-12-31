@@ -7,6 +7,7 @@ Rehearse a rollback with local copies of one approved HyProxy single-file execut
 Take both file digests, the version and the listener settings from the same trusted recovery record.
 Use local storage and a private local temp directory. Zero means a disabled public port. The tool runs
 only version, check and show on isolated copies. It never starts a service or binds any ports.
+Cleanup retries short-lived file locks. A cleanup failure invalidates the rehearsal even if validation passed.
 This checks CLI compatibility. Rehearse actual service recovery and certificate access on Windows staging.
 Use PowerShell 7.3 or later on Linux for private temporary directories.
 
@@ -63,6 +64,29 @@ function New-RehearsalFolder {
     return $folder
 }
 
+function Remove-RehearsalFolder([IO.DirectoryInfo] $Directory, [string] $ValidationFailure) {
+    # A scanner or Windows may briefly hold the executable after the process exits.
+    for ($attempt = 1; ; $attempt++) {
+        try {
+            $Directory.Delete($true)
+            return
+        } catch {
+            $cause = $_.Exception.GetBaseException()
+            $denied = $cause -is [UnauthorizedAccessException]
+            if ($attempt -lt 5 -and ($cause.GetType() -eq [IO.IOException] -or ($windows -and $denied))) {
+                Start-Sleep -Milliseconds (100 * $attempt)
+                continue
+            }
+
+            # Report the system error without disclosing paths or replacing a failed validation stage.
+            $reason = if ($denied) { 'access denied' } elseif ($cause -is [IO.IOException]) { 'I/O error' } else { 'unexpected error' }
+            $code = '0x{0:X8}' -f $cause.HResult
+            $message = "Could not remove the private rollback rehearsal directory on attempt $attempt ($reason, HRESULT $code)."
+            throw "$ValidationFailure $message".TrimStart()
+        }
+    }
+}
+
 function Copy-ApprovedFile([string] $Source, [string] $Destination, [string] $Digest) {
     # Stream only the default contents. Verify the actual private copy before any process starts.
     $inputFile = [IO.File]::OpenRead((Get-LocalPath $Source))
@@ -104,6 +128,7 @@ function Invoke-RollbackCommand([string] $Command) {
 }
 
 $folder = $null
+$validationFailure = ''
 $stage = 'private directory creation'
 try {
     $folder = New-RehearsalFolder
@@ -132,12 +157,10 @@ try {
     }
 } catch {
     # Suppress private paths, CLI messages and settings, including JSON parser errors.
-    throw "Rollback rehearsal failed during $stage."
+    $validationFailure = "Rollback rehearsal failed during $stage."
+    throw $validationFailure
 } finally {
-    if ($folder) {
-        try { $folder.Delete($true) }
-        catch { throw 'Could not remove the private rollback rehearsal directory.' }
-    }
+    if ($folder) { Remove-RehearsalFolder $folder $validationFailure }
 }
 
 [pscustomobject]@{

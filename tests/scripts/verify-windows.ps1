@@ -57,6 +57,7 @@ try {
         CompletedUtc = [DateTime]::UtcNow.ToString('o')
         WindowsTests = 'Passed'
         Version = $package.Version
+        TestArchive = $package.Archive
         TestZipSha256 = $check.SHA256
         TestExecutableSha256 = $check.ExecutableSha256
         FilesVerified = $check.FilesVerified
