@@ -42,6 +42,13 @@ def stage(source, folder):
     return folder / source.name
 
 
+class RecoveryOrigin(Origin):
+    # Finish each origin connection before deliberately stopping the foreground proxy on Windows.
+    def end_headers(self):
+        self.send_header('Connection', 'close')
+        super().end_headers()
+
+
 def exercise(app, blocked):
     result = app.send('Trial', 'GET', '/preview')
     require((result['rule'], result['blocked'], result['status']) == ('path', blocked, 403 if blocked else 200),
@@ -106,6 +113,7 @@ def run(app, binary, expected, version, country, password, listen, env, phase):
         app.api('sign-out', {})
     finally:
         app.stop()
+        app.proc = None
     require(digest(binary) == expected, 'Staged binary changed')
     return dict(phase=phase, version=version, binarySha256=expected, configSha256=digest(app.work / 'config.json'),
                 requests=app.rows, backendCalls=app.origin.count - prior)
@@ -116,7 +124,7 @@ def rehearse(args, root):
     require(previous != current, 'Distinct recovery and candidate builds required')
     country = digest(Path(__file__).resolve().parents[2] / 'src/ReverseProxy/Access/user-country.mmdb')
     password = secrets.token_urlsafe(36)
-    data, backup, program = root / 'data', root / 'backup', root / 'program'
+    data, backup = root / 'data', root / 'backup'
     data.mkdir()
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith('HYPROXY_')}
     env.update(TEMP=str(root), TMP=str(root), TMPDIR=str(root), ASPNETCORE_TEMP=str(root), NO_PROXY='*',
@@ -126,7 +134,7 @@ def rehearse(args, root):
     app.work = data
     with ExitStack() as stack:
         # Keep the same origin and listener settings for all three process lifetimes.
-        app.origin = stack.enter_context(ThreadingHTTPServer((LOOP, 0), Origin))
+        app.origin = stack.enter_context(ThreadingHTTPServer((LOOP, 0), RecoveryOrigin))
         app.origin.count, app.origin.capture, app.origin.guard = 0, True, threading.Lock()
         worker = threading.Thread(target=app.origin.serve_forever, daemon=True)
         worker.start()
@@ -142,7 +150,10 @@ def rehearse(args, root):
             sites[0]['waf'] = policies['Trial']
             config = dict(listen=listen, allowedClients=[LOOP], sites=sites, log=dict(enabled=False))
             (data / 'config.json').write_text(as_json(config), encoding='utf-8')
-            original = stage(args.previous, program)
+            # Windows can deny a rename of the image directory even after the process has exited.
+            # Keep the builds immutable and switch the executable used to open the same data.
+            original = stage(args.previous, root / 'previous')
+            upgraded = stage(args.proxy, root / 'candidate')
 
         def launch(binary, identity, version, phase):
             return run(app, binary, identity, version, country, password, listen, env, phase)
@@ -151,19 +162,17 @@ def rehearse(args, root):
         files = inventory(data)
         shutil.copytree(data, backup)
         require(files == inventory(backup), 'Incomplete backup')
-        program.rename(root / 'previous')
-        candidate = launch(stage(args.proxy, program), current, args.version, 'candidate')
+        candidate = launch(upgraded, current, args.version, 'candidate')
         require(first['configSha256'] != candidate['configSha256'] and
                 digest(data / 'admin-password.json') != digest(backup / 'admin-password.json'),
                 'Candidate did not persist both changes')
-        program.rename(root / 'candidate')
-        (root / 'previous').rename(program)
-        data.rename(root / 'changed')
-        shutil.copytree(backup, data)
-        require(files == inventory(data), 'Recovery data mismatch')
+        # Restore only the inventoried backup into a fresh data directory. Keep the changed tree isolated.
+        app.work = root / 'restored'
+        shutil.copytree(backup, app.work)
+        require(files == inventory(app.work), 'Recovery data mismatch')
         restored = launch(original, previous, args.previous_version, 'restored')
         require(first['configSha256'] == restored['configSha256'] and
-                digest(data / 'admin-password.json') == digest(backup / 'admin-password.json'),
+                digest(app.work / 'admin-password.json') == digest(backup / 'admin-password.json'),
                 'Original settings or admin identity changed on restart')
         require(app.origin.count == 11, 'Unexpected total backend calls')
         return dict(mode='foreground loopback HTTP', phases=[first, candidate, restored], restoredFiles=len(files),
