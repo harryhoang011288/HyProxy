@@ -80,6 +80,14 @@ internal sealed partial class ProxyPipeline
                 return;
             }
 
+            if (note.DetectBodyLimit > 0)
+            {
+                // Provisional until the usual forwarding reads establish whether the size limit wins.
+                note.Finding = match;
+                await next(context);
+                return;
+            }
+
             var block = inspector.Blocking && advanced.ReachedThreshold(match);
             RecordMatch(note, match, block);
             if (block)

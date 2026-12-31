@@ -333,7 +333,7 @@ Choose `off`, `detect` or `block`. A present policy with no mode defaults to `de
 
 Kestrel can reject malformed or oversized requests before WAF evaluation. Its request line limit is 16 KiB and its total header limit is 64 KiB. Only the optional advanced checks below inspect values and body fields. WebSocket frames, responses and uploaded file contents are outside their scope.
 
-**Uploads.** A declared body length is checked immediately. With no declared length, detection counts bytes read during forwarding. An early backend response can leave some bytes unread. Blocking with a body limit buffers up to the limit plus one byte before dispatch. Allowed uploads reach the backend intact. Above 64 KiB, ASP.NET Core can use a temporary file until request completion. Protect the service's temporary directory and allow space for concurrent uploads. An idle precheck uses the site's timeout and returns 408. A storage failure prevents forwarding and returns 503.
+**Uploads.** A declared body length is checked immediately. With no declared length, detection counts bytes read during forwarding. An early backend response can leave some bytes unread. A confirmed body size overrun takes precedence over an advanced score. For unknown lengths, finalize one detection after forwarding without reading extra bytes. Blocking with a body limit buffers up to the limit plus one byte before dispatch. Allowed uploads reach the backend intact. Above 64 KiB, ASP.NET Core can use a temporary file until request completion. Protect the service's temporary directory and allow space for concurrent uploads. An idle precheck uses the site's timeout and returns 408. A storage failure prevents forwarding and returns 503.
 
 ### Advanced inspection
 
