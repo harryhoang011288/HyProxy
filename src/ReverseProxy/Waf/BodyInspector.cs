@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Numerics;
 using Microsoft.AspNetCore.Http;
 
 namespace ReverseProxy.Waf;
@@ -18,12 +19,32 @@ internal static partial class BodyInspector
     private static BodyInspection? CheckSize(long length, int budget, int maxBody) =>
         maxBody > 0 && length > maxBody ? TooLarge : length > budget ? Limit : null;
 
+    // Called only after CheckSize. Doubling a 56 KiB buffer for the final 8 KiB would
+    // otherwise put a 64 KiB upload on the large object heap. Reserve a declared length
+    // only once a quarter has arrived. A header alone must never allocate the body.
+    private static void Append(MemoryStream copy, ReadOnlySpan<byte> bytes, int limit, long? declared)
+    {
+        int needed = (int)copy.Length + bytes.Length;
+        if (needed > copy.Capacity)
+        {
+            var capacity = Math.Max(256, (int)BitOperations.RoundUpToPowerOf2((uint)needed));
+            if (declared is { } length && length >= needed && length <= limit)
+            {
+                limit = (int)length;
+                if (limit <= 4 * needed) capacity = limit;
+            }
+            copy.Capacity = Math.Min(limit, capacity);
+        }
+        copy.Write(bytes);
+    }
+
     public static async ValueTask<BodyInspection> ReadAsync(HttpContext context, int budget, int maxBody, int timeoutSeconds)
     {
         var request = context.Request;
         var aborted = context.RequestAborted;
         aborted.ThrowIfCancellationRequested();
-        if (request.ContentLength is { } length && CheckSize(length, budget, maxBody) is { } failure)
+        var declared = request.ContentLength;
+        if (declared is { } length && CheckSize(length, budget, maxBody) is { } failure)
         {
             return failure;
         }
@@ -32,7 +53,9 @@ internal static partial class BodyInspector
         // a complete body at the boundary from a larger body with no declared length.
         var limit = maxBody > 0 ? Math.Min(budget, maxBody) : budget;
         var body = new MemoryStream();
-        var buffer = ArrayPool<byte>.Shared.Rent(Math.Min(16 * 1024, limit + 1));
+        int chunk = Math.Min(16 * 1024, limit + 1);
+        if (declared is > 0 && declared < chunk) chunk = (int)declared;
+        var buffer = ArrayPool<byte>.Shared.Rent(chunk);
         using var idle = CancellationTokenSource.CreateLinkedTokenSource(aborted);
         try
         {
@@ -51,7 +74,7 @@ internal static partial class BodyInspector
                     return exceeded;
                 }
 
-                body.Write(buffer, 0, read);
+                Append(body, buffer.AsSpan(0, read), limit, declared);
             }
         }
         finally
@@ -82,6 +105,8 @@ internal static partial class BodyInspector
         private readonly Stream _source;
         private readonly int _budget;
         private readonly int _maxBody;
+        private readonly long? _declared;
+        private readonly int _limit;
         private readonly MemoryStream _copy = new();
         private readonly Lock _gate = new();
         private long _received;
@@ -93,6 +118,8 @@ internal static partial class BodyInspector
             _budget = budget;
             _maxBody = maxBody;
             _request = context.Request;
+            _declared = _request.ContentLength;
+            _limit = maxBody > 0 ? Math.Min(budget, maxBody) : budget;
             _source = _request.Body;
             _request.Body = this;
         }
@@ -114,9 +141,16 @@ internal static partial class BodyInspector
 
                 _received += bytes.Length;
                 _eof = bytes.IsEmpty;
-                if (CheckSize(_received, _budget, _maxBody) is null)
+                if (_received <= _limit && _declared.GetValueOrDefault() <= _limit)
                 {
-                    _copy.Write(bytes);
+                    Append(_copy, bytes, _limit, _declared);
+                }
+                else if (_copy.Length != 0)
+                {
+                    // Stop retaining an uninspectable prefix. Continue counting the full stream
+                    // because the body size limit can still take precedence over the budget.
+                    _copy.SetLength(0);
+                    _copy.Capacity = 0;
                 }
             }
         }
@@ -126,13 +160,12 @@ internal static partial class BodyInspector
             lock (_gate)
             {
                 _finished = true;
-                var length = _request.ContentLength;
-                if (CheckSize(Math.Max(length ?? 0, _received), _budget, _maxBody) is { } failure)
+                if (CheckSize(Math.Max(_declared ?? 0, _received), _budget, _maxBody) is { } failure)
                 {
                     return failure;
                 }
 
-                if (length is null ? !_eof : length != _received)
+                if (_declared is null ? !_eof : _declared != _received)
                 {
                     return Incomplete;
                 }

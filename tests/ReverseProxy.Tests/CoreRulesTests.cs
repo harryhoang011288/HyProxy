@@ -46,6 +46,20 @@ public class CoreRulesTests
         Assert.DoesNotContain("949110", scores.Keys); // CRS threshold reporting must not add another score.
     }
 
+    [Theory]
+    [InlineData("name=%xx")]
+    [InlineData("n%=ok")]
+    [InlineData(null)]
+    public async Task Crs_only_queries_keep_encoding_and_field_limits_without_a_decoded_copy(string? invalid)
+    {
+        var query = invalid ?? string.Join('&', Enumerable.Repeat("n=1", 257));
+        var context = Request("/books?" + query);
+        context.Request.QueryString = new QueryString("?" + query);
+        var inspector = new AdvancedInspector(new() { CoreRuleSet = true });
+        var result = await inspector.InspectAsync(context, new("/books", "/books"), null);
+        Assert.Equal(invalid is null ? "inspectionLimit" : "queryEncoding", result?.Rule);
+    }
+
     [Fact]
     public async Task Raw_request_targets_are_inspected_without_accepting_configuration_from_the_request()
     {
