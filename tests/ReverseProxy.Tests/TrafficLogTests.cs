@@ -179,6 +179,107 @@ public sealed class TrafficLogTests : IDisposable
         Assert.Equal([TrafficLog.Header, TrafficLog.Format(Record("/next")), TrafficLog.Format(Record("/again"))], File.ReadAllLines(next));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Foreign_encodings_and_malformed_header_endings_are_left_untouched(bool foreignEncoding)
+    {
+        var path = FileWith("traffic-2026-03-10.csv", _time.Now.UtcDateTime);
+        File.WriteAllText(path, TrafficLog.Header + (foreignEncoding ? "\n" : "\rtruncated\n"),
+            foreignEncoding ? System.Text.Encoding.BigEndianUnicode : System.Text.Encoding.UTF8);
+        var before = File.ReadAllBytes(path);
+        var row = Record("/new");
+        await using (var log = Open()) { log.Add(row); }
+        Assert.Equal(before, File.ReadAllBytes(path));
+        Assert.Equal([TrafficLog.Header, TrafficLog.Format(row)],
+            File.ReadAllLines(Path.Combine(_folder.Paths.TrafficLogs, "traffic-2026-03-10-2.csv")));
+    }
+
+    [Fact]
+    public async Task The_last_possible_part_number_cannot_overwrite_an_earlier_part_or_overflow()
+    {
+        var first = FileWith("traffic-2026-03-10.csv", _time.Now.UtcDateTime);
+        File.WriteAllText(first, TrafficLog.Header + "\n");
+        var last = FileWith("traffic-2026-03-10-2147483647.csv", _time.Now.UtcDateTime);
+        File.WriteAllText(last, "interrupted");
+        var row = Record("/new");
+        await using (var log = Open()) { log.Add(row); }
+        Assert.Equal(TrafficLog.Header + "\n", File.ReadAllText(first));
+        Assert.Equal("interrupted", File.ReadAllText(last));
+        Assert.Equal([TrafficLog.Header, TrafficLog.Format(row)],
+            File.ReadAllLines(Path.Combine(_folder.Paths.TrafficLogs, "traffic-2026-03-10-2.csv")));
+    }
+
+    private async Task<IReadOnlyList<LoggedEvent>> WriteWithLockedPartAsync(string path, TrafficRecord[] records)
+    {
+        using var locked = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        using var events = new EventBuffer(_time);
+        using var loggers = LoggerFactory.Create(builder => builder.AddProvider(events));
+        await using var log = new TrafficLog(_folder.Paths, _store, _time, loggers.CreateLogger<TrafficLog>());
+        foreach (var record in records) log.Add(record);
+        await log.StopAsync(TestContext.Current.CancellationToken);
+        Assert.Null(log.Problem);
+        Assert.Equal(0, log.Dropped + log.WriteFailures + log.Discarded);
+        return events.Latest;
+    }
+
+    [Fact]
+    public async Task A_locked_current_part_preserves_every_batch_in_one_new_part_and_warns_once()
+    {
+        var current = FileWith("traffic-2026-03-10.csv", _time.Now.UtcDateTime);
+        var original = TrafficLog.Header + "\r\n" + TrafficLog.Format(Record("/private-original")) + "\r\n";
+        File.WriteAllText(current, original);
+        var next = Path.Combine(_folder.Paths.TrafficLogs, "traffic-2026-03-10-2.csv");
+        var records = Enumerable.Range(0, 2049).Select(i => Record($"/new/{i}")).ToArray();
+        var events = await WriteWithLockedPartAsync(current, records);
+
+        Assert.Equal(["traffic-2026-03-10-2.csv", "traffic-2026-03-10.csv"], Files());
+        Assert.Equal(original, File.ReadAllText(current));
+        Assert.Equal(records.Select(TrafficLog.Format).Prepend(TrafficLog.Header), File.ReadAllLines(next));
+        var warning = Assert.Single(events, item => item.Id == AppEvents.TrafficLogFailed.Id);
+        Assert.Equal("warning", warning.Level);
+        Assert.Contains(Path.GetFileName(current), warning.Message);
+        Assert.DoesNotContain("private-original", warning.Message);
+    }
+
+    [Fact]
+    public async Task Restart_appends_to_the_highest_daily_part_without_reopening_earlier_parts_or_filling_gaps()
+    {
+        var folder = _folder.Paths.TrafficLogs;
+        var seed = Record("/seed");
+        await using (var log = Open()) { log.Add(seed); }
+        var latest = Path.Combine(folder, "traffic-2026-03-10-10.csv");
+        File.Move(Path.Combine(folder, "traffic-2026-03-10.csv"), latest);
+        var earlier = Path.Combine(folder, "traffic-2026-03-10-2.csv");
+        File.Copy(latest, earlier);
+        string[] unrelated =
+        [
+            "traffic-2026-03-10-011.csv", "traffic-2026-03-10-20-export.csv", "traffic-2026-03-10-2147483648.csv",
+            "Traffic-2026-03-10-30.CSV", "traffic-2026-03-09-40.csv",
+        ];
+        foreach (var name in unrelated)
+        {
+            File.Copy(latest, Path.Combine(folder, name));
+        }
+
+        var existing = Files();
+        var original = File.ReadAllBytes(latest);
+        var records = Enumerable.Range(0, 2049).Select(i => Record($"/continued/{i}")).ToArray();
+        var events = await WriteWithLockedPartAsync(earlier, records);
+        Assert.DoesNotContain(events, item => item.Id == AppEvents.TrafficLogFailed.Id);
+
+        // Releasing the earlier part does not make it the current one again.
+        var last = Record("/after-restart");
+        await using (var restarted = Open()) { restarted.Add(last); }
+        Assert.Equal(existing, Files());
+        foreach (var name in existing.Where(name => name != Path.GetFileName(latest)))
+        {
+            Assert.Equal(original, File.ReadAllBytes(Path.Combine(folder, name)));
+        }
+        Assert.Equal(records.Prepend(seed).Append(last).Select(TrafficLog.Format).Prepend(TrafficLog.Header),
+            File.ReadAllLines(latest));
+    }
+
     [Fact]
     public async Task A_full_file_is_followed_by_the_next_one()
     {
@@ -475,6 +576,7 @@ public sealed class TrafficLogTests : IDisposable
         await log.StopAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
         Assert.Equal(0, log.Dropped);
         Assert.True(log.WriteFailures > 0);
+        Assert.True(log.Discarded > 0);
         Assert.Equal(120, log.WriteFailures + log.Discarded);
     }
 
@@ -497,14 +599,24 @@ public sealed class TrafficLogTests : IDisposable
     {
         File.WriteAllText(_folder.Paths.TrafficLogs, "a file where the folder should be");
         await using var log = Open();
-        log.Add(Record("/lost"));
+        var held = Record("/held");
+        log.Add(held);
         await Eventually.TrueAsync(() => log.Problem is not null);
+        Assert.Equal(0, log.WriteFailures);
 
         File.Delete(_folder.Paths.TrafficLogs);
-        log.Add(Record("/written"));
-        await Eventually.TrueAsync(() => log.Problem is null);
-        Assert.Equal(1, log.WriteFailures);
-        Assert.Contains("/written", ReadWhileOpen(Path.Combine(_folder.Paths.TrafficLogs, "traffic-2026-03-10.csv")));
+        // No new traffic or shutdown signal should be needed to retry the unopened file.
+        var file = Path.Combine(_folder.Paths.TrafficLogs, "traffic-2026-03-10.csv");
+        await Eventually.TrueAsync(() => log.Problem is null && File.Exists(file) && ReadWhileOpen(file).Contains("/held,"));
+
+        var next = Record("/next");
+        var last = Record("/last");
+        log.Add(next);
+        log.Add(last);
+        await log.StopAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(0, log.Dropped + log.WriteFailures + log.Discarded);
+        Assert.Equal([TrafficLog.Header, TrafficLog.Format(held), TrafficLog.Format(next), TrafficLog.Format(last)],
+            File.ReadAllLines(file));
     }
 }
 

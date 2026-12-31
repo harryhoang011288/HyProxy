@@ -29,7 +29,7 @@ Follow the live order in `ProxyPipeline`. Check the connection IP, request IP an
 - Keep dashboard history free of query strings. In `RecordAsync`, use the captured log settings. Only opted-in CSV files may include simple parameter names from `name=value` pairs. Use `WithParameterNames` to omit values and bare fragments. Preserve the query sent to the backend and the spreadsheet formula safeguards in `TrafficLog`.
 - Set `TrafficRecord.DenialReason` for address, global country, site country, rule, rate-limit and WAF blocking decisions. Leave it unset for backend errors. Global country denials have no site. Site denials identify the matched site. Record the peer country even when filtering is off and keep unknown locations in traffic totals.
 
-- Check CSV rotation and total retention together with continuous rows and a live budget reduction. Account for buffered UTF-8 bytes and protect unrelated files.
+- Check CSV rotation and total retention together with continuous rows and a live budget reduction. Account for buffered UTF-8 bytes and protect unrelated files. Test a missing folder, a locked current part and gaps before the last part. Leave rows queued until opening succeeds. Never replay possible partial writes. Check the shutdown counters and verify the exact row order after recovery.
 
 ## Demonstrate the change
 

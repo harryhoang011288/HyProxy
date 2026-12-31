@@ -422,7 +422,9 @@ List all of them in the site's settings and choose how to share the requests: ea
 
 Daily CSV files such as `traffic-2026-12-29.csv` are in `C:\ProgramData\ReverseProxy\logs`. They contain the time, client, request, result, site, server, bytes received and sent, and duration. Files are deleted after 30 days, or earlier if they take up more than 5000 MB together. Both limits are under *Settings*.
 
-The last two columns are `country` (two-letter code, blank if unknown) and `denial_reason` (`addressList`, `globalCountry`, `siteCountry`, `accessRule`, `rateLimit`, `waf` or blank). HyProxy starts a new numbered part when the existing file uses an older header or ends with an incomplete line. A warning identifies the interrupted part. Earlier records stay unchanged.
+The last two columns are `country` (two-letter code, blank if unknown) and `denial_reason` (`addressList`, `globalCountry`, `siteCountry`, `accessRule`, `rateLimit`, `waf` or blank). On restart HyProxy resumes the highest numbered part for that day, even if retention removed earlier files. A locked part, an incompatible header or an incomplete last line starts a new numbered part. A warning identifies a locked or interrupted part. Existing rows remain unchanged.
+
+If the log directory is temporarily unavailable, the writer leaves the first unwritten row in the queue and retries once a second without waiting for more traffic. Requests continue while the queue holds up to 50,000 rows. New arrivals can be dropped when it fills. The writer never retries a row after a write or flush error because some bytes may already be on disk. The dashboard reports unconfirmed writes. Shutdown drains a healthy log and reports records abandoned if the destination stays unavailable. Queued records are in memory and can be lost on a crash.
 
 Retention counts and removes only daily files named `traffic-yyyy-MM-dd.csv` and numbered parts starting at `-2.csv`. It skips symbolic links and renamed exports such as `traffic-summary.csv`. Store independent copies outside this directory. A copy with a daily log name is subject to the same limits.
 
@@ -700,7 +702,7 @@ $result | ConvertTo-Json
 
 The script checks the revision and clean working tree, validates project skills, runs the full Windows suite, rehearses rollback, and verifies that promotion rejects the unsigned test package. Retain the success record with the test logs. Its hashes identify the test build. For signed release approval use the separate checks in [Install](#install).
 
-Windows CI also runs a [paired startup comparison](tests/windows-candidate/README.md#comparing-cold-startup) against the Phase 23 package on the same runner. The candidate executable must be at most 100 MiB (104,857,600 bytes). Review `startup.json` alongside `identity.json` for process readiness, the first 24 simultaneous GETs, the equivalent warm burst and both executable and ZIP sizes.
+Windows CI also runs a [paired startup comparison](tests/windows-candidate/README.md#comparing-cold-startup) against the Phase 24 package on the same runner. The candidate executable must be at most 100 MiB (104,857,600 bytes). Review `startup.json` alongside `identity.json` for process readiness, the first 24 simultaneous GETs, the equivalent warm burst and both executable and ZIP sizes.
 
 For individual suites, run `pwsh -NoProfile -File .agents/skills/hyproxy-test/scripts/verify.ps1` with `-Suite JavaScript`, `-Suite Browser`, `-Suite PowerShell` or `-Suite DotNet -Filter 'FullyQualifiedName~RoutingTests'`. Edge exercises a temporary loopback service. The PowerShell tests simulate upgrade and rollback failures and certificate enrollment using isolated folders and test doubles. CI runs `-Suite LinuxTimeout` separately on Linux for the TCP backlog test that Windows skips.
 
