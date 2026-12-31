@@ -26,10 +26,10 @@ jobs:
           ref: d868d50d1b22c236018b3c3433b2aeb6d9086b68
           path: obj/recovery-source
           persist-credentials: false
-      - name: Check out the Phase 23 startup and size baseline
+      - name: Check out the Phase 24 startup and size baseline
         uses: actions/checkout@v7
         with:
-          ref: 765ab434b43b9ce3081457f766968025e94d76c3
+          ref: 4cfbced510f6a410ddcfe7ed611387f22f1ed9a2
           path: obj/startup-source
           persist-credentials: false
       - name: Install test dependencies
@@ -71,7 +71,7 @@ jobs:
           }
           # Preserve the older rollback target. Measure startup against a separate same-version build.
           $baselineRevision = git -C obj/startup-source rev-parse HEAD
-          if ($LASTEXITCODE -ne 0 -or $baselineRevision -ne '765ab434b43b9ce3081457f766968025e94d76c3') { throw 'Unexpected startup baseline revision.' }
+          if ($LASTEXITCODE -ne 0 -or $baselineRevision -ne '4cfbced510f6a410ddcfe7ed611387f22f1ed9a2') { throw 'Unexpected startup baseline revision.' }
           $baseline = & ./obj/startup-source/.agents/skills/hyproxy-release/scripts/package.ps1 -ExpectedVersion '1.1.0'
           if ($baseline.Sdk -cne $result.Sdk) { throw 'Startup baseline used a different SDK.' }
           $candidate.StartupBaseline = @{
@@ -89,7 +89,7 @@ jobs:
           $baselineIdentity = $identity.StartupBaseline
           if ($identity.Revision -ne $result.Revision -or $baselineIdentity.Revision -ne $baselineRevision) { throw 'Unexpected package identities.' }
           "### Verified package sizes" >> $env:GITHUB_STEP_SUMMARY
-          "| File | Phase 23 bytes | Candidate bytes | Change in bytes |" >> $env:GITHUB_STEP_SUMMARY
+          "| File | Phase 24 bytes | Candidate bytes | Change in bytes |" >> $env:GITHUB_STEP_SUMMARY
           "| --- | ---: | ---: | ---: |" >> $env:GITHUB_STEP_SUMMARY
           $files = [ordered]@{ ExecutableBytes = 'ReverseProxy.exe'; ArchiveBytes = 'ZIP' }
           foreach ($field in $files.Keys) {
@@ -104,7 +104,7 @@ jobs:
           "The candidate executable limit is 100 MiB (104857600 bytes). ZIP size is informational." >> $env:GITHUB_STEP_SUMMARY
           "" >> $env:GITHUB_STEP_SUMMARY
           $summary = (Get-Content -LiteralPath (Join-Path $candidate.Results 'startup.json') -Raw | ConvertFrom-Json).summary
-          "### Startup vs Phase 23 on this runner" >> $env:GITHUB_STEP_SUMMARY
+          "### Startup vs Phase 24 on this runner" >> $env:GITHUB_STEP_SUMMARY
           "| Median of four trials | Baseline | Candidate | Median paired change |" >> $env:GITHUB_STEP_SUMMARY
           "| --- | ---: | ---: | ---: |" >> $env:GITHUB_STEP_SUMMARY
           foreach ($metric in 'processReadySeconds','processToLastColdSeconds','coldMedianMs','warmMedianMs','beforeTrafficMiB') {

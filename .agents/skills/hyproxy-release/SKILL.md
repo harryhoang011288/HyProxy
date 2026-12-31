@@ -24,7 +24,7 @@ Check `Get-HyProxySdk` from `scripts/build-sdk.ps1` before the current build and
 
 Before signing, [package.ps1](scripts/package.ps1) checks the single-file bundle inputs and dependency manifest with [verify-bundle.ps1](../../../scripts/verify-bundle.ps1). If a dependency needs an omitted assembly, restore it in `OmitUnusedFrameworkFeatures` and rerun the packaged tests. Static references do not cover dynamic loading.
 
-For unsigned Windows CI, verify the [startup comparison](../../../tests/windows-candidate/README.md#comparing-cold-startup) against the independent Phase 23 `StartupBaseline` identity and the same SDK. Confirm the verified candidate executable is at most 100 MiB (104,857,600 bytes) and record both ZIP sizes. When changing the CLI version or SDK, review the startup and size baseline for compatibility. Keep the recovery pin independent.
+For unsigned Windows CI, verify the [startup comparison](../../../tests/windows-candidate/README.md#comparing-cold-startup) against the independent Phase 24 `StartupBaseline` identity and the same SDK. Confirm the verified candidate executable is at most 100 MiB (104,857,600 bytes) and record both ZIP sizes. When changing the CLI version or SDK, review the startup and size baseline for compatibility. Keep the recovery pin independent.
 
 Use the development checks in `README.md` when preparing a release. Verify the full Linux job, including the separate connection-timeout check that Windows skips. Review the Linux synthetic reports and the Windows candidate evidence for the same revision. Keep test results separate from the packaging result.
 

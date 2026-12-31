@@ -30,6 +30,7 @@ public sealed class TrafficLog : IAsyncDisposable
 
     private StreamWriter? _file;
     private DateOnly _fileDay;
+    private int _filePart;
     private long _fileBytes;
     private long _retainedBytes;
     private long _dropped;
@@ -46,7 +47,7 @@ public sealed class TrafficLog : IAsyncDisposable
     }
 
     /// <summary>Why the log can't be written right now, or null.</summary>
-    public string? Problem { get; private set; }
+    public string? Problem { get => Volatile.Read(ref field); private set => Volatile.Write(ref field, value); }
 
     /// <summary>Lines left out since the start because the disk could not keep up.</summary>
     public long Dropped => Interlocked.Read(ref _dropped);
@@ -185,13 +186,22 @@ public sealed class TrafficLog : IAsyncDisposable
                     // Leave room for at least one previous part even with a small retention budget.
                     var partLimit = Math.Min(_maxFileBytes, budget / 2);
                     // Bound each batch so a steady stream still gets flushed and accounted for.
-                    while (pending < 1024 && !_deadline.IsCancellationRequested && _queue.Reader.TryRead(out var record))
+                    while (pending < 1024 && !_deadline.IsCancellationRequested && _queue.Reader.TryPeek(out var record))
                     {
-                        pending++;
                         var line = Format(record);
                         // StreamWriter buffers characters. Count encoded bytes even before the next flush.
                         var bytes = Encoding.UTF8.GetByteCount(line) + Environment.NewLine.Length;
-                        OpenFileFor(record, bytes, partLimit);
+                        var day = DateOnly.FromDateTime(record.Time.DateTime);
+                        if (_file is null || day > _fileDay || _fileBytes + bytes > partLimit)
+                        {
+                            // Confirm this part before opening the next, so an open failure affects only the new row.
+                            if (pending > 0) break;
+                            OpenFileFor(day, bytes, partLimit);
+                        }
+
+                        // Single reader, DropWrite. The head is stable until removed. Never replay a possible partial write.
+                        _queue.Reader.TryRead(out _);
+                        pending++;
                         await _file!.WriteLineAsync(line.AsMemory(), _deadline.Token);
                         _fileBytes += bytes;
                         if (_file != previousFile || _fileBytes + _retainedBytes > budget)
@@ -227,6 +237,11 @@ public sealed class TrafficLog : IAsyncDisposable
                     Problem = ex.Message;
                     if (_closing.Task.IsCompleted)
                     {
+                        // An open failure left the first record queued. Count it once, then discard the rest.
+                        if (pending == 0 && _queue.Reader.TryRead(out _))
+                        {
+                            Interlocked.Increment(ref _writeFailures);
+                        }
                         break;
                     }
 
@@ -255,14 +270,9 @@ public sealed class TrafficLog : IAsyncDisposable
         }
     }
 
-    private void OpenFileFor(TrafficRecord record, int bytes, long partLimit)
+    private void OpenFileFor(DateOnly day, int bytes, long partLimit)
     {
-        var day = DateOnly.FromDateTime(record.Time.DateTime);
-        if (_file is not null && day <= _fileDay && _fileBytes + bytes <= partLimit)
-        {
-            return;
-        }
-
+        var rotating = _file is not null && day == _fileDay;
         _file?.Dispose();
         _file = null;
         var folder = Directory.CreateDirectory(_paths.TrafficLogs);
@@ -271,15 +281,22 @@ public sealed class TrafficLog : IAsyncDisposable
             throw new IOException("The traffic log folder cannot be a link.");
         }
 
-        // The first file of a day has no number; when it is full, -2 follows, then -3.
-        for (var part = 1; ; part++)
+        // Retention may leave gaps. Resume the last part on restart and advance directly on rotation.
+        var prefix = "traffic-" + day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var resume = rotating ? 0 : LastPart(folder, prefix);
+        var first = rotating ? NextPart(_filePart) : Math.Max(1, resume);
+        for (var part = first; ; part = NextPart(part))
         {
-            var name = $"traffic-{day:yyyy-MM-dd}{(part == 1 ? "" : $"-{part}")}.csv";
+            _deadline.Token.ThrowIfCancellationRequested();
+            var name = part == 1 ? prefix + ".csv" : $"{prefix}-{part.ToString(CultureInfo.InvariantCulture)}.csv";
             var path = Path.Combine(folder.FullName, name);
             var mode = FileMode.Open;
             try
             {
-                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) continue;
+                var attributes = File.GetAttributes(path);
+                // Only the exact name found during enumeration is eligible for append. Other slots may
+                // contain links, case aliases, or earlier files after the highest possible part number.
+                if (part != resume || (attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0) continue;
             }
             catch (FileNotFoundException)
             {
@@ -287,7 +304,18 @@ public sealed class TrafficLog : IAsyncDisposable
                 mode = FileMode.CreateNew;
             }
 
-            var stream = new FileStream(path, mode, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+            FileStream stream;
+            try
+            {
+                stream = new FileStream(path, mode, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+            }
+            catch (Exception ex) when (mode == FileMode.Open && ex is IOException or UnauthorizedAccessException)
+            {
+                // A locked or read-only part need not stop the entire log. Creation errors must reach the retry loop.
+                _log.LogWarning(AppEvents.TrafficLogFailed, "Cannot open traffic log {File}. Continuing in another part.", name);
+                continue;
+            }
+
             try
             {
                 if (stream.Length > 0 && !CanAppend(stream, name, bytes, partLimit))
@@ -313,8 +341,25 @@ public sealed class TrafficLog : IAsyncDisposable
             }
 
             _fileDay = day;
+            _filePart = part;
             return;
         }
+    }
+
+    private static int NextPart(int part) => part == int.MaxValue ? 1 : part + 1;
+
+    private int LastPart(DirectoryInfo folder, string prefix)
+    {
+        var last = 0;
+        foreach (var file in folder.EnumerateFiles(prefix + "*.csv"))
+        {
+            _deadline.Token.ThrowIfCancellationRequested();
+            if (TryGetPart(file.Name, out var part) && (file.Attributes & FileAttributes.ReparsePoint) == 0)
+            {
+                last = Math.Max(last, part);
+            }
+        }
+        return last;
     }
 
     private bool CanAppend(Stream stream, string name, int bytes, long partLimit)
@@ -331,9 +376,11 @@ public sealed class TrafficLog : IAsyncDisposable
 
         // Never append new columns under an old header.
         stream.Seek(0, SeekOrigin.Begin);
-        using var reader = new StreamReader(stream, leaveOpen: true);
+        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
         Span<char> header = stackalloc char[Header.Length];
-        return reader.ReadBlock(header) == header.Length && header.SequenceEqual(Header) && reader.Read() is '\r' or '\n';
+        if (reader.ReadBlock(header) != header.Length || !header.SequenceEqual(Header)) return false;
+        var end = reader.Read();
+        return end == '\n' || (end == '\r' && reader.Read() == '\n');
     }
 
     private async Task CloseAsync()
@@ -361,7 +408,7 @@ public sealed class TrafficLog : IAsyncDisposable
             var folder = new DirectoryInfo(_paths.TrafficLogs);
             if (!folder.Exists || (folder.Attributes & FileAttributes.ReparsePoint) != 0) return;
             var files = folder.EnumerateFiles("traffic-*.csv").Where(file =>
-                IsLogName(file.Name) && (file.Attributes & FileAttributes.ReparsePoint) == 0);
+                TryGetPart(file.Name, out _) && (file.Attributes & FileAttributes.ReparsePoint) == 0);
             DeleteOldFiles(files, _store.Current.Config.Log);
         }
         catch (DirectoryNotFoundException)
@@ -375,8 +422,9 @@ public sealed class TrafficLog : IAsyncDisposable
     }
 
     // Keep the same selection as scripts/review-traffic-logs.ps1, including on case-insensitive filesystems.
-    private static bool IsLogName(string name)
+    private static bool TryGetPart(string name, out int part)
     {
+        part = 1;
         const string prefix = "traffic-", extension = ".csv", date = "yyyy-MM-dd";
         if (!name.StartsWith(prefix, StringComparison.Ordinal) || !name.EndsWith(extension, StringComparison.Ordinal))
         {
@@ -391,7 +439,7 @@ public sealed class TrafficLog : IAsyncDisposable
 
         var suffix = stem[date.Length..];
         return suffix.IsEmpty || (suffix.Length >= 2 && suffix[0] == '-' && suffix[1] != '0'
-            && int.TryParse(suffix[1..], NumberStyles.None, CultureInfo.InvariantCulture, out var part) && part >= 2);
+            && int.TryParse(suffix[1..], NumberStyles.None, CultureInfo.InvariantCulture, out part) && part >= 2);
     }
 
     private static long Budget(LogSettings settings) => settings.MaxTotalMegabytes * 1024L * 1024L;
