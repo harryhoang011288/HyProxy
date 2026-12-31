@@ -63,32 +63,33 @@ internal sealed partial class ProxyPipeline
         }
         finally
         {
-            if (advanced.Inspect(context, note.Path, await capture.CompleteAsync()) is { } match)
+            if (await advanced.InspectAsync(context, note.Path, await capture.CompleteAsync()) is { } match)
             {
                 RecordMatch(note, match, blocking: false);
             }
         }
     }
 
-    private Task DecideAsync(HttpContext context, RequestDelegate next, RequestNote note, RequestInspector inspector, BodyInspection? body)
+    private async Task DecideAsync(HttpContext context, RequestDelegate next, RequestNote note, RequestInspector inspector, BodyInspection? body)
     {
-        if (inspector.Advanced is { } advanced && advanced.Inspect(context, note.Path, body) is { } match)
+        if (inspector.Advanced is { } advanced && await advanced.InspectAsync(context, note.Path, body) is { } match)
         {
             if (context.RequestAborted.IsCancellationRequested)
             {
                 note.Result = TrafficResult.VisitorLeft;
-                return Task.CompletedTask;
+                return;
             }
 
             var block = inspector.Blocking && advanced.ReachedThreshold(match);
             RecordMatch(note, match, block);
             if (block)
             {
-                return Reject(context, inspector, match);
+                await Reject(context, inspector, match);
+                return;
             }
         }
 
-        return next(context);
+        await next(context);
     }
 
     private async Task CheckUploadAsync(HttpContext context, RequestDelegate next, RequestNote note, RequestInspector inspector)

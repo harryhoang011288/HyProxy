@@ -25,6 +25,53 @@ public sealed class AdvancedWafTests
         ],
     };
 
+    [Fact]
+    public void Only_effective_site_policies_require_core_rule_preparation()
+    {
+        var site = TestProxy.Site("intranet", "http://127.0.0.1:8080");
+        var global = new WafSettings { Mode = WafMode.Block, Advanced = new() };
+        var config = new ProxyConfig { Waf = global };
+        Assert.False(CoreRules.Required(config));
+        Assert.True(CoreRules.Required(config with { Sites = [site] }));
+        Assert.False(CoreRules.Required(config with
+        {
+            Sites = [site with { Waf = global with { Mode = WafMode.Off } },
+                     site with { Name = "basic", Waf = new() },
+                     site with { Name = "custom", Waf = new() { Advanced = Policy } }],
+        }));
+        Assert.True(CoreRules.Required(new ProxyConfig { Sites = [site with { Waf = new() { Advanced = new() } }] }));
+    }
+
+    [Fact]
+    public async Task Preparation_is_invisible_and_the_first_burst_is_inspected_once_per_request()
+    {
+        await using var backend = await TestBackend.StartAsync();
+        var config = TestProxy.LoopbackConfig(TestProxy.Site("intranet", backend.Address)) with
+        {
+            Waf = new() { Mode = WafMode.Block, Advanced = Policy with { CoreRuleSet = true } },
+        };
+        await using var proxy = await TestProxy.StartAsync(config);
+        var monitor = proxy.Server.Monitor;
+        Assert.Empty(backend.Requests);
+        Assert.Empty(monitor.After(0, 100));
+        Assert.Empty(monitor.SecurityReport().Entries);
+        using var visitor = proxy.Client();
+        visitor.DefaultRequestHeaders.Add("X-Flag", "private-test");
+        var url = proxy.Url(Host);
+        await Task.WhenAll(Enumerable.Range(0, 24).Select(async _ =>
+        {
+            using var response = await visitor.GetAsync(url, Token);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }));
+
+        await proxy.LoggedAsync(row => row.Id == 24);
+        Assert.Equal(24, backend.Requests.Count);
+        var entry = Assert.Single(monitor.TuningReport().Entries);
+        Assert.Equal("custom.Flag", entry.Rule);
+        Assert.Equal(24, entry.BelowThreshold);
+        Assert.Equal(0, entry.Blocks);
+    }
+
     [Theory]
     [InlineData(WafMode.Detect, 6, false)]
     [InlineData(WafMode.Detect, 7, false)]
@@ -88,7 +135,7 @@ public sealed class AdvancedWafTests
     [Theory]
     [InlineData(8, false)]
     [InlineData(9, true)]
-    public void Contributor_limit_preserves_order_and_full_score_after_exclusions(int count, bool truncated)
+    public async Task Contributor_limit_preserves_order_and_full_score_after_exclusions(int count, bool truncated)
     {
         var inspector = new AdvancedInspector(Policy with
         {
@@ -99,7 +146,7 @@ public sealed class AdvancedWafTests
             })],
             Exclusions = [new() { RuleId = "Rule0", Path = "/private-review" }],
         });
-        var result = inspector.Inspect(new DefaultHttpContext(), new("/private-review", "/private-review"), null);
+        var result = await inspector.InspectAsync(new DefaultHttpContext(), new("/private-review", "/private-review"), null);
         Assert.NotNull(result);
         var match = result.Value;
         Assert.Equal("custom.Rule1", match.Rule);
@@ -111,7 +158,7 @@ public sealed class AdvancedWafTests
     }
 
     [Fact]
-    public void Exclusion_requires_both_path_interpretations_and_preserves_other_checks()
+    public async Task Exclusion_requires_both_path_interpretations_and_preserves_other_checks()
     {
         var inspector = new AdvancedInspector(Policy with
         {
@@ -120,10 +167,10 @@ public sealed class AdvancedWafTests
         });
         var context = new DefaultHttpContext();
         context.Request.Headers["X-Flag"] = "private-test";
-        Assert.Equal(1, inspector.Inspect(context, new RequestPath("/review", "/review"), null)?.Score);
-        Assert.Equal(5, inspector.Inspect(context, new RequestPath("/other", "/review"), null)?.Score);
-        Assert.Equal(5, inspector.Inspect(context, new RequestPath("/review", "/other"), null)?.Score);
-        Assert.Equal(5, inspector.Inspect(context, new RequestPath("/reviews", "/reviews"), null)?.Score);
+        Assert.Equal(1, (await inspector.InspectAsync(context, new RequestPath("/review", "/review"), null))?.Score);
+        Assert.Equal(5, (await inspector.InspectAsync(context, new RequestPath("/other", "/review"), null))?.Score);
+        Assert.Equal(5, (await inspector.InspectAsync(context, new RequestPath("/review", "/other"), null))?.Score);
+        Assert.Equal(5, (await inspector.InspectAsync(context, new RequestPath("/reviews", "/reviews"), null))?.Score);
     }
 
     [Theory]
@@ -142,22 +189,22 @@ public sealed class AdvancedWafTests
         Assert.False(ConfigSnapshot.TryRead(Encoding.UTF8.GetBytes("{\"waf\":{\"advanced\":" + advanced + "}}"), out _, out _));
 
     [Fact]
-    public void Cancellation_during_scoring_reports_incomplete_instead_of_throwing_into_the_forwarder()
+    public async Task Cancellation_during_scoring_reports_incomplete_instead_of_throwing_into_the_forwarder()
     {
         var inspector = new AdvancedInspector(new());
         var context = new DefaultHttpContext { RequestAborted = new CancellationToken(canceled: true) };
-        var match = inspector.Inspect(context, new RequestPath("/", "/"), new BodyInspection([]));
+        var match = await inspector.InspectAsync(context, new RequestPath("/", "/"), new BodyInspection([]));
         Assert.Equal(new WafMatch("inspectionError", 503, FailureCategory: "cancelled"), match);
     }
 
     [Fact]
-    public void Incomplete_core_inspection_discards_earlier_custom_scores_and_contributors()
+    public async Task Incomplete_core_inspection_discards_earlier_custom_scores_and_contributors()
     {
         var inspector = new AdvancedInspector(Policy with { CoreRuleSet = true });
         var context = new DefaultHttpContext();
         context.Request.Headers["X-Flag"] = "private-test";
         var body = new BodyInspection([.. Enumerable.Repeat(new KeyValuePair<string, string>("flag", "private-preview"), 257)]);
-        var match = inspector.Inspect(context, new("/", "/"), body);
+        var match = await inspector.InspectAsync(context, new("/", "/"), body);
         Assert.Equal(new WafMatch("inspectionError", 503, FailureCategory: "inputLimit"), match);
     }
 

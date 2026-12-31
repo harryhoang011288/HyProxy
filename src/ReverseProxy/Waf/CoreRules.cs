@@ -3,10 +3,12 @@ using System.Text;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Extensions;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.Logging;
 using Pondhawk.Waf;
 using Pondhawk.Waf.CoreRuleSet;
 using Pondhawk.Waf.Rules;
 using Pondhawk.Waf.Text;
+using ReverseProxy.Config;
 
 namespace ReverseProxy.Waf;
 
@@ -16,7 +18,9 @@ internal static class CoreRules
     private const int MaxFields = 256;
     private const int MaxFieldBytes = 256 * 1024;
     private static readonly Lazy<WafEngine> Engine = new(Build);
-    private static readonly SemaphoreSlim Slots = new(Math.Clamp(Environment.ProcessorCount, 4, 16));
+    private static readonly Lazy<bool> Prepared = new(WarmUp);
+    private static readonly InspectionSlots Slots = new(Math.Clamp(Environment.ProcessorCount, 4, 16),
+        queueLimit: 32, wait: TimeSpan.FromSeconds(1));
 
     // Pondhawk calls the timeout hook synchronously on the evaluating thread. Its engine counters
     // are shared, so inspecting them here could attribute a timeout to an unrelated request.
@@ -43,7 +47,42 @@ internal static class CoreRules
         return builder.Build();
     }
 
-    public static void Evaluate(HttpContext context, IReadOnlyList<KeyValuePair<string, string>> bodyFields, Action<string, int> add)
+    internal static bool Required(ProxyConfig config) => config.Sites.Any(site =>
+        (site.Waf ?? config.Waf) is { Mode: WafMode.Detect or WafMode.Block, Advanced.CoreRuleSet: true });
+
+    public static void Prepare(ProxyConfig config, ILogger log)
+    {
+        // A startup failure must leave the admin available. Keep the policy active so the normal
+        // incomplete-inspection decision still applies to each request, including after a reload.
+        if (Required(config) && !Prepared.Value)
+        {
+            log.LogError("Core Rule Set preparation failed. Check inspection errors before accepting traffic.");
+        }
+    }
+
+    private static bool WarmUp()
+    {
+        // Exercise lazy rule initialization with a private transaction, outside the request pipeline.
+        var context = new DefaultHttpContext();
+        context.Request.Method = HttpMethods.Get;
+        context.Request.Host = new HostString("warmup.example");
+        context.Request.Path = "/";
+        context.Request.Protocol = "HTTP/1.1";
+        context.Request.Headers.Accept = "*/*";
+        context.Request.Headers.UserAgent = "HyProxy";
+        try
+        {
+            Evaluate(context, [], static (_, _) => { });
+            return true;
+        }
+        catch (IncompleteException)
+        {
+            return false;
+        }
+    }
+
+    public static async ValueTask EvaluateAsync(HttpContext context,
+        IReadOnlyList<KeyValuePair<string, string>> bodyFields, Action<string, int> add)
     {
         context.RequestAborted.ThrowIfCancellationRequested();
         if (bodyFields.Count > MaxFields)
@@ -51,11 +90,14 @@ internal static class CoreRules
             throw new IncompleteException("inputLimit");
         }
 
-        if (!Slots.Wait(0))
-        {
-            throw new IncompleteException("busy");
-        }
+        using var lease = await Slots.EnterAsync(context.RequestAborted);
+        context.RequestAborted.ThrowIfCancellationRequested();
+        Evaluate(context, bodyFields, add);
+    }
 
+    // Keep the timeout callback and all transaction processing on the same thread.
+    private static void Evaluate(HttpContext context, IReadOnlyList<KeyValuePair<string, string>> bodyFields, Action<string, int> add)
+    {
         try
         {
             _timedOut = false;
@@ -118,14 +160,11 @@ internal static class CoreRules
                 }
             }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException and not IncompleteException)
+        catch (Exception ex) when (ex is not OutOfMemoryException and not IncompleteException
+            && (ex is not OperationCanceledException || !context.RequestAborted.IsCancellationRequested))
         {
             // Engine errors can include request material. Keep it out of logs and responses.
             throw new IncompleteException(_timedOut || ex is TimeoutException ? "timeout" : "engine");
-        }
-        finally
-        {
-            Slots.Release();
         }
     }
 

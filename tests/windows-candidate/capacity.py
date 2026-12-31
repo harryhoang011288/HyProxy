@@ -90,6 +90,10 @@ def batch(app, proc, name, clients, rounds, requests, totals, config):
     require(len(failed) == counts[INCOMPLETE] and set(reasons) <= {'busy', 'timeout'}
             and all(r['wafVersion'] in versions and r['result'] == 'blocked' for r in failed),
             'Unexpected inspection failure or version')
+    if name == 'coldGet':
+        require(before == 0 and clients == app.origin.count == 24 and counts == {('forwarded', 200, ''): 24},
+                f'Cold burst requires 24 forwards, got {len(ok)}, {counts[INCOMPLETE]} incomplete 503s '
+                f'and {counts[RELOAD]} reload 503s, inspection failures {dict(reasons)}')
     return dict(name=name, clients=clients, requests=len(times), backendCalls=len(ok),
                 incomplete503=counts[INCOMPLETE], reload503=counts[RELOAD], failures=reasons,
                 versions=versions, generationCalls=[generations[i] for i in range(len(versions))],
@@ -117,15 +121,19 @@ def check_csv(app, totals):
 def main():
     args = arguments(__doc__)
     policy = dict(mode='block', advanced=dict(coreRuleSet=True, inspectionBytes=LIMIT))
+    started = time.perf_counter()
     with Pilot(args.proxy, {SITE: policy}, csv=True, expected_version=args.version) as app:
         config = app.api('config')
+        ready = round(time.perf_counter() - started, 3)
+        print('Fixture ready in', ready, 'seconds')
         site = config['config']['sites'][0]
         require(site['servers'][0]['address'].rstrip('/') == f'http://{LOOP}:{app.origin.server_port}'
                 and site['waf']['mode'] == 'block' and site['waf']['advanced']['coreRuleSet']
                 and site['waf']['advanced']['inspectionBytes'] == LIMIT, 'Unexpected fixture policy or origin')
         proc = psutil.Process(app.proc.pid)
         totals = Counter()
-        result = dict(platform=app.info(), logicalCpus=psutil.cpu_count(), beforeCrsMiB=rss(proc),
+        result = dict(platform=app.info(), logicalCpus=psutil.cpu_count(), fixtureReadySeconds=ready,
+                      beforeTrafficMiB=rss(proc),
                       mode='loopback HTTP, CRS Block, CSV enabled', inspectionBytes=LIMIT,
                       jsonBytes=len(BODY), multipartBytes=len(UPLOAD), batches=[])
         for name, clients, rounds, requests in [('coldGet', 24, 1, [GET]), ('warmup', 4, 16, [POST, FILE]),
