@@ -61,7 +61,8 @@ The harness runs four pairs on the same host. It alternates which build goes fir
 - `processReadySeconds` runs from immediately before process creation to the first successful local admin hello. The public app starts before the admin app. Polling adds some uncertainty.
 - `processToLastColdSeconds` runs from the same start to the last cold client closing its socket. It includes admin sign-in, status reads, connection setup and the cold burst. Check this alongside request latency to detect work shifted into preparation.
 - `fixtureReadySeconds` starts earlier and includes the CLI checks and password setup. `beforeTrafficMiB` samples the working set after preparation, before sending visitor requests.
-- Read the median, minimum and maximum for each build. `pairedDelta` summarizes the per-pair candidate minus baseline differences. Cold and warm response latency starts at the common barrier after all clients connect. At 24 samples p99 is the maximum. Compare queue wait counts together with total wait time. Timing is observational. CI enforces correctness and the existing endurance budgets.
+- Batch time starts when all clients have connected and the barrier releases them. Each client times its request from just before sending it through response validation. Request percentiles exclude the delay between the barrier release and the worker resuming. At 24 samples p99 is the maximum.
+- Read the median, minimum and maximum for each build. `pairedDelta` summarizes the per-pair candidate minus baseline differences. Compare queue wait counts together with total wait time. Timing is observational. CI enforces correctness and the existing endurance budgets.
 
 ## Rehearse an upgrade and a return to service
 
