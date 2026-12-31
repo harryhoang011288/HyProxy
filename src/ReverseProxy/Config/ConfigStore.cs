@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Logging;
 using ReverseProxy.Hosting;
+using ReverseProxy.Waf;
 
 namespace ReverseProxy.Config;
 
@@ -258,6 +259,8 @@ public sealed class ConfigStore : IDisposable
     {
         var before = _current;
         _file.RememberAsGood(after.Config);
+        // Leave the old snapshot serving while a newly enabled CRS initializes.
+        CoreRules.Prepare(after.Config, _log);
         _current = after;
         _publisher.Enqueue(before, after, where);
     }

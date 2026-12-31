@@ -6,6 +6,7 @@ using ReverseProxy.Config;
 using ReverseProxy.Proxying;
 using ReverseProxy.Tls;
 using ReverseProxy.Traffic;
+using ReverseProxy.Waf;
 
 namespace ReverseProxy.Hosting;
 
@@ -71,6 +72,8 @@ public sealed class ProxyServer : IAsyncDisposable
     {
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            CoreRules.Prepare(Store.Current.Config, _log);
             cancellationToken.ThrowIfCancellationRequested();
             SetPorts(Store.Current);
             Store.Changed += SetPorts;

@@ -17,7 +17,7 @@ internal sealed class AdvancedInspector(WafAdvancedSettings policy)
     public int Budget => policy.InspectionBytes;
     public bool ReachedThreshold(WafMatch match) => match.Score is null || match.Score >= policy.Threshold;
 
-    public WafMatch? Inspect(HttpContext context, RequestPath path, BodyInspection? body)
+    public async ValueTask<WafMatch?> InspectAsync(HttpContext context, RequestPath path, BodyInspection? body)
     {
         if (body?.Failure is { } failure)
         {
@@ -77,7 +77,7 @@ internal sealed class AdvancedInspector(WafAdvancedSettings policy)
         {
             try
             {
-                CoreRules.Evaluate(context, fields, Add);
+                await CoreRules.EvaluateAsync(context, fields, Add);
             }
             catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
             {
