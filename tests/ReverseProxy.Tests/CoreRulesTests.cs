@@ -125,6 +125,16 @@ public class CoreRulesTests
     }
 
     [Fact]
+    public async Task Engine_cancellation_without_a_visitor_abort_is_an_incomplete_inspection()
+    {
+        var error = await Assert.ThrowsAsync<CoreRules.IncompleteException>(() => CoreRules.EvaluateAsync(Request(),
+            [new("text", "SELECT title FROM books WHERE published=1")],
+            (_, _) => throw new OperationCanceledException("private-value")).AsTask());
+        Assert.Equal("engine", error.Category);
+        Assert.Null(error.InnerException);
+    }
+
+    [Fact]
     public async Task Cancellation_ends_inspection_before_emitting_a_result()
     {
         var context = Request();

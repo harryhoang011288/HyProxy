@@ -54,7 +54,8 @@ internal static class CoreRules
     {
         // A startup failure must leave the admin available. Keep the policy active so the normal
         // incomplete-inspection decision still applies to each request, including after a reload.
-        if (Required(config) && !Prepared.Value)
+        // Report only the initial attempt. Its result says nothing about later request outcomes.
+        if (!Prepared.IsValueCreated && Required(config) && !Prepared.Value)
         {
             log.LogError("Core Rule Set preparation failed. Check inspection errors before accepting traffic.");
         }
