@@ -31,13 +31,14 @@ public class HealthCheckTests
         var health = new ServerHealth(new HealthUpdater(), loggers.CreateLogger<ServerHealth>());
         var refusal = new ConnectionRefused();
         var context = new DefaultHttpContext();
+        context.Features.Set(new RequestNote(ConfigSnapshot.Create(TestProxy.Config(site))) { HealthVersion = health.Version });
         context.Features.Set<IForwarderErrorFeature>(refusal);
         void Probe(bool ok) => health.ProbingCompleted(cluster,
             [new DestinationProbingResult(server, ok ? success : null, ok ? null : refusal.Exception)]);
 
         Probe(true);
         Probe(false); // One missed check alone is tolerated.
-        Assert.Equal("up", health.StateOf(server).State);
+        Assert.Equal("up", health.StateOf(cluster, server).State);
         Assert.Empty(events.Latest);
         Probe(true);
         health.RequestProxied(context, cluster, server);
@@ -50,16 +51,92 @@ public class HealthCheckTests
         Probe(false);
         server.Health.Passive = DestinationHealth.Unknown;
         Assert.Equal(DestinationHealth.Unhealthy, server.Health.Active);
-        Assert.Equal("down", health.StateOf(server).State);
-        Assert.NotNull(health.StateOf(server).Problem);
+        Assert.Equal("down", health.StateOf(cluster, server).State);
+        Assert.NotNull(health.StateOf(cluster, server).Problem);
         Probe(false);
         Assert.Equal(AppEvents.ServerDown.Id, Assert.Single(events.Latest).Id);
 
         Probe(true);
         Probe(true);
-        Assert.Equal("up", health.StateOf(server).State);
-        Assert.Null(health.StateOf(server).Problem);
+        Assert.Equal("up", health.StateOf(cluster, server).State);
+        Assert.Null(health.StateOf(cluster, server).Problem);
         Assert.Equal([AppEvents.ServerDown.Id, AppEvents.ServerUp.Id], events.Latest.Reverse().Select(item => item.Id));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Older_attempts_cannot_reverse_a_later_outage_or_recovery(bool retryExpired)
+    {
+        var site = TestProxy.Site("intranet", "http://127.0.0.1:8080") with { HealthCheck = new() { Enabled = false } };
+        var snapshot = ConfigSnapshot.Create(TestProxy.Config(site));
+        var config = Assert.Single(snapshot.Active.Clusters);
+        using var client = new HttpMessageInvoker(new SocketsHttpHandler());
+        var cluster = new ClusterState(site.Name, new ClusterModel(config, client));
+        var (address, settings) = Assert.Single(config.Destinations!);
+        var server = new DestinationState(address, new DestinationModel(settings));
+        using var events = new EventBuffer(TimeProvider.System);
+        using var loggers = LoggerFactory.Create(logging => logging.AddProvider(events));
+        var health = new ServerHealth(new HealthUpdater(), loggers.CreateLogger<ServerHealth>());
+        var refusal = new ConnectionRefused();
+        DefaultHttpContext Attempt(bool failed = false)
+        {
+            var context = new DefaultHttpContext();
+            context.Features.Set(new RequestNote(snapshot) { HealthVersion = health.Version });
+            if (failed)
+            {
+                context.Features.Set<IForwarderErrorFeature>(refusal);
+            }
+            return context;
+        }
+
+        Assert.Equal("unknown", health.StateOf(cluster, server).State);
+        health.RequestProxied(Attempt(), cluster, server);
+        Assert.Equal("up", health.StateOf(cluster, server).State);
+        Assert.Empty(events.Latest);
+
+        var slowSuccess = Attempt();
+        health.RequestProxied(Attempt(failed: true), cluster, server);
+        if (retryExpired)
+        {
+            server.Health.Passive = DestinationHealth.Unknown;
+        }
+        health.RequestProxied(slowSuccess, cluster, server);
+        Assert.Equal("down", health.StateOf(cluster, server).State);
+        Assert.Equal(AppEvents.ServerDown.Id, Assert.Single(events.Latest).Id);
+
+        var slowFailure = Attempt(failed: true);
+        health.RequestProxied(Attempt(), cluster, server);
+        health.RequestProxied(slowFailure, cluster, server);
+        health.ProbingCompleted(cluster, [new DestinationProbingResult(server, null, refusal.Exception)]);
+        Assert.Equal("up", health.StateOf(cluster, server).State);
+        Assert.Null(health.StateOf(cluster, server).Problem);
+        Assert.Equal(retryExpired ? DestinationHealth.Unknown : DestinationHealth.Unhealthy, server.Health.Passive);
+        Assert.Equal(DestinationHealth.Unknown, server.Health.Active);
+        Assert.Equal([AppEvents.ServerDown.Id, AppEvents.ServerUp.Id], events.Latest.Reverse().Select(item => item.Id));
+
+        health.RequestProxied(Attempt(failed: true), cluster, server);
+        Assert.Equal("down", health.StateOf(cluster, server).State);
+        Assert.Equal(2, events.Latest.Count(item => item.Id == AppEvents.ServerDown.Id));
+    }
+
+    [Fact]
+    public async Task Switching_checks_off_allows_a_request_to_clear_a_failed_probe()
+    {
+        await using var backend = await TestBackend.StartAsync();
+        backend.HealthStatus = 500;
+        var site = TestProxy.Site("intranet", backend.Address) with { HealthCheck = new() { IntervalSeconds = 3600 } };
+        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig(site));
+        await Eventually.TrueAsync(() => Servers.StateOf(proxy, backend.Address) == "down");
+        using var client = proxy.Client();
+        Assert.Equal(backend.Name, await client.GetStringAsync(proxy.Url(Host), TestContext.Current.CancellationToken));
+        await proxy.LoggedAsync(row => row.Server == backend.Address);
+        Assert.Equal("down", Servers.StateOf(proxy, backend.Address));
+
+        proxy.Change(settings => settings with { Sites = [site with { HealthCheck = new() { Enabled = false } }] });
+        await Eventually.TrueAsync(() => client.GetStringAsync(proxy.Url(Host)).Result == backend.Name &&
+            Servers.StateOf(proxy, backend.Address) == "up");
+        Assert.Single(proxy.Server.Events.Latest, item => item.Id == AppEvents.ServerUp.Id);
     }
 
     private sealed class ConnectionRefused : IForwarderErrorFeature

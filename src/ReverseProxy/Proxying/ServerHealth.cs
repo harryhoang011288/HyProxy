@@ -27,6 +27,10 @@ internal sealed class ServerHealth(IDestinationHealthUpdater updater, ILogger<Se
     private readonly ConditionalWeakTable<DestinationState, Record> _records = new();
     private readonly ConditionalWeakTable<ClusterState, Lock> _updates = new();
 
+    // Take one cheap snapshot per attempt, then compare only with changes for its chosen server.
+    private long _version;
+    public long Version => Volatile.Read(ref _version);
+
     public string Name => PolicyName;
 
     /// <summary>Called after each round of checks of one site.</summary>
@@ -41,6 +45,11 @@ internal sealed class ServerHealth(IDestinationHealthUpdater updater, ILogger<Se
 
     private void ApplyProbes(ClusterState cluster, IReadOnlyList<DestinationProbingResult> probingResults)
     {
+        if (!IsChecked(cluster))
+        {
+            return; // A check that was still running when probes were switched off.
+        }
+
         var config = cluster.Model.Config;
         var requireSuccess = HealthProbe.RequireSuccess(config);
         var results = new List<NewActiveDestinationHealth>(probingResults.Count);
@@ -86,28 +95,42 @@ internal sealed class ServerHealth(IDestinationHealthUpdater updater, ILogger<Se
         {
             lock (_updates.GetOrCreateValue(cluster))
             {
+                if (RequestNote.Of(context).HealthVersion < record.LastChange)
+                {
+                    return;
+                }
+
                 updater.SetPassive(cluster, destination, DestinationHealth.Unhealthy, RetryAfter);
                 Report(cluster, destination, record, Failure.Describe(error.Exception));
             }
         }
-        else if (error is null && record.Problem is not null && !IsChecked(cluster))
+        else if (error is null && !record.Reachable && !IsChecked(cluster))
         {
             // Without regular checks, a request that gets through is the only sign that the server is back.
             lock (_updates.GetOrCreateValue(cluster))
             {
-                Report(cluster, destination, record, null);
+                if (!IsChecked(cluster) && RequestNote.Of(context).HealthVersion >= record.LastChange)
+                {
+                    // Leave YARP's cooldown alone. Its scheduled reactivation can outlive a new failure.
+                    record.Reachable = true;
+                    Report(cluster, destination, record, null);
+                }
             }
         }
     }
 
     /// <summary>What the admin page shows for one server.</summary>
-    public ServerState StateOf(DestinationState server)
+    public ServerState StateOf(ClusterState cluster, DestinationState server)
     {
-        var record = _records.GetOrCreateValue(server);
-        var problem = record.Problem;
-        var down = problem is not null || server.Health.Active == DestinationHealth.Unhealthy || server.Health.Passive == DestinationHealth.Unhealthy;
-        var known = down || server.Health.Active == DestinationHealth.Healthy;
-        return new ServerState(down ? "down" : known ? "up" : "unknown", problem, server.ConcurrentRequestCount, record.AsksForWindowsSignIn);
+        lock (_updates.GetOrCreateValue(cluster))
+        {
+            var record = _records.GetOrCreateValue(server);
+            var probes = IsChecked(cluster);
+            var down = record.Problem is not null || (probes &&
+                (server.Health.Active == DestinationHealth.Unhealthy || server.Health.Passive == DestinationHealth.Unhealthy));
+            var known = probes ? server.Health.Active == DestinationHealth.Healthy : record.Reachable;
+            return new ServerState(down ? "down" : known ? "up" : "unknown", record.Problem, server.ConcurrentRequestCount, record.AsksForWindowsSignIn);
+        }
     }
 
     /// <returns>True the first time this is noted for the server.</returns>
@@ -131,6 +154,14 @@ internal sealed class ServerHealth(IDestinationHealthUpdater updater, ILogger<Se
     private void Report(ClusterState cluster, DestinationState server, Record record, string? problem)
     {
         var wasDown = record.Problem is not null;
+        if (problem is not null)
+        {
+            record.Reachable = false;
+        }
+        if (problem is not null || wasDown)
+        {
+            record.LastChange = Interlocked.Increment(ref _version);
+        }
         record.Problem = problem;
         if (wasDown == (problem is not null))
         {
@@ -152,7 +183,9 @@ internal sealed class ServerHealth(IDestinationHealthUpdater updater, ILogger<Se
     {
         public int Failures;
         public ClusterConfig? LastProbe;
-        public volatile string? Problem;
+        public string? Problem;
+        public volatile bool Reachable;
+        public long LastChange;
         public bool AsksForWindowsSignIn;
     }
 }

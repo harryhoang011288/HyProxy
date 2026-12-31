@@ -119,7 +119,7 @@ internal sealed class ProxyApp : IAsyncDisposable
     {
         var health = _app.Services.GetRequiredService<ServerHealth>();
         return _app.Services.GetRequiredService<IProxyStateLookup>().TryGetCluster(site, out var cluster)
-            ? cluster.Destinations.ToDictionary(pair => pair.Key, pair => health.StateOf(pair.Value), StringComparer.OrdinalIgnoreCase)
+            ? cluster.Destinations.ToDictionary(pair => pair.Key, pair => health.StateOf(cluster, pair.Value), StringComparer.OrdinalIgnoreCase)
             : new Dictionary<string, ServerState>();
     }
 

@@ -414,6 +414,7 @@ List all of them in the site's settings and choose how to share the requests: ea
 
 - By default, the proxy checks one page on every enabled server every 10 seconds. Automatic checks and *Test* use the first non-wildcard site name. They use the server address instead if there is no such name or forwarding the original host is off. Status codes below 500 count as up unless you require a 200–299 response. *Test* also warns about unsupported Windows sign-in.
 - The first result after startup or a change of probe settings takes effect immediately. After that, two failed checks in a row mark a working server down. A refused connection can mark it down immediately (event 200). A failed check during that outage cannot signal recovery (event 201). If all enabled servers appear unhealthy, the proxy still tries servers allowed by the access rules.
+- With automatic checks off, the dashboard starts at *unknown*. A completed forward shows that the server is reachable, even if the application returns an error status. Only a request started after a connection failure can signal recovery. After a failure the proxy still prefers other available servers during the 10-second retry period.
 - If a server can't be reached, the request goes to another one, and the visitor only notices a short delay. If a server breaks off before it has answered, only requests that just read something are repeated, so no order is placed twice.
 - For maintenance, switch a server off in the site's settings. Requests that are already running finish normally.
 
@@ -699,7 +700,7 @@ $result | ConvertTo-Json
 
 The script checks the revision and clean working tree, validates project skills, runs the full Windows suite, rehearses rollback, and verifies that promotion rejects the unsigned test package. Retain the success record with the test logs. Its hashes identify the test build. For signed release approval use the separate checks in [Install](#install).
 
-Windows CI also runs a [paired startup comparison](tests/windows-candidate/README.md#comparing-cold-startup) against the Phase 22 package on the same runner. The candidate executable must be at most 100 MiB (104,857,600 bytes). Review `startup.json` alongside `identity.json` for process readiness, the first 24 simultaneous GETs, the equivalent warm burst and both executable and ZIP sizes.
+Windows CI also runs a [paired startup comparison](tests/windows-candidate/README.md#comparing-cold-startup) against the Phase 23 package on the same runner. The candidate executable must be at most 100 MiB (104,857,600 bytes). Review `startup.json` alongside `identity.json` for process readiness, the first 24 simultaneous GETs, the equivalent warm burst and both executable and ZIP sizes.
 
 For individual suites, run `pwsh -NoProfile -File .agents/skills/hyproxy-test/scripts/verify.ps1` with `-Suite JavaScript`, `-Suite Browser`, `-Suite PowerShell` or `-Suite DotNet -Filter 'FullyQualifiedName~RoutingTests'`. Edge exercises a temporary loopback service. The PowerShell tests simulate upgrade and rollback failures and certificate enrollment using isolated folders and test doubles. CI runs `-Suite LinuxTimeout` separately on Linux for the TCP backlog test that Windows skips.
 

@@ -33,6 +33,9 @@ internal sealed class RequestNote(ConfigSnapshot snapshot)
     /// <summary>The path as the rules see it.</summary>
     public RequestPath Path { get; set; }
 
+    /// <summary>Health changes visible when this particular forwarding attempt began.</summary>
+    public long HealthVersion { get; set; }
+
     /// <summary>The servers that the rules allow for this request, whether up or down.</summary>
     public IReadOnlyList<DestinationState> Candidates { get; set; } = [];
 

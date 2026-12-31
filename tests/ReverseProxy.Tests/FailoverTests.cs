@@ -45,6 +45,42 @@ public class FailoverTests
     }
 
     [Fact]
+    public async Task The_first_successful_fallback_restores_server_health_once_without_active_checks()
+    {
+        await using var backend = await TestBackend.StartAsync();
+        var site = TestProxy.Site("intranet", backend.Address) with { HealthCheck = NoChecks };
+        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig(site));
+        using var client = proxy.Client();
+        ServerState State() => proxy.Server.Proxy.ServersOf(site.Name)[backend.Address];
+
+        await backend.StopAsync();
+        using var failed = await client.GetAsync(proxy.Url(Host), Token);
+        Assert.Equal(HttpStatusCode.BadGateway, failed.StatusCode);
+        await proxy.LoggedAsync(row => row.Result == TrafficResult.ServerError);
+        var down = State();
+        Assert.Equal("down", down.State);
+        Assert.Equal("Connection refused: nothing is listening on that port", down.Problem);
+        Assert.Single(proxy.Server.Events.Latest, item => item.Id == AppEvents.ServerDown.Id);
+        Assert.DoesNotContain(proxy.Server.Events.Latest, item => item.Id == AppEvents.ServerUp.Id);
+
+        await backend.RestartAsync();
+        foreach (var path in new[] { "/fallback", "/again" })
+        {
+            Assert.Equal(backend.Name, await client.GetStringAsync(proxy.Url(Host, path), Token));
+            // Traffic is recorded after the passive health callback, even if the response arrived earlier.
+            var row = await proxy.LoggedAsync(record => record.Path == path);
+            Assert.Equal(TrafficResult.Forwarded, row.Result);
+            Assert.Equal(backend.Address, row.Server);
+            var recovered = State();
+            Assert.Equal("up", recovered.State);
+            Assert.Null(recovered.Problem);
+            var recovery = Assert.Single(proxy.Server.Events.Latest, item => item.Id == AppEvents.ServerUp.Id);
+            Assert.Contains(backend.Address, recovery.Message);
+        }
+        Assert.Empty(backend.Probes);
+    }
+
+    [Fact]
     public async Task Uploads_reach_the_next_server_complete()
     {
         await using var up = await TestBackend.StartAsync("up", async context =>
