@@ -95,12 +95,16 @@ internal sealed class ConfigApi(ConfigStore store, AccountApi accounts)
                 Results.UnprocessableEntity(new { Message = "Review the access changes before saving.", Review = review });
         }
 
-        if (result.Previous is not { } previous)
+        if (result.Problems.Count > 0)
         {
             return Results.BadRequest(new { Message = "Some settings need attention.", result.Problems });
         }
 
-        accounts.RecordSettingsChange(context, action, previous.Config, result.Current.Config);
+        if (result.Previous is { } previous)
+        {
+            accounts.RecordSettingsChange(context, action, previous.Config, result.Current.Config);
+        }
+
         return Response(result.Current);
     }
 

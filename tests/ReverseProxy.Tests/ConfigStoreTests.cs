@@ -9,6 +9,13 @@ namespace ReverseProxy.Tests;
 public sealed class ConfigStoreTests : IDisposable
 {
     private static readonly SiteConfig Site = new() { Name = "Intranet", Hosts = ["intranet.example.com"], Servers = [new() { Address = "http://10.0.0.11" }] };
+    private static readonly ProxyConfig WorkingSettings = new()
+    {
+        Listen = new() { HttpPort = 8060 },
+        Sites = [Site],
+        Waf = new() { Mode = WafMode.Block, BlockedPaths = ["/reports"] },
+    };
+
     private readonly TestFolder _folder = new();
     private readonly EventBuffer _events = new(TimeProvider.System);
 
@@ -319,6 +326,117 @@ public sealed class ConfigStoreTests : IDisposable
         store.Save(store.Current.Config with { Sites = [Site] }, store.Current.Version);
         Assert.Null(store.FileError);
         Assert.Contains("{ broken", Directory.GetFiles(_folder.Paths.Backups).Select(File.ReadAllText));
+    }
+
+    [Theory]
+    [InlineData("save", null)]
+    [InlineData("save", "{ broken")]
+    [InlineData("import", null)]
+    [InlineData("import", "{ broken")]
+    [InlineData("restore", null)]
+    [InlineData("restore", "{ broken")]
+    public void Replacing_missing_or_invalid_settings_keeps_the_previous_working_version(string operation, string? damaged)
+    {
+        ConfigSnapshot before;
+        using (var store = Open())
+        {
+            var original = store.Current;
+            before = store.Save(WorkingSettings, original.Version).Current;
+            var backup = Assert.Single(store.History());
+            ReplaceLocalFile(damaged);
+
+            // Repair before the next poll, when the store still remembers the old file.
+            var result = operation switch
+            {
+                "save" => store.Save(original.Config, before.Version),
+                "import" => store.Import("{}", before.Version),
+                "restore" => store.Restore(backup.Id, before.Version),
+                _ => throw new ArgumentOutOfRangeException(nameof(operation)),
+            };
+            Assert.False(result.Outdated);
+            Assert.Empty(result.Problems);
+            Assert.Equal(original.Version, result.Current.Version);
+            Assert.Null(store.FileError);
+        }
+
+        AssertRepairCanBeRolledBack(before, damaged);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("{ broken", true)]
+    [InlineData("{ broken", false)]
+    [InlineData("""{"listen":{"httpPort":8070}}""", false)]
+    public void A_follower_rebuilding_its_cache_keeps_the_last_working_local_version(string? localEdit, bool beforeRestart)
+    {
+        using var shared = new TestFolder();
+        var log = NullLogger<ConfigStore>.Instance;
+        using var replica = new ConfigSync("follower", shared.Path, log);
+        File.WriteAllBytes(_folder.Paths.Config, ConfigJson.Write(WorkingSettings));
+        ConfigSnapshot before;
+        using (var follower = new ConfigStore(_folder.Paths, log, replica))
+        {
+            before = follower.Current;
+        }
+
+        if (beforeRestart) ReplaceLocalFile(localEdit);
+        using (var restarted = new ConfigStore(_folder.Paths, log, replica))
+        {
+            if (beforeRestart) Assert.NotNull(restarted.FileError);
+            else ReplaceLocalFile(localEdit);
+            Assert.Equal(before.Version, restarted.Current.Version);
+            Assert.True(restarted.ApplyShared("""{"listen":{"httpPort":8050}}"""u8.ToArray()));
+            Assert.Null(restarted.FileError);
+            Assert.Equal(8060, restarted.Current.Config.Listen.HttpPort);
+            Assert.Null(restarted.Current.Config.Waf);
+        }
+
+        // Leave follower mode before restoring a machine-local backup.
+        AssertRepairCanBeRolledBack(before, localEdit);
+    }
+
+    private void ReplaceLocalFile(string? contents)
+    {
+        if (contents is null) File.Delete(_folder.Paths.Config);
+        else Edit(contents);
+    }
+
+    private void AssertRepairCanBeRolledBack(ConfigSnapshot before, string? localEdit)
+    {
+        Assert.Equal(File.ReadAllBytes(_folder.Paths.Config), File.ReadAllBytes(_folder.Paths.LastGoodConfig));
+        using var reopened = Open();
+        Assert.Null(reopened.FileError);
+        Assert.NotEqual(before.Version, reopened.Current.Version);
+        var history = reopened.History();
+        Assert.NotEmpty(history);
+        if (localEdit is not null)
+        {
+            Assert.Contains(localEdit, history.Select(entry => File.ReadAllText(Path.Combine(_folder.Paths.Backups, entry.Id))));
+        }
+
+        var restored = reopened.Restore(history[0].Id, reopened.Current.Version);
+        Assert.False(restored.Outdated);
+        Assert.Empty(restored.Problems);
+        Assert.Equal(before.Version, restored.Current.Version);
+        Assert.Equal(8060, restored.Current.Config.Listen.HttpPort);
+        Assert.Equal(WafMode.Block, restored.Current.Config.Waf!.Mode);
+    }
+
+    [Fact]
+    public void Repair_stops_before_overwriting_the_safety_copy_if_the_backup_cannot_be_written()
+    {
+        File.WriteAllBytes(_folder.Paths.Config, ConfigJson.Write(WorkingSettings));
+        using var store = Open();
+        var before = store.Current;
+        var safetyCopy = File.ReadAllBytes(_folder.Paths.LastGoodConfig);
+        File.Delete(_folder.Paths.Config);
+        File.WriteAllText(_folder.Paths.Backups, "A file prevents creation of the backup directory.");
+
+        Assert.ThrowsAny<IOException>(() => store.Save(new ProxyConfig(), before.Version));
+        Assert.Same(before, store.Current);
+        Assert.False(File.Exists(_folder.Paths.Config));
+        Assert.Equal(safetyCopy, File.ReadAllBytes(_folder.Paths.LastGoodConfig));
+        Assert.NotNull(store.FileError);
     }
 
     [Fact]

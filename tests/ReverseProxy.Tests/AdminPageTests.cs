@@ -303,6 +303,13 @@ public class AdminPageTests
         var preview = await PostAsync(browser, "/api/test-access", new { client = "127.0.0.1", url = "http://docs.example.com/" });
         Assert.Contains("does not evaluate the WAF", (string?)preview["message"]);
         var entries = (await GetAsync(browser, "/api/accounts"))["audit"]!["items"]!.AsArray();
+        var active = proxy.Server.Store.Current;
+        using var unchanged = await browser.PutAsJsonAsync("/api/config",
+            new { config = active.Config, basedOn = active.Version }, ConfigJson.Options, Token);
+        unchanged.EnsureSuccessStatusCode();
+        Assert.Same(active, proxy.Server.Store.Current);
+        var audit = (await GetAsync(browser, "/api/accounts"))["audit"]!["items"]!;
+        Assert.True(JsonNode.DeepEquals(entries, audit));
         var committed = Assert.Single(entries, item => item!["wafChanges"] is not null);
         Assert.Equal("Saved settings", (string?)committed!["action"]);
         Assert.Contains(committed["wafChanges"]!.AsArray(), row => (string?)row!["name"] == "Global WAF");

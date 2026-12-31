@@ -195,13 +195,20 @@ public sealed class ConfigStore : IDisposable
                 }
 
                 var previous = _current;
+                // Keep the active route generation and per-policy state on a clean, identical save.
+                // A missing or damaged file still needs an explicit repair, even at the same version.
+                if (after.Version == previous.Version && _fileError is null)
+                {
+                    return new SaveResult(previous, false, []);
+                }
+
                 if (!Write(after, where))
                 {
                     Reconcile(_file.Read());
                     return new SaveResult(_current, Outdated: true, []);
                 }
 
-                return new SaveResult(after, Outdated: false, []) { Previous = previous };
+                return new SaveResult(_current, Outdated: false, []) { Previous = previous };
             }
         }
         finally
@@ -218,13 +225,30 @@ public sealed class ConfigStore : IDisposable
             _history.Add(_seen);
         }
 
+        // The only working copy may be the safety file that Commit is about to replace.
+        // On a follower the disk cache can also contain a valid but unrelated local edit.
+        var changed = after.Version != _current.Version;
+        if (changed && (_seen is null || _fileError is not null ||
+            (_sync.IsFollower && (!ConfigSnapshot.TryRead(_seen, out var disk, out _) || disk.Version != _current.Version))))
+        {
+            _history.Add(ConfigJson.Write(_current.Config));
+        }
+
         if (!_file.Replace(_seen, bytes))
         {
             return false;
         }
 
         _seen = bytes;
-        Commit(after, where);
+        if (changed)
+        {
+            Commit(after, where);
+        }
+        else
+        {
+            _file.RememberAsGood(_current.Config);
+        }
+
         // Only resume publication once the repaired snapshot is visible.
         _fileError = null;
         return true;
