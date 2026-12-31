@@ -1,21 +1,14 @@
 """Short synthetic Block-mode measurements against a private loopback fixture only."""
-import argparse
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
 import csv
-from http.client import HTTPConnection
-from pathlib import Path
 import re
-import sys
-import threading
 import time
 
 import psutil
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'windows-pilot'))
+from measurement import arguments, measure
 from loopback import LOOP, Pilot, as_json, headers, require
-from performance import BODY, cpu, quantile, rss
+from performance import BODY, quantile, rss
 
 SITE = 'Capacity'
 LIMIT = 65536
@@ -55,42 +48,20 @@ def batch(app, proc, name, clients, rounds, requests, totals, config):
     before = app.origin.count
     versions = [config['version']]
 
-    def begin():
-        # Timestamp before releasing any client, after all sockets are connected.
-        nonlocal start, peak, used
-        peak, used = rss(proc), cpu(proc)
-        start = time.perf_counter()
-
-    start = peak = used = 0
-    gate = threading.Barrier(clients + 1, action=begin, timeout=60)
-
-    def worker(index):
+    def run(client, index):
         samples = []
-        with closing(HTTPConnection(LOOP, app.port, timeout=60)) as client:
-            client.connect()
-            gate.wait()
-            for i in range(rounds):
-                if name == 'reload' and index == 0 and i == rounds // 4:
-                    # One writer changes only the response marker while other clients continue.
-                    config['config']['sites'][0]['responseHeaders'] = {'X-Generation': '1'}
-                    updated = app.api('config', dict(config=config['config'], basedOn=versions[0]), 'PUT')
-                    versions.append(updated['version'])
-                start = time.perf_counter()
-                outcome, generation = visit(client, requests[(i + index) % len(requests)])
-                samples.append((outcome, generation, (time.perf_counter() - start) * 1000))
-        return samples, time.perf_counter()
+        for i in range(rounds):
+            if name == 'reload' and index == 0 and i == rounds // 4:
+                # One writer changes only the response marker while other clients continue.
+                config['config']['sites'][0]['responseHeaders'] = {'X-Generation': '1'}
+                updated = app.api('config', dict(config=config['config'], basedOn=versions[0]), 'PUT')
+                versions.append(updated['version'])
+            start = time.perf_counter()
+            outcome, generation = visit(client, requests[(i + index) % len(requests)])
+            samples.append((outcome, generation, (time.perf_counter() - start) * 1000))
+        return samples
 
-    with ThreadPoolExecutor(max_workers=clients) as pool:
-        jobs = [pool.submit(worker, i) for i in range(clients)]
-        gate.wait()
-        while not all(job.done() for job in jobs):
-            peak = max(peak, rss(proc))
-            time.sleep(.01)
-        peak = max(peak, rss(proc))
-        elapsed = max(job.result()[1] for job in jobs) - start
-        cost = cpu(proc) - used
-        samples = [s for job in jobs for s in job.result()[0]]
-
+    samples, elapsed, cost, peak = measure(app, proc, clients, run)
     counts = Counter(outcome for outcome, _, _ in samples)
     times = [ms for _, _, ms in samples]
     ok = [ms for _, generation, ms in samples if generation is not None]
@@ -144,15 +115,7 @@ def check_csv(app, totals):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--proxy', type=Path, required=True)
-    parser.add_argument('--version', required=True)
-    parser.add_argument('--output', type=Path, required=True)
-    args = parser.parse_args()
-    require(args.proxy.is_absolute() and args.proxy.suffix.lower() in ('.dll', '.exe')
-            and args.proxy.is_file(), 'Expected an absolute candidate executable or DLL path')
-    require(re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', args.version), 'Expected numeric CLI version')
-    require(args.output.suffix.lower() == '.json' and not args.output.exists(), 'Expected a new JSON file')
+    args = arguments(__doc__)
     policy = dict(mode='block', advanced=dict(coreRuleSet=True, inspectionBytes=LIMIT))
     with Pilot(args.proxy, {SITE: policy}, csv=True, expected_version=args.version) as app:
         config = app.api('config')
