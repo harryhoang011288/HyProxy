@@ -48,13 +48,22 @@ internal sealed class ConfigHistory(AppPaths paths, ILogger log)
             next = previous[0].Created.AddTicks(1);
         }
 
+        // A crash or a locked file can leave all or part of the last attempt. Reuse only an
+        // exact match at the front of the history, with the working copy newer than the disk copy.
+        bool Matches(int index, byte[] bytes) =>
+            previous.Count > index && previous[index].Bytes == bytes.Length &&
+            ConfigFile.WhenFree(() => File.ReadAllBytes(Path.Combine(paths.Backups, previous[index].Id)))
+                .AsSpan().SequenceEqual(bytes);
+        var haveWorking = working is not null && Matches(0, working) && (disk is null || Matches(1, disk));
+        var haveDisk = disk is not null && (haveWorking || Matches(0, disk));
+
         // Keep all rollback points until the checked rename succeeds, including over file-lock retries.
         var added = new List<string>(2);
         var replaced = false;
         try
         {
-            if (disk is not null) Save(disk);
-            if (working is not null) Save(working);
+            if (disk is not null && !haveDisk) Save(disk);
+            if (working is not null && !haveWorking) Save(working);
             replaced = replace();
             return replaced;
         }
@@ -66,7 +75,11 @@ internal sealed class ConfigHistory(AppPaths paths, ILogger log)
             }
             else
             {
-                foreach (var id in added) Remove(id);
+                // Remove newest first so a partially cleaned pair can still be reused on retry.
+                for (var i = added.Count - 1; i >= 0; i--)
+                {
+                    if (!Remove(added[i])) break;
+                }
             }
         }
 
@@ -79,16 +92,21 @@ internal sealed class ConfigHistory(AppPaths paths, ILogger log)
         }
     }
 
-    private void Remove(string id)
+    private bool Remove(string id)
     {
         try
         {
-            File.Delete(Path.Combine(paths.Backups, id));
+            return ConfigFile.WhenFree(() =>
+            {
+                File.Delete(Path.Combine(paths.Backups, id));
+                return true;
+            });
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Never mask a failed save or report that an already committed replacement failed.
             log.LogWarning("Could not remove settings backup {Backup}: {Problem}", id, ex.Message);
+            return false;
         }
     }
 

@@ -499,6 +499,39 @@ public sealed class ConfigStoreTests : IDisposable
         Assert.Equal(before.Version, restored.Current.Version);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void A_retry_reuses_the_exact_backups_left_by_an_interruption(bool repair, bool bothSaved)
+    {
+        using var store = Open();
+        for (var day = 1; day <= 20; day++)
+        {
+            store.Save(store.Current.Config with { Log = new() { KeepDays = day } }, store.Current.Version);
+        }
+        var original = store.History();
+        var working = store.Export();
+        var disk = repair ? "{ broken"u8.ToArray() : working;
+        // Simulate a process stop after the backup rename but before replacing config.json.
+        var time = original[0].Created.AddSeconds(1);
+        var pending = time.ToString("'config-'yyyyMMdd-HHmmss-fffffff'.json'", System.Globalization.CultureInfo.InvariantCulture);
+        File.WriteAllBytes(Path.Combine(_folder.Paths.Backups, pending), disk);
+        if (bothSaved)
+        {
+            var second = time.AddTicks(1).ToString("'config-'yyyyMMdd-HHmmss-fffffff'.json'", System.Globalization.CultureInfo.InvariantCulture);
+            File.WriteAllBytes(Path.Combine(_folder.Paths.Backups, second), working);
+        }
+
+        var restarted = new ConfigHistory(_folder.Paths, NullLogger.Instance);
+        Assert.True(restarted.BackUpAndReplace(disk, repair ? working : null, () => true));
+        var history = restarted.List();
+        var slots = repair ? 2 : 1;
+        Assert.Equal(pending, history[slots - 1].Id);
+        Assert.Equal(working, restarted.Read(history[0].Id));
+        Assert.Equal(original.Take(20 - slots), history.Skip(slots));
+    }
+
     [Fact]
     public void A_conflict_removes_only_the_backups_for_the_abandoned_repair()
     {
