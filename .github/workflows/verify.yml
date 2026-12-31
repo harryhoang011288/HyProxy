@@ -26,10 +26,10 @@ jobs:
           ref: d868d50d1b22c236018b3c3433b2aeb6d9086b68
           path: obj/recovery-source
           persist-credentials: false
-      - name: Check out the Phase 18 startup baseline
+      - name: Check out the Phase 19 startup and size baseline
         uses: actions/checkout@v7
         with:
-          ref: cd923598c88b9630efbebb415fb64674e73a5c92
+          ref: ec2d0a17e4a51a5a1a1a33a21225d3270ec47a50
           path: obj/startup-source
           persist-credentials: false
       - name: Install test dependencies
@@ -71,7 +71,7 @@ jobs:
           }
           # Preserve the older rollback target. Measure startup against a separate same-version build.
           $baselineRevision = git -C obj/startup-source rev-parse HEAD
-          if ($LASTEXITCODE -ne 0 -or $baselineRevision -ne 'cd923598c88b9630efbebb415fb64674e73a5c92') { throw 'Unexpected startup baseline revision.' }
+          if ($LASTEXITCODE -ne 0 -or $baselineRevision -ne 'ec2d0a17e4a51a5a1a1a33a21225d3270ec47a50') { throw 'Unexpected startup baseline revision.' }
           $baseline = & ./obj/startup-source/.agents/skills/hyproxy-release/scripts/package.ps1 -ExpectedVersion '1.1.0'
           if ($baseline.Sdk -cne $result.Sdk) { throw 'Startup baseline used a different SDK.' }
           $candidate.StartupBaseline = @{
@@ -85,8 +85,22 @@ jobs:
             SignerSha256 = $null
           }
           & ./tests/windows-candidate/Invoke-Candidate.ps1 @candidate
+          $identity = Get-Content -LiteralPath (Join-Path $candidate.Results 'identity.json') -Raw | ConvertFrom-Json
+          $phase19 = $identity.StartupBaseline
+          if ($identity.Revision -ne $result.Revision -or $phase19.Revision -ne $baselineRevision) { throw 'Unexpected package identities.' }
+          "### Verified package sizes" >> $env:GITHUB_STEP_SUMMARY
+          "| File | Phase 19 bytes | Candidate bytes | Change in bytes |" >> $env:GITHUB_STEP_SUMMARY
+          "| --- | ---: | ---: | ---: |" >> $env:GITHUB_STEP_SUMMARY
+          $files = [ordered]@{ ExecutableBytes = 'ReverseProxy.exe'; ArchiveBytes = 'ZIP' }
+          foreach ($field in $files.Keys) {
+            $before = [long]$phase19.$field
+            $after = [long]$identity.$field
+            if ($before -le 0 -or $after -le 0) { throw "Missing verified $field." }
+            "| $($files[$field]) | $before | $after | $($after - $before) |" >> $env:GITHUB_STEP_SUMMARY
+          }
+          "" >> $env:GITHUB_STEP_SUMMARY
           $summary = (Get-Content -LiteralPath (Join-Path $candidate.Results 'startup.json') -Raw | ConvertFrom-Json).summary
-          "### Startup vs Phase 18 on this runner" >> $env:GITHUB_STEP_SUMMARY
+          "### Startup vs Phase 19 on this runner" >> $env:GITHUB_STEP_SUMMARY
           "| Median of four trials | Baseline | Candidate | Median paired change |" >> $env:GITHUB_STEP_SUMMARY
           "| --- | ---: | ---: | ---: |" >> $env:GITHUB_STEP_SUMMARY
           foreach ($metric in 'processReadySeconds','processToLastColdSeconds','coldMedianMs','warmMedianMs','beforeTrafficMiB') {
@@ -100,6 +114,14 @@ jobs:
           path: ${{ runner.temp }}/hyproxy-evidence/*.json
           if-no-files-found: error
           retention-days: 14
+      - name: Check executable size against Phase 19
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP 'hyproxy-evidence/identity.json'
+          $identity = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+          if ([long]$identity.ExecutableBytes -ge [long]$identity.StartupBaseline.ExecutableBytes) {
+            throw 'The candidate ReverseProxy.exe must be smaller than the Phase 19 build.'
+          }
 
   linux-connect-timeout:
     runs-on: ubuntu-latest

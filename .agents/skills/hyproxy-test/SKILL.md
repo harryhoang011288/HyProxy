@@ -45,6 +45,8 @@ For sustained reload checks, `FullyQualifiedName~TrafficReloadTests` selects bot
 
 For startup changes, [compare the two builds](../../../tests/windows-candidate/README.md#comparing-cold-startup) with `python -B tests/windows-candidate/startup.py --baseline "$before" --proxy "$after" --version 1.1.0 --output startup.json`. Use trusted absolute paths and a new report file. Verify both digests and all four alternating pairs. Compare process readiness, launch through the cold burst, queue waits, working set and warm latency on the same runner. Keep the normal capacity trials and historical pilot separate.
 
+For package size changes, run the Installer suite including the PowerShell 7 bundle checks. Check the Windows CI summary against `ExecutableBytes` and `ArchiveBytes` in `identity.json` and its `StartupBaseline` record. The candidate executable must be smaller than the pinned Phase 19 build. Report the ZIP size change separately. The standalone timing command measures startup only.
+
 For [Windows endurance](../../../tests/windows-candidate/README.md#windows-endurance-checks), check `capacity.json` and the four additional process trials in `endurance.json` individually. Compare both 24-client GET batches under `matchedBursts` on the same process. Require 48 forwards, inspections and CSV rows. Read queue wait deltas per burst and peak values over the process lifetime. Reconcile sustained dispatches and WAF completions, collection counts, idle memory, queue pressure and latency. Check `HttpsEndurance` separately in `staging.json`. This pinned-certificate source test uses a temporary user certificate. Keep the default short regression in the suite.
 
 ## Verify platform coverage
