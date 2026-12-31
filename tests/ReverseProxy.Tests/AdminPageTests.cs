@@ -456,6 +456,86 @@ public class AdminPageTests
     }
 
     [Fact]
+    public async Task Combined_choices_cannot_be_saved_imported_or_restored()
+    {
+        var site = TestProxy.Site("portal", "http://127.0.0.1:18080") with { HealthCheck = new() { Enabled = false } };
+        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig(site) with
+        {
+            Rules = [new() { Name = "Office" }],
+        });
+        using var browser = await SignInAsync(proxy);
+        var store = proxy.Server.Store;
+        var before = store.Current;
+        var basedOn = before.Version;
+        var audit = (await GetAsync(browser, "/api/accounts"))["audit"]!["items"];
+        const string id = "config-20251201-153030-125.json";
+        var backups = Directory.CreateDirectory(proxy.Server.Paths.Backups);
+        foreach (var (section, field, value) in new[]
+        {
+            ("rules", "action", "block,allow"),
+            ("sites", "loadBalancing", "leastBusy,firstAvailable"),
+        })
+        {
+            var config = await GetAsync(browser, "/api/config/export");
+            config[section]![0]![field] = value;
+            using var save = await browser.PutAsJsonAsync("/api/config", new { config, basedOn }, Token);
+            Assert.Equal(HttpStatusCode.BadRequest, save.StatusCode);
+
+            var json = config.ToJsonString();
+            await File.WriteAllTextAsync(Path.Combine(backups.FullName, id), json, Token);
+            foreach (var suffix in new[] { "/preview", "" })
+            {
+                using var import = await browser.PostAsJsonAsync("/api/config/import" + suffix, new { json, basedOn }, Token);
+                using var restore = await browser.PostAsJsonAsync("/api/config/restore" + suffix, new { id, basedOn }, Token);
+                Assert.Equal(HttpStatusCode.BadRequest, import.StatusCode);
+                Assert.Equal(HttpStatusCode.BadRequest, restore.StatusCode);
+                Assert.Contains($"{section}[0].{field}", await import.Content.ReadAsStringAsync(Token));
+                Assert.Contains($"{section}[0].{field}", await restore.Content.ReadAsStringAsync(Token));
+            }
+            Assert.Same(before, store.Current);
+            Assert.Equal(id, Assert.Single(store.History()).Id);
+        }
+
+        Assert.True(JsonNode.DeepEquals(audit, (await GetAsync(browser, "/api/accounts"))["audit"]!["items"]));
+    }
+
+    [Fact]
+    public async Task A_comma_in_one_path_is_reviewed_as_a_change_from_two_paths_on_import_and_restore()
+    {
+        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig() with
+        {
+            Rules = [new() { Name = "Monthly reports", Paths = ["/reports", "/archive"] }],
+        });
+        using var browser = await SignInAsync(proxy);
+        var store = proxy.Server.Store;
+        var before = store.Current;
+        var replacement = await GetAsync(browser, "/api/config/export");
+        replacement["rules"]![0]!["paths"] = new JsonArray("/reports, /archive");
+        var import = new { json = replacement.ToJsonString(), basedOn = before.Version };
+        var review = await PostAsync(browser, "/api/config/import/preview", import);
+        var row = Assert.Single(review["changes"]!.AsArray())!;
+        Assert.Equal("Access rule 1", (string?)row["name"]);
+        Assert.Contains("Paths \"/reports\", \"/archive\"", (string?)row["before"]);
+        Assert.Contains("Paths \"/reports, /archive\"", (string?)row["after"]);
+        using var unconfirmed = await browser.PostAsJsonAsync("/api/config/import", import, Token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, unconfirmed.StatusCode);
+        Assert.Same(before, store.Current);
+        Assert.Empty(store.History());
+
+        using var confirmed = await browser.PostAsJsonAsync("/api/config/import",
+            new { import.json, import.basedOn, reviewedVersion = (string?)review["reviewedVersion"] }, Token);
+        confirmed.EnsureSuccessStatusCode();
+        var restore = new { id = Assert.Single(store.History()).Id, basedOn = store.Current.Version };
+        var reverse = await PostAsync(browser, "/api/config/restore/preview", restore);
+        var reversed = Assert.Single(reverse["changes"]!.AsArray())!;
+        Assert.Equal((string?)row["after"], (string?)reversed["before"]);
+        Assert.Equal((string?)row["before"], (string?)reversed["after"]);
+        using var pending = await browser.PostAsJsonAsync("/api/config/restore", restore, Token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, pending.StatusCode);
+        Assert.Equal(["/reports, /archive"], Assert.Single(store.Current.Config.Rules).Paths);
+    }
+
+    [Fact]
     public async Task Settings_can_be_changed_and_problems_name_their_field()
     {
         await using var backend = await TestBackend.StartAsync();

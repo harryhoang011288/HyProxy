@@ -3,8 +3,8 @@ import { h, fill, icon, iconButton, drawWhenChanged, formatTime } from './dom.js
 import { countryCodes, countryLabel, countryPicker, countrySettings, getCountries, trustedWarning } from './countries.js';
 import { countryGroupsPanel } from './country-groups.js';
 import { ask, busy, Form, lines, openEditor, readLines, saving, toast } from './form.js';
-import { call } from './api.js';
-import { remember, save, state } from './state.js';
+import { call, sessionSignal } from './api.js';
+import { refresh, remember, save, state } from './state.js';
 
 export const title = 'Access';
 
@@ -61,9 +61,9 @@ export function open(page) {
 
   const drawRules = drawWhenChanged(items => fill(rules, items.length === 0
     ? h('li', { class: 'empty' }, 'No rules yet.')
-    : items.map((rule, index) => describe(rule, index, items.length))));
+    : items.map((rule, index) => describe(rule, index, items.length, update))));
 
-  return () => {
+  function update() {
     drawAllowed(state.config.allowedClients);
     const filteredSites = state.config.sites.filter(site => site.requireTrustedCountry).map(site => site.name);
     drawCountries([state.config.requireTrustedCountry, countryCodes(state.config, state.config.countryGroups),
@@ -72,7 +72,8 @@ export function open(page) {
     drawRefused(state.live.refused);
     drawRules(state.config.rules);
     preview.versionChanged(state.version);
-  };
+  }
+  return update;
 }
 
 function siteLists(config) {
@@ -146,9 +147,30 @@ async function saveOrSay(change, isSame) {
   }
 }
 
-function describe(rule, index, total) {
+function describe(rule, index, total, update) {
   const isSame = remember(config => config.rules);
   const move = to => saveOrSay(config => config.rules.splice(to, 0, ...config.rules.splice(index, 1)), isSame);
+  async function toggle({ target }) {
+    const session = sessionSignal();
+    const enabled = target.checked;
+    try {
+      await busy(target, () => save(config => { config.rules[index].enabled = enabled; }, isSame));
+    } catch (error) {
+      if (session.aborted || !target.isConnected) return;
+      // Unchanged rules won't redraw, so undo the browser toggle explicitly.
+      target.checked = rule.enabled;
+      toast(error.problems?.[0]?.message ?? error.message);
+      update(); // A conflict may already have loaded different rules.
+      if (error.status === 0 || error.status === 200 || error.status >= 500) {
+        // A lost response can hide a successful commit. Read it back without replaying the write.
+        try {
+          if (await refresh() && !session.aborted && target.isConnected) update();
+        } catch {
+          // Regular polling will report the connection problem and try again.
+        }
+      }
+    }
+  }
   const conditions = [
     [rule.clients, 'client', 'clients'],
     [rule.sites, 'site', 'sites'],
@@ -160,7 +182,7 @@ function describe(rule, index, total) {
     h('span', { class: 'with-icon action' }, icon(rule.action === 'block' ? 'blocked' : 'ok'), rule.action === 'block' ? 'Block' : 'Allow'),
     h('div', { class: 'what' }, h('h3', {}, rule.name), h('div', { class: 'quiet-text' }, conditions.length === 0 ? 'Everything' : capital(conditions.join('; ')))),
     h('div', { class: 'buttons' },
-      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: rule.enabled, onchange: event => saveOrSay(config => { config.rules[index].enabled = event.target.checked; }, isSame) }), 'On'),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: rule.enabled, onchange: toggle }), 'On'),
       iconButton('up', `Move ${rule.name} up`, () => move(index - 1), index === 0),
       iconButton('down', `Move ${rule.name} down`, () => move(index + 1), index === total - 1),
       h('button', { type: 'button', 'aria-label': `Edit ${rule.name}`, onclick: () => edit(index) }, 'Edit'),
@@ -196,7 +218,7 @@ function edit(index) {
 
     read = () => ({
       ...rule, name: name.value, action: block.checked ? 'block' : 'allow',
-      clients: readLines(clients), paths: readLines(paths), sites: sites.read(), servers: servers.read(),
+      clients: readLines(clients), paths: readLines(paths, '\n'), sites: sites.read(), servers: servers.read(),
     });
 
     return [
@@ -207,7 +229,7 @@ function edit(index) {
       h('p', { class: 'quiet-text' }, 'The rule applies when everything you fill in here matches. What you leave empty matches everything.'),
       form.field('clients', 'Clients', clients, 'One per line: 10.0.0.25, 10.0.0.0/8 or 10.0.0.10-10.0.0.50'),
       sites.element,
-      form.field('paths', 'Paths', paths, 'One per line. /admin covers that folder and everything in it. * stands for anything, as in *.bak'),
+      form.field('paths', 'Paths', paths, 'One per line. Commas and semicolons are part of the path. /admin covers that folder and everything in it. * stands for anything, as in *.bak'),
       servers.element,
     ];
   }, () => {

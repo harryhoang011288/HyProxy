@@ -20,8 +20,27 @@ public static class ConfigJson
         RespectNullableAnnotations = true,
         NumberHandling = JsonNumberHandling.Strict,
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false) },
+        Converters =
+        {
+            new SingleChoiceConverter<RuleAction>("Choose one rule action (block or allow)."),
+            new SingleChoiceConverter<LoadBalancing>("Choose one load balancing policy (roundRobin, leastBusy or firstAvailable)."),
+            new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false),
+        },
     };
+
+    // JsonStringEnumConverter combines comma-separated names even for enums without [Flags].
+    private sealed class SingleChoiceConverter<T>(string error) : JsonConverter<T> where T : struct, Enum
+    {
+        private static readonly Dictionary<string, T> Choices =
+            Enum.GetValues<T>().ToDictionary(value => value.ToString(), StringComparer.OrdinalIgnoreCase);
+
+        public override T Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            reader.TokenType == JsonTokenType.String && Choices.TryGetValue(reader.GetString()!.Trim(), out var value)
+                ? value : throw new JsonException(error);
+
+        public override void Write(Utf8JsonWriter writer, T value, JsonSerializerOptions options) =>
+            writer.WriteStringValue(JsonNamingPolicy.CamelCase.ConvertName(Enum.GetName(value) ?? throw new JsonException(error)));
+    }
 
     /// <summary>Reads a config, or explains in one sentence why it can't be read.</summary>
     public static bool TryRead(ReadOnlySpan<byte> json, out ProxyConfig config, out string error)

@@ -72,6 +72,66 @@ public sealed class AdvancedWafTests
         Assert.Equal(0, entry.Blocks);
     }
 
+    [Fact]
+    public async Task A_delayed_body_detection_and_a_site_override_are_counted_against_their_own_versions()
+    {
+        var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var backend = await TestBackend.StartAsync(handler: async context =>
+        {
+            await context.Request.Body.CopyToAsync(Stream.Null, context.RequestAborted);
+            received.TrySetResult();
+            await release.Task.WaitAsync(context.RequestAborted);
+            context.Response.StatusCode = 403;
+        });
+        var site = TestProxy.Site("intranet", backend.Address) with { HealthCheck = new() { Enabled = false } };
+        var inherited = new WafSettings { Mode = WafMode.Detect, Advanced = Policy with { Threshold = 3 } };
+        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig(site) with { Waf = inherited });
+        using var client = proxy.Client();
+        var monitor = proxy.Server.Monitor;
+        var original = proxy.Server.Store.Current.Version;
+        async Task SubmitAsync()
+        {
+            using var body = new StringContent("""{"flag":"private-preview"}""", Encoding.UTF8, "application/json");
+            using var response = await client.PostAsync(proxy.Url(Host), body, Token);
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        }
+
+        // Detection scores the body after forwarding. The second request completes first.
+        var pending = SubmitAsync();
+        string changed;
+        try
+        {
+            await received.Task.WaitAsync(TimeSpan.FromSeconds(10), Token);
+            var trial = site with { Waf = inherited with { Mode = WafMode.Block } };
+            proxy.Change(current => current with { Sites = [trial] });
+            changed = proxy.Server.Store.Current.Version;
+            await SubmitAsync();
+            var denied = await proxy.LoggedAsync(row => row.DenialReason == TrafficDenial.Waf);
+            Assert.Equal(changed, denied.WafVersion);
+            Assert.Single(backend.Requests);
+            Assert.Equal(new WafReportEntry("intranet", "custom.Preview", 0, 1), Assert.Single(monitor.SecurityReport().Entries));
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await pending;
+        var held = await proxy.LoggedAsync(row => row.Result == TrafficResult.Forwarded);
+        Assert.Equal(original, held.WafVersion);
+        proxy.Change(current => current with { Sites = [site] });
+        Assert.Equal(original, proxy.Server.Store.Current.Version);
+        await SubmitAsync();
+        await proxy.LoggedAsync(row => row.Id > held.Id);
+        Assert.Equal(2, backend.Requests.Count);
+        Assert.Equal(new WafReportEntry("intranet", "custom.Preview", 2, 1), Assert.Single(monitor.SecurityReport().Entries));
+        var groups = monitor.TuningReport().Entries;
+        Assert.Equal(2, groups.Count);
+        Assert.Contains(new WafTuningEntry(original, "intranet", "custom.Preview", 3, null, 0, 2, 0), groups);
+        Assert.Contains(new WafTuningEntry(changed, "intranet", "custom.Preview", 3, null, 0, 0, 1), groups);
+    }
+
     [Theory]
     [InlineData(WafMode.Detect, 6, false)]
     [InlineData(WafMode.Detect, 7, false)]

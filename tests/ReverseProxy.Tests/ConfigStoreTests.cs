@@ -455,6 +455,106 @@ public sealed class ConfigStoreTests : IDisposable
     }
 
     [Fact]
+    public void Failed_follower_writes_preserve_all_rollback_points_across_retries_and_restart()
+    {
+        using var shared = new TestFolder();
+        IReadOnlyList<ConfigBackup> history;
+        ConfigSnapshot before;
+        using (var store = Open())
+        {
+            for (var day = 1; day <= 20; day++)
+            {
+                store.Save(store.Current.Config with { Log = new() { KeepDays = day } }, store.Current.Version);
+            }
+            history = store.History();
+            Assert.Equal(20, history.Count);
+            before = store.Current;
+        }
+
+        var blocked = Directory.CreateDirectory(_folder.Paths.Config + ".new");
+        File.WriteAllText(Path.Combine(shared.Path, "hyproxy.settings.json"), """{"log":{"keepDays":21}}""");
+        var log = NullLogger<ConfigStore>.Instance;
+        for (var start = 0; start < 2; start++)
+        {
+            using var replica = new ConfigSync("follower", shared.Path, log);
+            using var follower = new ConfigStore(_folder.Paths, log, replica);
+            for (var attempt = 0; attempt < 10; attempt++)
+            {
+                replica.Check(follower, CancellationToken.None);
+                Assert.NotNull(replica.Status.Problem);
+                Assert.Equal(before.Version, follower.Current.Version);
+                Assert.Equal(history, follower.History());
+            }
+
+            if (start == 0) continue;
+            blocked.Delete();
+            replica.Check(follower, CancellationToken.None);
+            Assert.Null(replica.Status.Problem);
+            Assert.Equal(21, follower.Current.Config.Log.KeepDays);
+            Assert.Equal(history.Take(19), follower.History().Skip(1));
+        }
+
+        using var reopened = Open();
+        var restored = reopened.Restore(reopened.History()[0].Id, reopened.Current.Version);
+        Assert.Equal(before.Version, restored.Current.Version);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void A_retry_reuses_the_exact_backups_left_by_an_interruption(bool repair, bool bothSaved)
+    {
+        using var store = Open();
+        for (var day = 1; day <= 20; day++)
+        {
+            store.Save(store.Current.Config with { Log = new() { KeepDays = day } }, store.Current.Version);
+        }
+        var original = store.History();
+        var working = store.Export();
+        var disk = repair ? "{ broken"u8.ToArray() : working;
+        // Simulate a process stop after the backup rename but before replacing config.json.
+        var time = original[0].Created.AddSeconds(1);
+        var pending = time.ToString("'config-'yyyyMMdd-HHmmss-fffffff'.json'", System.Globalization.CultureInfo.InvariantCulture);
+        File.WriteAllBytes(Path.Combine(_folder.Paths.Backups, pending), disk);
+        if (bothSaved)
+        {
+            var second = time.AddTicks(1).ToString("'config-'yyyyMMdd-HHmmss-fffffff'.json'", System.Globalization.CultureInfo.InvariantCulture);
+            File.WriteAllBytes(Path.Combine(_folder.Paths.Backups, second), working);
+        }
+
+        var restarted = new ConfigHistory(_folder.Paths, NullLogger.Instance);
+        Assert.True(restarted.BackUpAndReplace(disk, repair ? working : null, () => true));
+        var history = restarted.List();
+        var slots = repair ? 2 : 1;
+        Assert.Equal(pending, history[slots - 1].Id);
+        Assert.Equal(working, restarted.Read(history[0].Id));
+        Assert.Equal(original.Take(20 - slots), history.Skip(slots));
+    }
+
+    [Fact]
+    public void A_conflict_removes_only_the_backups_for_the_abandoned_repair()
+    {
+        var history = new ConfigHistory(_folder.Paths, NullLogger.Instance);
+        history.Add("{}"u8.ToArray());
+        var original = Assert.Single(history.List());
+        var damaged = "{ broken"u8.ToArray();
+        var working = ConfigJson.Write(WorkingSettings);
+
+        Assert.False(history.BackUpAndReplace(damaged, working, () =>
+        {
+            var pending = history.List();
+            Assert.Equal(3, pending.Count);
+            Assert.Equal(working, history.Read(pending[0].Id));
+            Assert.Equal(damaged, history.Read(pending[1].Id));
+            return false;
+        }));
+
+        Assert.Equal(original, Assert.Single(history.List()));
+        Assert.Equal("{}"u8.ToArray(), history.Read(original.Id));
+    }
+
+    [Fact]
     public void Saving_before_the_next_poll_preserves_a_valid_manual_edit()
     {
         using var store = Open();

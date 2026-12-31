@@ -129,7 +129,7 @@ Bind local IIS backends to loopback where possible. Keep port 8080 closed to oth
 ## Publish a site
 
 1. **Check whether the site uses Windows sign-in.** Such sites can't go through this version of the proxy, see [below](#sites-with-windows-sign-in).
-2. **Add the site**: on the admin page, choose *Sites*, *Add site*. Enter the name visitors use, such as `intranet.example.com`, and the address of the server behind it, such as `http://10.0.0.11:8080`. *Test* shows whether the proxy can reach it.
+2. **Add the site**: on the admin page, choose *Sites*, *Add site*. Enter the name visitors use, such as `intranet.example.com`, and the address of the server behind it, such as `http://10.0.0.11:8080`. *Test* shows whether the proxy can reach it. Run the test again after changing the address or probe settings.
 3. **Add its certificate**, for `https://`: on the server, run `certlm.msc` and import the certificate with its private key (`.pfx`) into *Personal*. The proxy finds it by the host name within a minute. Renewed certificates are detected automatically when the service already has key access. For the [virtual account pilot](#pilot-a-virtual-service-account), grant access to the new key and restart after permission changes.
 4. **Point the name to the proxy** in DNS.
 
@@ -231,7 +231,7 @@ The check verifies the selected certificate and Windows SSL policy for the name.
 
 ## Sites with Windows sign-in
 
-Some internal sites sign visitors in with their Windows account, using NTLM or Kerberos. That sign-in belongs to one network connection, and the proxy shares its connections between visitors, so it does not pass such sign-ins on. Visitors would get a page that says so.
+Some internal sites sign visitors in with their Windows account, using NTLM or Kerberos. That sign-in belongs to one network connection, and the proxy shares its connections between visitors, so it does not pass such sign-ins on. If the server offers only Windows sign-in, visitors receive an explanation and HTTP 502. If it also offers other methods, such as Basic, HyProxy returns HTTP 401 with only those alternatives. This works whether the challenges share one header or appear on separate lines.
 
 Check each site before you move it behind the proxy:
 
@@ -283,7 +283,7 @@ Use `requireTrustedCountry` (true or false) and `trustedCountries` (for example,
 
 Settings from the earlier preview retain an active trusted list. If the earlier preview excluded specific countries, HyProxy converts that policy to a trusted list of all remaining known countries. Review that list before switching over, since unknown and private addresses will also lose access. A legacy list excluding every country requires a manual decision. To stop all clients, use an empty `allowedClients` list and remove the legacy country fields. Invalid settings leave the last working configuration active when one is available.
 
-**Rules** block or allow requests by client, site, path or server after the address and country checks. They are checked from top to bottom, and the first match decides. Whatever no rule matches is allowed.
+**Rules** block or allow requests by client, site, path or server after the address and country checks. They are checked from top to bottom, and the first match decides. Requests that match no rule are allowed. If changing a rule’s *On* setting fails, the dashboard returns to the last confirmed state and checks for a saved change when the response is uncertain. Enter one rule path per line. Commas and semicolons belong to the path. Import and restore previews quote each rule entry so you can distinguish a single path containing a comma from two separate entries.
 
 When editing shared servers, review the listed changes to rule coverage before saving. A rule can still cover one site while losing another that moved to a new server. Cancel and adjust your rules first if the proposed coverage is wrong. If another administrator changes the same settings, reopen the editor to review the latest values.
 
@@ -420,7 +420,9 @@ List all of them in the site's settings and choose how to share the requests: ea
 
 Daily CSV files such as `traffic-2026-12-29.csv` are in `C:\ProgramData\ReverseProxy\logs`. They contain the time, client, request, result, site, server, bytes received and sent, and duration. Files are deleted after 30 days, or earlier if they take up more than 5000 MB together. Both limits are under *Settings*.
 
-The last two columns are `country` (two-letter code, blank if unknown) and `denial_reason` (`addressList`, `globalCountry`, `siteCountry`, `accessRule`, `rateLimit`, `waf` or blank). HyProxy starts a new numbered part when the day's existing file uses the older header. Earlier records stay unchanged.
+The last two columns are `country` (two-letter code, blank if unknown) and `denial_reason` (`addressList`, `globalCountry`, `siteCountry`, `accessRule`, `rateLimit`, `waf` or blank). HyProxy starts a new numbered part when the existing file uses an older header or ends with an incomplete line. A warning identifies the interrupted part. Earlier records stay unchanged.
+
+Retention counts and removes only daily files named `traffic-yyyy-MM-dd.csv` and numbered parts starting at `-2.csv`. It skips symbolic links and renamed exports such as `traffic-summary.csv`. Store independent copies outside this directory. A copy with a daily log name is subject to the same limits.
 
 HyProxy caps a CSV part at the smaller of 50 MiB and half the total budget. A single row and its header may exceed a limit. HyProxy checks retention at startup, every ten minutes, when opening a new file and when new rows would take the total over budget. A lower budget applies on the next write batch or idle check. Checks continue while the proxy is idle or file logging is off. A file held open by another application may have to wait for the next check.
 
@@ -462,7 +464,7 @@ Before upgrading, keep a copy of your old settings and `admin-audit.json` with t
 
 **Before upgrading**, check sites using `acceptAnyCertificate`. Replace invalid backend certificates or configure trust first. Otherwise those HTTPS connections will fail after the upgrade. Review older traffic logs separately if query logging was enabled, since those files may contain sensitive values.
 
-1. Check for duplicate JSON properties and site paths with empty segments, semicolons or trailing dots. The new validator rejects these. Correct them before upgrading. No new settings fields are required.
+1. Check for duplicate JSON properties and site paths with empty segments, semicolons or trailing dots. Choose a single rule action (`block` or `allow`) and a single load balancing policy (`roundRobin`, `leastBusy` or `firstAvailable`) wherever specified. Older builds could combine comma-separated choices unexpectedly. Check the original file with the new build before upgrading and correct any errors. No new settings fields are required.
 2. If `config.json` is missing on an existing installation, restore a reviewed copy from `config.last-good.json` or `backups` in `C:\ProgramData\ReverseProxy`. Verify local ports and run `ReverseProxy.exe check`. A running publisher keeps its last valid settings and pauses publication until repaired. A follower without any usable local copy needs restored listener settings and a restart. Initialize local settings on each machine before enabling synchronization.
 3. Repeat [package verification](#install) for the new release, then run its installer. Fresh installations set service restart delays of 5, 30 and 60 seconds. Upgrades preserve the existing restart policy, including on failure. Previously unavailable public ports can remain unavailable. On failure the installer attempts to restore the previous executable, helpers and service state. Rollback removes a newly created firewall rule and retains any narrowing of an old all-port rule. Repeat `-CheckInstallation` before returning the node to traffic. For a pilot include `-VirtualServiceAccount` on the upgrade and both checks.
 4. If automatic rollback also fails, keep the service stopped while checking the Application event log and the installed files. Restore the previous package (including the matching renewal script) and verified settings. Check `ReverseProxy.previous.exe` in the program folder if the old binary has been moved. Run `ReverseProxy.exe check` before starting the service, then verify the ports in *Settings*.
@@ -503,7 +505,7 @@ Run these commands in PowerShell as an administrator.
 | Start, stop, restart | `Start-Service ReverseProxy`, `Stop-Service ReverseProxy`, `Restart-Service ReverseProxy` |
 | Replace a forgotten password | `& 'C:\Program Files\ReverseProxy\ReverseProxy.exe' set-password` |
 | Update | Follow [upgrade and recovery](#upgrade-and-recovery). Verify the new package and run its `install.ps1`. Repeat `-VirtualServiceAccount` for a pilot. Settings stay. |
-| Back up the settings | Copy `C:\ProgramData\ReverseProxy\config.json`. The proxy keeps up to 20 backup files in `backups` next to it. Repairing a damaged file preserves the damaged bytes. When a repair changes the active settings, the previous working settings are saved as the newest backup. Identical saves on a healthy file leave history and the change audit untouched. |
+| Back up the settings | Copy `C:\ProgramData\ReverseProxy\config.json`. The proxy keeps the latest 20 backup files in `backups` next to it. Saves and follower cache repairs prune older backups only after replacing the settings file successfully. Repairing a damaged file preserves the damaged bytes. When a repair changes the active settings, the previous working settings are saved as the newest backup. Identical saves on a healthy file leave history and the change audit untouched. |
 | Edit the settings by hand | Change `config.json`. The proxy notices within a few seconds. If there is a mistake in the file, it keeps the last good settings and reports the mistake on the admin page and in the event log. |
 | Uninstall | `powershell -NoProfile -ExecutionPolicy AllSigned -File 'C:\Program Files\ReverseProxy\uninstall.ps1'`. With `-RemoveData`, this also deletes settings, password and logs. |
 
@@ -663,6 +665,17 @@ dotnet test
 They use high ports on localhost only. Some briefly add certificates to your own certificate store and remove them again.
 
 ### Development checks
+
+On Linux, use PowerShell 7.3+, the SDK in `global.json`, Node 24, Python 3.12 and Chromium. Install the Python fixtures once, then run the Linux checks from the repository root.
+
+```powershell
+python -m pip install --target obj/ui-testing -r tests/ui/requirements.txt -r tests/skills/requirements.txt psutil==7.2.2
+pwsh -NoProfile -File tests/scripts/verify-linux.ps1
+```
+
+The script validates the project skills, runs the offline Python fixtures, Release .NET tests (including TCP backlog), JavaScript, installer and diagnostic checks, then exercises the dashboard in headless Chromium. Pass `-ChromiumPath /path/to/chromium` for a different executable. The Linux app cannot open the Windows machine certificate store, so event 302 is expected during the browser fixture.
+
+Add `-Extended` for separate 30-second traffic reload and pinned HTTPS runs, five capacity trials, [matched cold and warm GET bursts](tests/windows-candidate/README.md#windows-endurance-checks), sustained HTTP traffic, a WAF mode comparison and a single-site rollback rehearsal. The script prints the results folder under `tests/ReverseProxy.Tests/TestResults`. These measurements use the Linux Release DLL on loopback. Linux CI runs this extended suite with Chrome and retains the synthetic JSON and timed test reports for 14 days. Windows package verification, Edge, IIS and live service checks remain separate.
 
 For the same Windows checks as CI, use a fresh, trusted Git checkout with PowerShell 7.2 or later, Windows PowerShell 5.1, the SDK pinned by `global.json`, Node 24, Python 3.12 and Edge. Run the following in PowerShell 7. Obtain the full expected commit ID from the review record.
 

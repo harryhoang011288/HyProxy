@@ -208,21 +208,30 @@ internal sealed record ChangeReview(bool Preview, string? ReviewedVersion, bool 
         static string Route(SiteConfig site) => List(site.Hosts.Select(host => host + site.Path));
         static string Servers(SiteConfig site) => List(site.Servers.Where(server => server.Enabled).Select(server => server.Address));
 
-        static string Rule(RuleConfig rule)
+        // A single path can itself contain a comma and space. Compare the fields before formatting.
+        static bool SameRule(RuleConfig a, RuleConfig b) =>
+            a.Name == b.Name && a.Enabled == b.Enabled && a.Action == b.Action &&
+            a.Clients.SequenceEqual(b.Clients) && a.Sites.SequenceEqual(b.Sites) &&
+            a.Paths.SequenceEqual(b.Paths) && a.Servers.SequenceEqual(b.Servers);
+
+        static string Rule(RuleConfig? rule)
         {
+            if (rule is null) return "No rule";
+            static string Quote(string value) => JsonSerializer.Serialize(value, ConfigJson.Options);
+
             var conditions = new List<string>();
             Add("Clients", rule.Clients);
             Add("Sites", rule.Sites);
             Add("Paths", rule.Paths);
             Add("Servers", rule.Servers);
             var action = rule.Enabled ? rule.Action.ToString() : $"{rule.Action} (off)";
-            return $"{rule.Name} · {action} · {(conditions.Count == 0 ? "All requests" : string.Join(" · ", conditions))}";
+            return $"{Quote(rule.Name)} · {action} · {(conditions.Count == 0 ? "All requests" : string.Join(" · ", conditions))}";
 
             void Add(string label, IReadOnlyList<string> entries)
             {
                 if (entries.Count > 0)
                 {
-                    conditions.Add($"{label} {List(entries)}");
+                    conditions.Add($"{label} {List(entries.Select(Quote))}");
                 }
             }
         }
@@ -266,11 +275,11 @@ internal sealed record ChangeReview(bool Preview, string? ReviewedVersion, bool 
 
         for (var i = 0; i < Math.Max(before.Rules.Count, after.Rules.Count); i++)
         {
-            var oldRule = i < before.Rules.Count ? Rule(before.Rules[i]) : "No rule";
-            var newRule = i < after.Rules.Count ? Rule(after.Rules[i]) : "No rule";
-            if (oldRule != newRule)
+            var oldRule = i < before.Rules.Count ? before.Rules[i] : null;
+            var newRule = i < after.Rules.Count ? after.Rules[i] : null;
+            if (oldRule is null || newRule is null || !SameRule(oldRule, newRule))
             {
-                yield return new($"Access rule {i + 1}", oldRule, newRule);
+                yield return new($"Access rule {i + 1}", Rule(oldRule), Rule(newRule));
             }
         }
     }

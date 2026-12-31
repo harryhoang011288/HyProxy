@@ -22,6 +22,11 @@ public sealed partial class ConfigCheck
             Problem($"{field}.servers", "Add at least one server to send requests to.");
         }
 
+        if (!Enum.IsDefined(site.LoadBalancing))
+        {
+            Problem($"{field}.loadBalancing", "Choose roundRobin, leastBusy or firstAvailable.");
+        }
+
         if (site.TimeoutSeconds is < 1 or > 86400)
         {
             Problem($"{field}.timeoutSeconds", "The timeout must be from 1 to 86400 seconds (24 hours).");

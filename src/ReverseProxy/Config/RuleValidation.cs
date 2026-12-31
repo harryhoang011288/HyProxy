@@ -10,6 +10,11 @@ public sealed partial class ConfigCheck
             Problem($"{field}.name", "Give the rule a name of up to 60 characters. It appears in the traffic log.");
         }
 
+        if (!Enum.IsDefined(rule.Action))
+        {
+            Problem($"{field}.action", "Choose block or allow.");
+        }
+
         var ruleSites = rule.Sites.Select(site => site?.Trim() ?? "").ToList();
         for (var i = 0; i < ruleSites.Count; i++)
         {

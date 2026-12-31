@@ -57,7 +57,7 @@ public sealed class ConfigStore : IDisposable
     {
         _log = log;
         _file = new ConfigFile(paths, log);
-        _history = new ConfigHistory(paths);
+        _history = new ConfigHistory(paths, log);
         _publisher = new ConfigPublisher(log);
         _sync = sync;
         Directory.CreateDirectory(paths.Data);
@@ -221,21 +221,13 @@ public sealed class ConfigStore : IDisposable
     private bool Write(ConfigSnapshot after, string where)
     {
         var bytes = ConfigJson.Write(after.Config);
-        if (_seen is not null)
-        {
-            _history.Add(_seen);
-        }
 
-        // The only working copy may be the safety file that Commit is about to replace.
-        // On a follower the disk cache can also contain a valid but unrelated local edit.
+        // Preserve the working copy separately if the disk is damaged, missing or edited on a follower.
         var changed = after.Version != _current.Version;
-        if (changed && (_seen is null || _fileError is not null ||
-            (_sync.IsFollower && (!ConfigSnapshot.TryRead(_seen, out var disk, out _) || disk.Version != _current.Version))))
-        {
-            _history.Add(ConfigJson.Write(_current.Config));
-        }
-
-        if (!_file.Replace(_seen, bytes))
+        var saveWorking = changed && (_seen is null || _fileError is not null ||
+            (_sync.IsFollower && (!ConfigSnapshot.TryRead(_seen, out var disk, out _) || disk.Version != _current.Version)));
+        var working = saveWorking ? ConfigJson.Write(_current.Config) : null;
+        if (!_history.BackUpAndReplace(_seen, working, () => _file.Replace(_seen, bytes)))
         {
             return false;
         }

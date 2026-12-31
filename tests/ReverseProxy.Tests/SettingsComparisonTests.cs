@@ -6,6 +6,38 @@ namespace ReverseProxy.Tests;
 public class SettingsComparisonTests
 {
     [Fact]
+    public void Access_reviews_distinguish_rule_fields_and_order_while_ignoring_new_list_instances()
+    {
+        var rule = new RuleConfig
+        {
+            Name = "Office \"A\" · Block",
+            Clients = ["127.0.0.1", "::1"],
+            Sites = ["East", "West"],
+            Paths = ["/one", "/two"],
+            Servers = ["http://app1", "http://app2"],
+        };
+        var before = new ProxyConfig { Rules = [rule] };
+        Assert.True(ConfigJson.TryRead(ConfigJson.Write(before), out var copy, out _));
+        Assert.Empty(ChangeReview.Describe(before, copy));
+
+        foreach (var changed in new[]
+        {
+            rule with { Name = "Office" },
+            rule with { Enabled = false },
+            rule with { Action = RuleAction.Allow },
+            rule with { Clients = ["::1", "127.0.0.1"] },
+            rule with { Sites = ["East, West"] },
+            rule with { Paths = ["/two", "/one"] },
+            rule with { Servers = ["http://app2", "http://app1"] },
+        })
+        {
+            var row = Assert.Single(ChangeReview.Describe(before, new() { Rules = [changed] }));
+            Assert.NotEqual(row.Before, row.After);
+            Assert.Contains("Sites \"East\", \"West\"", row.Before);
+        }
+    }
+
+    [Fact]
     public void Header_changes_show_the_name_and_operation_without_disclosing_either_value()
     {
         var site = TestProxy.Site("payroll", "http://127.0.0.1:8081") with

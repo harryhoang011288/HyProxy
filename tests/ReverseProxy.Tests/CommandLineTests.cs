@@ -371,6 +371,23 @@ public sealed class CommandLineTests : IDisposable
         Assert.Contains("sites[0].hosts", result.Error);
     }
 
+    [Theory]
+    [InlineData("""{"rules":[{"name":"Office","action":"block,allow"}]}""", "rules[0].action")]
+    [InlineData("""
+        {"sites":[{"name":"Portal","hosts":["portal.example.com"],
+            "servers":[{"address":"http://127.0.0.1:18080"}],"loadBalancing":"leastBusy,firstAvailable"}]}
+        """, "sites[0].loadBalancing")]
+    public async Task Check_and_show_reject_combined_choices_with_the_same_field_error(string invalid, string field)
+    {
+        File.WriteAllText(_folder.Paths.Config, invalid);
+        foreach (var command in new[] { "check", "show" })
+        {
+            var result = await RunAsync(command);
+            Assert.Equal((1, ""), (result.Code, result.Output));
+            Assert.Contains(field, result.Error);
+        }
+    }
+
     [Fact]
     public async Task Show_prints_plain_json_for_scripts()
     {
