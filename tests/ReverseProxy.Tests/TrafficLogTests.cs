@@ -226,6 +226,78 @@ public sealed class TrafficLogTests : IDisposable
         Assert.Equal(["traffic-2026-03-08.csv", "traffic-2026-03-09.csv", "traffic-2026-03-10.csv"], Files());
     }
 
+    private void UseSmallBudget()
+    {
+        var current = _store.Current;
+        var result = _store.Save(current.Config with { Log = new() { MaxTotalMegabytes = 10 } }, current.Version);
+        Assert.Empty(result.Problems);
+        Assert.False(result.Outdated);
+    }
+
+    [Fact]
+    public async Task Growth_between_rotations_reclaims_space_without_a_timer_tick()
+    {
+        UseSmallBudget();
+        var older = FileWith("traffic-2026-03-09.csv", _time.Now.AddDays(-1).UtcDateTime, megabytes: 8);
+        await using var log = Open(maxFileBytes: 50 * 1024 * 1024);
+        var row = Record("/" + new string('€', 800));
+        for (var i = 0; i < 1300; i++) log.Add(row);
+
+        await Eventually.TrueAsync(() => !File.Exists(older));
+        await log.StopAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(1301, File.ReadLines(Path.Combine(_folder.Paths.TrafficLogs, Assert.Single(Files()))).Count());
+        Assert.Equal(0, log.Dropped + log.WriteFailures + log.Discarded);
+    }
+
+    [Fact]
+    public async Task Continuous_writes_rotate_within_a_budget_smaller_than_one_default_part()
+    {
+        const long mib = 1024 * 1024;
+        UseSmallBudget();
+        await using var log = Open(maxFileBytes: 50 * mib);
+        var row = Record("/" + new string('€', 3600));
+        for (var i = 0; i < 1100; i++) log.Add(row);
+        log.Add(Record("/latest"));
+        await log.StopAsync(TestContext.Current.CancellationToken);
+
+        var parts = new DirectoryInfo(_folder.Paths.TrafficLogs).GetFiles("traffic-*.csv");
+        Assert.All(parts, part => Assert.InRange(part.Length, 1L, 5 * mib));
+        Assert.InRange(parts.Sum(part => part.Length), 5 * mib, 10 * mib);
+        Assert.Contains(parts, part => File.ReadLines(part.FullName).Last().Contains("/latest,"));
+        Assert.Equal(0, log.Dropped + log.WriteFailures + log.Discarded);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Lowering_the_budget_releases_an_oversized_active_file_on_the_next_write_or_idle_tick(bool idle)
+    {
+        var old = FileWith("traffic-2026-03-10.csv", _time.Now.UtcDateTime, megabytes: 12);
+        using (var seed = File.OpenWrite(old))
+        {
+            seed.Write(System.Text.Encoding.UTF8.GetBytes(TrafficLog.Header + "\r\n"));
+        }
+
+        var clock = new RetentionClock(_time);
+        await using var log = new TrafficLog(_folder.Paths, _store, clock, NullLogger<TrafficLog>.Instance);
+        log.Add(Record("/before"));
+        await Eventually.TrueAsync(() =>
+        {
+            using var reader = File.Open(old, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return reader.Length > 12 * 1024 * 1024;
+        });
+
+        UseSmallBudget();
+        if (idle) clock.Tick();
+        else log.Add(Record("/after"));
+        await Eventually.TrueAsync(() => !File.Exists(old));
+        if (idle) log.Add(Record("/after"));
+        await log.StopAsync(TestContext.Current.CancellationToken);
+        var file = Path.Combine(_folder.Paths.TrafficLogs, Assert.Single(Files()));
+        Assert.Contains("/after,", File.ReadAllText(file));
+        Assert.Equal(0, log.Dropped + log.WriteFailures + log.Discarded);
+    }
+
     [Fact]
     public async Task Nothing_is_written_while_the_log_is_off()
     {

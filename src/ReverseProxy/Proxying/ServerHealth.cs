@@ -25,11 +25,21 @@ internal sealed class ServerHealth(IDestinationHealthUpdater updater, ILogger<Se
     internal static TimeSpan RetryAfter { get; set; } = TimeSpan.FromSeconds(10);
 
     private readonly ConditionalWeakTable<DestinationState, Record> _records = new();
+    private readonly ConditionalWeakTable<ClusterState, Lock> _updates = new();
 
     public string Name => PolicyName;
 
     /// <summary>Called after each round of checks of one site.</summary>
     public void ProbingCompleted(ClusterState cluster, IReadOnlyList<DestinationProbingResult> probingResults)
+    {
+        // A changed site can trigger another round while a probe or connection failure is being reported.
+        lock (_updates.GetOrCreateValue(cluster))
+        {
+            ApplyProbes(cluster, probingResults);
+        }
+    }
+
+    private void ApplyProbes(ClusterState cluster, IReadOnlyList<DestinationProbingResult> probingResults)
     {
         var config = cluster.Model.Config;
         var requireSuccess = HealthProbe.RequireSuccess(config);
@@ -46,26 +56,21 @@ internal sealed class ServerHealth(IDestinationHealthUpdater updater, ILogger<Se
             var changed = !HealthProbe.SamePolicy(record.LastProbe, config);
             record.LastProbe = config;
             var problem = FindProblem(result, requireSuccess);
-            if (problem is null)
-            {
-                record.Failures = 0;
-                record.Problem = null;
-            }
-            else
-            {
-                record.Failures++;
-                record.Problem = problem;
-            }
+            record.Failures = problem is null ? 0 : record.Failures + 1;
 
             if (result.Response is { } response && WindowsSignIn.IsRequestedBy(response.Headers))
             {
                 record.AsksForWindowsSignIn = true;
             }
 
-            // Believe the first result on startup or when checking a different page, host, headers or policy.
-            var down = record.Failures >= FailuresUntilDown
-                || (record.Failures > 0 && (changed || server.Health.Active != DestinationHealth.Healthy));
-            Report(cluster, server, record, down);
+            // Only a working server gets a second chance. A failed probe confirms a reported connection
+            // failure even if YARP has already released the server from its passive retry period.
+            var down = problem is not null && (record.Problem is not null || changed ||
+                server.Health.Active != DestinationHealth.Healthy || record.Failures >= FailuresUntilDown);
+            if (down || (problem is null && server.Health.Passive != DestinationHealth.Unhealthy))
+            {
+                Report(cluster, server, record, problem);
+            }
             results.Add(new NewActiveDestinationHealth(server, down ? DestinationHealth.Unhealthy : DestinationHealth.Healthy));
         }
 
@@ -79,15 +84,19 @@ internal sealed class ServerHealth(IDestinationHealthUpdater updater, ILogger<Se
         var record = _records.GetOrCreateValue(destination);
         if (error is not null && Failure.NeverConnected(error.Exception))
         {
-            record.Problem = Failure.Describe(error.Exception);
-            Report(cluster, destination, record, down: true);
-            updater.SetPassive(cluster, destination, DestinationHealth.Unhealthy, RetryAfter);
+            lock (_updates.GetOrCreateValue(cluster))
+            {
+                updater.SetPassive(cluster, destination, DestinationHealth.Unhealthy, RetryAfter);
+                Report(cluster, destination, record, Failure.Describe(error.Exception));
+            }
         }
-        else if (error is null && record.IsDown && !IsChecked(cluster))
+        else if (error is null && record.Problem is not null && !IsChecked(cluster))
         {
             // Without regular checks, a request that gets through is the only sign that the server is back.
-            record.Problem = null;
-            Report(cluster, destination, record, down: false);
+            lock (_updates.GetOrCreateValue(cluster))
+            {
+                Report(cluster, destination, record, null);
+            }
         }
     }
 
@@ -95,9 +104,10 @@ internal sealed class ServerHealth(IDestinationHealthUpdater updater, ILogger<Se
     public ServerState StateOf(DestinationState server)
     {
         var record = _records.GetOrCreateValue(server);
-        var down = server.Health.Active == DestinationHealth.Unhealthy || server.Health.Passive == DestinationHealth.Unhealthy;
+        var problem = record.Problem;
+        var down = problem is not null || server.Health.Active == DestinationHealth.Unhealthy || server.Health.Passive == DestinationHealth.Unhealthy;
         var known = down || server.Health.Active == DestinationHealth.Healthy;
-        return new ServerState(down ? "down" : known ? "up" : "unknown", down ? record.Problem : null, server.ConcurrentRequestCount, record.AsksForWindowsSignIn);
+        return new ServerState(down ? "down" : known ? "up" : "unknown", problem, server.ConcurrentRequestCount, record.AsksForWindowsSignIn);
     }
 
     /// <returns>True the first time this is noted for the server.</returns>
@@ -118,22 +128,19 @@ internal sealed class ServerHealth(IDestinationHealthUpdater updater, ILogger<Se
         return ok ? null : $"The check page answered with status {(int)response.StatusCode}";
     }
 
-    private void Report(ClusterState cluster, DestinationState server, Record record, bool down)
+    private void Report(ClusterState cluster, DestinationState server, Record record, string? problem)
     {
-        lock (record)
+        var wasDown = record.Problem is not null;
+        record.Problem = problem;
+        if (wasDown == (problem is not null))
         {
-            if (record.IsDown == down)
-            {
-                return;
-            }
-
-            record.IsDown = down;
+            return;
         }
 
-        if (down)
+        if (problem is not null)
         {
             log.LogWarning(AppEvents.ServerDown, "Server {Server} of site {Site} is down. {Problem}.",
-                server.DestinationId, cluster.ClusterId, record.Problem);
+                server.DestinationId, cluster.ClusterId, problem);
         }
         else
         {
@@ -145,8 +152,7 @@ internal sealed class ServerHealth(IDestinationHealthUpdater updater, ILogger<Se
     {
         public int Failures;
         public ClusterConfig? LastProbe;
-        public string? Problem;
-        public bool IsDown;
+        public volatile string? Problem;
         public bool AsksForWindowsSignIn;
     }
 }

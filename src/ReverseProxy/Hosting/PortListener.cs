@@ -220,8 +220,12 @@ internal sealed class PortListener(Port port, SocketTransportFactory sockets, IL
         {
             var changed = port.Changed;
             var tryAgain = await OpenWantedAsync();
-            LookForOtherPrograms();
-            await Task.WhenAny(changed, Task.Delay(tryAgain ? RetryInterval : LookInterval, _stopping.Token));
+            // A diagnostic poll must not close a restored listener to retry a failed address move.
+            do
+            {
+                LookForOtherPrograms();
+                await Task.WhenAny(changed, Task.Delay(tryAgain ? RetryInterval : LookInterval, _stopping.Token));
+            } while (!tryAgain && !changed.IsCompleted && !_stopping.IsCancellationRequested);
         }
     }
 

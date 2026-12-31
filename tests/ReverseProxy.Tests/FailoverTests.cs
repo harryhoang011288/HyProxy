@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Net.Sockets;
 using Microsoft.AspNetCore.Http;
 using ReverseProxy.Config;
+using ReverseProxy.Hosting;
 using ReverseProxy.Proxying;
 using ReverseProxy.Traffic;
 
@@ -40,6 +41,7 @@ public class FailoverTests
         await Eventually.TrueAsync(() => client.GetStringAsync(proxy.Url(Host)).Result == "one", seconds: 30);
         await Eventually.TrueAsync(() => proxy.HasEvent($"Server {one.Address} of site intranet is up again"), seconds: 5);
         Assert.NotEqual("down", Servers.StateOf(proxy, one.Address));
+        Assert.Single(proxy.Server.Events.Latest, item => item.Id == AppEvents.ServerUp.Id && item.Message.Contains(one.Address));
     }
 
     [Fact]

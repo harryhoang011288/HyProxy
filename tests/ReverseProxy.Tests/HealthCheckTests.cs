@@ -1,5 +1,10 @@
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 using ReverseProxy.Config;
+using ReverseProxy.Hosting;
 using ReverseProxy.Proxying;
+using Yarp.ReverseProxy.Forwarder;
+using Yarp.ReverseProxy.Health;
 using Yarp.ReverseProxy.Model;
 
 namespace ReverseProxy.Tests;
@@ -7,6 +12,76 @@ namespace ReverseProxy.Tests;
 public class HealthCheckTests
 {
     private const string Host = "intranet.example.com";
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_failed_probe_cannot_recover_a_connection_failure(bool retryExpiredBeforeProbe)
+    {
+        var site = TestProxy.Site("intranet", "http://127.0.0.1:8080");
+        var config = Assert.Single(new ActiveConfig(TestProxy.Config(site)).Clusters);
+        using var client = new HttpMessageInvoker(new SocketsHttpHandler());
+        var cluster = new ClusterState(site.Name, new ClusterModel(config, client));
+        var (address, settings) = Assert.Single(config.Destinations!);
+        var server = new DestinationState(address, new DestinationModel(settings));
+        using var request = new HealthProbe().CreateRequest(cluster.Model, server.Model);
+        using var success = new HttpResponseMessage { RequestMessage = request };
+        using var events = new EventBuffer(TimeProvider.System);
+        using var loggers = LoggerFactory.Create(logging => logging.AddProvider(events));
+        var health = new ServerHealth(new HealthUpdater(), loggers.CreateLogger<ServerHealth>());
+        var refusal = new ConnectionRefused();
+        var context = new DefaultHttpContext();
+        context.Features.Set<IForwarderErrorFeature>(refusal);
+        void Probe(bool ok) => health.ProbingCompleted(cluster,
+            [new DestinationProbingResult(server, ok ? success : null, ok ? null : refusal.Exception)]);
+
+        Probe(true);
+        Probe(false); // One missed check alone is tolerated.
+        Assert.Equal("up", health.StateOf(server).State);
+        Assert.Empty(events.Latest);
+        Probe(true);
+        health.RequestProxied(context, cluster, server);
+        Assert.Equal(DestinationHealth.Unhealthy, server.Health.Passive);
+        if (retryExpiredBeforeProbe)
+        {
+            server.Health.Passive = DestinationHealth.Unknown;
+        }
+
+        Probe(false);
+        server.Health.Passive = DestinationHealth.Unknown;
+        Assert.Equal(DestinationHealth.Unhealthy, server.Health.Active);
+        Assert.Equal("down", health.StateOf(server).State);
+        Assert.NotNull(health.StateOf(server).Problem);
+        Probe(false);
+        Assert.Equal(AppEvents.ServerDown.Id, Assert.Single(events.Latest).Id);
+
+        Probe(true);
+        Probe(true);
+        Assert.Equal("up", health.StateOf(server).State);
+        Assert.Null(health.StateOf(server).Problem);
+        Assert.Equal([AppEvents.ServerDown.Id, AppEvents.ServerUp.Id], events.Latest.Reverse().Select(item => item.Id));
+    }
+
+    private sealed class ConnectionRefused : IForwarderErrorFeature
+    {
+        public ForwarderError Error => ForwarderError.Request;
+        public Exception Exception { get; } = new HttpRequestException(HttpRequestError.ConnectionError, "Connection refused");
+    }
+
+    // Control when YARP's passive retry period expires without relying on a wall clock.
+    private sealed class HealthUpdater : IDestinationHealthUpdater
+    {
+        public void SetPassive(ClusterState cluster, DestinationState destination, DestinationHealth newHealth, TimeSpan reactivationPeriod) =>
+            destination.Health.Passive = newHealth;
+
+        public void SetActive(ClusterState cluster, IEnumerable<NewActiveDestinationHealth> newHealthStates)
+        {
+            foreach (var update in newHealthStates)
+            {
+                update.Destination.Health.Active = update.NewActiveHealth;
+            }
+        }
+    }
 
     [Fact]
     public void A_delayed_success_is_discarded_if_only_the_TLS_policy_changed()

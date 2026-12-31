@@ -527,9 +527,10 @@ function Install-Program {
                 New-Service $ServiceName -BinaryPathName ('"' + $Exe + '"') -DisplayName 'Reverse proxy' -StartupType Manual -Description 'Receives web requests and passes them on to the servers behind it.' | Out-Null
             }
             $created = $true
+            # An existing service may have operator-defined recovery actions. Preserve them on upgrades.
+            Invoke-Tool sc.exe 'failure', $ServiceName, 'reset=', '86400', 'actions=', 'restart/5000/restart/30000/restart/60000'
         }
 
-        Invoke-Tool sc.exe 'failure', $ServiceName, 'reset=', '86400', 'actions=', 'restart/5000/restart/30000/restart/60000'
         Start-Proxy $next
         $createdRule = Confirm-ProxyFirewall -Configure
         Confirm-ProxyFirewall
