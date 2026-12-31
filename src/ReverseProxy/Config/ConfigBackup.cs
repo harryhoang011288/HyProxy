@@ -1,4 +1,5 @@
 using System.Globalization;
+using Microsoft.Extensions.Logging;
 using ReverseProxy.Hosting;
 
 namespace ReverseProxy.Config;
@@ -6,7 +7,7 @@ namespace ReverseProxy.Config;
 /// <summary>An entry from this machine's local history. Id is the exact managed file name.</summary>
 public sealed record ConfigBackup(string Id, DateTimeOffset Created, long Bytes);
 
-internal sealed class ConfigHistory(AppPaths paths)
+internal sealed class ConfigHistory(AppPaths paths, ILogger log)
 {
     private const int Limit = 20;
     private const string Format = "'config-'yyyyMMdd-HHmmss-fffffff'.json'";
@@ -32,22 +33,62 @@ internal sealed class ConfigHistory(AppPaths paths)
         return [.. results.OrderByDescending(entry => entry.Created)];
     }
 
-    public void Add(byte[] bytes)
+    // Local edits are already on disk when we discover them.
+    public void Add(byte[] bytes) => BackUpAndReplace(bytes, null, () => true);
+
+    public bool BackUpAndReplace(byte[]? disk, byte[]? working, Func<bool> replace)
     {
+        if (disk is null && working is null) return replace();
+
         Directory.CreateDirectory(paths.Backups);
-        var now = DateTimeOffset.Now;
         var previous = List();
-        // Keep separate versions even on a clock with millisecond precision.
-        if (previous.Count > 0 && previous[0].Created >= now)
+        var next = DateTimeOffset.Now;
+        if (previous.Count > 0 && previous[0].Created >= next)
         {
-            now = previous[0].Created.AddTicks(1);
+            next = previous[0].Created.AddTicks(1);
         }
 
-        var id = now.ToString(Format, CultureInfo.InvariantCulture);
-        ConfigFile.WriteSafely(Path.Combine(paths.Backups, id), bytes);
-        foreach (var old in previous.Skip(Limit - 1))
+        // Keep all rollback points until the checked rename succeeds, including over file-lock retries.
+        var added = new List<string>(2);
+        var replaced = false;
+        try
         {
-            File.Delete(Path.Combine(paths.Backups, old.Id));
+            if (disk is not null) Save(disk);
+            if (working is not null) Save(working);
+            replaced = replace();
+            return replaced;
+        }
+        finally
+        {
+            if (replaced)
+            {
+                foreach (var old in previous.Skip(Limit - added.Count)) Remove(old.Id);
+            }
+            else
+            {
+                foreach (var id in added) Remove(id);
+            }
+        }
+
+        void Save(byte[] bytes)
+        {
+            var id = next.ToString(Format, CultureInfo.InvariantCulture);
+            ConfigFile.WriteSafely(Path.Combine(paths.Backups, id), bytes, overwrite: false);
+            added.Add(id);
+            next = next.AddTicks(1);
+        }
+    }
+
+    private void Remove(string id)
+    {
+        try
+        {
+            File.Delete(Path.Combine(paths.Backups, id));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Never mask a failed save or report that an already committed replacement failed.
+            log.LogWarning("Could not remove settings backup {Backup}: {Problem}", id, ex.Message);
         }
     }
 

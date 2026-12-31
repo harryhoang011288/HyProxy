@@ -265,18 +265,33 @@ public sealed class TrafficLog : IAsyncDisposable
 
         _file?.Dispose();
         _file = null;
-        Directory.CreateDirectory(_paths.TrafficLogs);
+        var folder = Directory.CreateDirectory(_paths.TrafficLogs);
+        if ((folder.Attributes & FileAttributes.ReparsePoint) != 0)
+        {
+            throw new IOException("The traffic log folder cannot be a link.");
+        }
 
         // The first file of a day has no number; when it is full, -2 follows, then -3.
         for (var part = 1; ; part++)
         {
             var name = $"traffic-{day:yyyy-MM-dd}{(part == 1 ? "" : $"-{part}")}.csv";
-            var stream = new FileStream(Path.Combine(_paths.TrafficLogs, name), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+            var path = Path.Combine(folder.FullName, name);
+            var mode = FileMode.Open;
             try
             {
-                if (stream.Length > 0 && (stream.Length + bytes > partLimit || !HasCurrentHeader(stream)))
+                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) continue;
+            }
+            catch (FileNotFoundException)
+            {
+                // Do not follow a link that appears in place of a missing part.
+                mode = FileMode.CreateNew;
+            }
+
+            var stream = new FileStream(path, mode, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+            try
+            {
+                if (stream.Length > 0 && !CanAppend(stream, name, bytes, partLimit))
                 {
-                    // Never append new columns under an old header. Start the next numbered file on upgrade.
                     stream.Dispose();
                     continue;
                 }
@@ -302,8 +317,20 @@ public sealed class TrafficLog : IAsyncDisposable
         }
     }
 
-    private static bool HasCurrentHeader(Stream stream)
+    private bool CanAppend(Stream stream, string name, int bytes, long partLimit)
     {
+        // Preserve an interrupted last row exactly as found. Both LF and CRLF end with LF.
+        stream.Seek(-1, SeekOrigin.End);
+        if (stream.ReadByte() != '\n')
+        {
+            _log.LogWarning(AppEvents.TrafficLogFailed, "Traffic log {File} ends with an incomplete line. Continuing in another part.", name);
+            return false;
+        }
+
+        if (stream.Length + bytes > partLimit) return false;
+
+        // Never append new columns under an old header.
+        stream.Seek(0, SeekOrigin.Begin);
         using var reader = new StreamReader(stream, leaveOpen: true);
         Span<char> header = stackalloc char[Header.Length];
         return reader.ReadBlock(header) == header.Length && header.SequenceEqual(Header) && reader.Read() is '\r' or '\n';
@@ -331,7 +358,10 @@ public sealed class TrafficLog : IAsyncDisposable
     {
         try
         {
-            var files = new DirectoryInfo(_paths.TrafficLogs).GetFiles("traffic-*.csv");
+            var folder = new DirectoryInfo(_paths.TrafficLogs);
+            if (!folder.Exists || (folder.Attributes & FileAttributes.ReparsePoint) != 0) return;
+            var files = folder.EnumerateFiles("traffic-*.csv").Where(file =>
+                IsLogName(file.Name) && (file.Attributes & FileAttributes.ReparsePoint) == 0);
             DeleteOldFiles(files, _store.Current.Config.Log);
         }
         catch (DirectoryNotFoundException)
@@ -344,9 +374,29 @@ public sealed class TrafficLog : IAsyncDisposable
         }
     }
 
+    // Keep the same selection as scripts/review-traffic-logs.ps1, including on case-insensitive filesystems.
+    private static bool IsLogName(string name)
+    {
+        const string prefix = "traffic-", extension = ".csv", date = "yyyy-MM-dd";
+        if (!name.StartsWith(prefix, StringComparison.Ordinal) || !name.EndsWith(extension, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var stem = name.AsSpan(prefix.Length, name.Length - prefix.Length - extension.Length);
+        if (stem.Length < date.Length || !DateOnly.TryParseExact(stem[..date.Length], date, CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+        {
+            return false;
+        }
+
+        var suffix = stem[date.Length..];
+        return suffix.IsEmpty || (suffix.Length >= 2 && suffix[0] == '-' && suffix[1] != '0'
+            && int.TryParse(suffix[1..], NumberStyles.None, CultureInfo.InvariantCulture, out var part) && part >= 2);
+    }
+
     private static long Budget(LogSettings settings) => settings.MaxTotalMegabytes * 1024L * 1024L;
 
-    private void DeleteOldFiles(FileInfo[] files, LogSettings settings)
+    private void DeleteOldFiles(IEnumerable<FileInfo> files, LogSettings settings)
     {
         var oldest = _time.GetUtcNow() - TimeSpan.FromDays(settings.KeepDays);
         // Reserve the open file first. Its last-write timestamp can lag on Windows.
@@ -355,7 +405,8 @@ public sealed class TrafficLog : IAsyncDisposable
         foreach (var file in files.OrderByDescending(file => file.LastWriteTimeUtc))
         {
             _deadline.Token.ThrowIfCancellationRequested();
-            if (_file?.BaseStream is FileStream open && open.Name == file.FullName) continue;
+            if (_file?.BaseStream is FileStream open && open.Name.Equals(file.FullName,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) continue;
             roomLeft -= file.Length;
             if (roomLeft >= 0 && file.LastWriteTimeUtc >= oldest.UtcDateTime)
             {

@@ -420,7 +420,9 @@ List all of them in the site's settings and choose how to share the requests: ea
 
 Daily CSV files such as `traffic-2026-12-29.csv` are in `C:\ProgramData\ReverseProxy\logs`. They contain the time, client, request, result, site, server, bytes received and sent, and duration. Files are deleted after 30 days, or earlier if they take up more than 5000 MB together. Both limits are under *Settings*.
 
-The last two columns are `country` (two-letter code, blank if unknown) and `denial_reason` (`addressList`, `globalCountry`, `siteCountry`, `accessRule`, `rateLimit`, `waf` or blank). HyProxy starts a new numbered part when the day's existing file uses the older header. Earlier records stay unchanged.
+The last two columns are `country` (two-letter code, blank if unknown) and `denial_reason` (`addressList`, `globalCountry`, `siteCountry`, `accessRule`, `rateLimit`, `waf` or blank). HyProxy starts a new numbered part when the existing file uses an older header or ends with an incomplete line. A warning identifies the interrupted part. Earlier records stay unchanged.
+
+Retention counts and removes only daily files named `traffic-yyyy-MM-dd.csv` and numbered parts starting at `-2.csv`. It skips symbolic links and renamed exports such as `traffic-summary.csv`. Store independent copies outside this directory. A copy with a daily log name is subject to the same limits.
 
 HyProxy caps a CSV part at the smaller of 50 MiB and half the total budget. A single row and its header may exceed a limit. HyProxy checks retention at startup, every ten minutes, when opening a new file and when new rows would take the total over budget. A lower budget applies on the next write batch or idle check. Checks continue while the proxy is idle or file logging is off. A file held open by another application may have to wait for the next check.
 
@@ -503,7 +505,7 @@ Run these commands in PowerShell as an administrator.
 | Start, stop, restart | `Start-Service ReverseProxy`, `Stop-Service ReverseProxy`, `Restart-Service ReverseProxy` |
 | Replace a forgotten password | `& 'C:\Program Files\ReverseProxy\ReverseProxy.exe' set-password` |
 | Update | Follow [upgrade and recovery](#upgrade-and-recovery). Verify the new package and run its `install.ps1`. Repeat `-VirtualServiceAccount` for a pilot. Settings stay. |
-| Back up the settings | Copy `C:\ProgramData\ReverseProxy\config.json`. The proxy keeps up to 20 backup files in `backups` next to it. Repairing a damaged file preserves the damaged bytes. When a repair changes the active settings, the previous working settings are saved as the newest backup. Identical saves on a healthy file leave history and the change audit untouched. |
+| Back up the settings | Copy `C:\ProgramData\ReverseProxy\config.json`. The proxy keeps the latest 20 backup files in `backups` next to it. Saves and follower cache repairs prune older backups only after replacing the settings file successfully. Repairing a damaged file preserves the damaged bytes. When a repair changes the active settings, the previous working settings are saved as the newest backup. Identical saves on a healthy file leave history and the change audit untouched. |
 | Edit the settings by hand | Change `config.json`. The proxy notices within a few seconds. If there is a mistake in the file, it keeps the last good settings and reports the mistake on the admin page and in the event log. |
 | Uninstall | `powershell -NoProfile -ExecutionPolicy AllSigned -File 'C:\Program Files\ReverseProxy\uninstall.ps1'`. With `-RemoveData`, this also deletes settings, password and logs. |
 

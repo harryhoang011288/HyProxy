@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using ReverseProxy.Config;
 using ReverseProxy.Hosting;
@@ -130,6 +131,54 @@ public sealed class TrafficLogTests : IDisposable
         Assert.Equal(1, File.ReadAllText(file).Count(c => c == '\uFEFF') + (File.ReadAllBytes(file)[0] == 0xEF ? 1 : 0));
     }
 
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public async Task Complete_rows_can_be_extended_after_either_line_ending(string newline)
+    {
+        var file = FileWith("traffic-2026-03-10.csv", _time.Now.UtcDateTime);
+        var first = TrafficLog.Format(Record("/first"));
+        File.WriteAllText(file, TrafficLog.Header + newline + first + newline);
+        await using (var log = Open())
+        {
+            log.Add(Record("/next"));
+        }
+
+        Assert.Single(Files());
+        Assert.Equal([TrafficLog.Header, first, TrafficLog.Format(Record("/next"))], File.ReadAllLines(file));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("\r")]
+    public async Task An_interrupted_row_is_preserved_and_the_next_entry_starts_a_new_part(string ending)
+    {
+        var path = FileWith("traffic-2026-03-10.csv", _time.Now.UtcDateTime);
+        var original = TrafficLog.Header + "\r\n" + TrafficLog.Format(Record("/first")) + "\r\nprivate fragment" + ending;
+        File.WriteAllText(path, original);
+        using var events = new EventBuffer(_time);
+        using var loggers = LoggerFactory.Create(builder => builder.AddProvider(events));
+        await using (var log = new TrafficLog(_folder.Paths, _store, _time, loggers.CreateLogger<TrafficLog>()))
+        {
+            log.Add(Record("/next"));
+            await log.StopAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(0, log.Dropped + log.WriteFailures + log.Discarded);
+        }
+
+        var warning = Assert.Single(events.Latest, item => item.Id == AppEvents.TrafficLogFailed.Id);
+        Assert.Equal("warning", warning.Level);
+        Assert.Contains(Path.GetFileName(path), warning.Message);
+        Assert.DoesNotContain("private fragment", warning.Message);
+        await using (var restarted = Open())
+        {
+            restarted.Add(Record("/again"));
+        }
+
+        Assert.Equal(original, File.ReadAllText(path));
+        var next = Path.Combine(_folder.Paths.TrafficLogs, "traffic-2026-03-10-2.csv");
+        Assert.Equal([TrafficLog.Header, TrafficLog.Format(Record("/next")), TrafficLog.Format(Record("/again"))], File.ReadAllLines(next));
+    }
+
     [Fact]
     public async Task A_full_file_is_followed_by_the_next_one()
     {
@@ -165,6 +214,92 @@ public sealed class TrafficLogTests : IDisposable
         }
 
         Assert.Equal(["notes.txt", "traffic-2026-02-09.csv", "traffic-2026-03-10.csv"], Files());
+    }
+
+    [Fact]
+    public async Task Retention_counts_and_expires_only_daily_logs_and_valid_numbered_parts()
+    {
+        UseSmallBudget();
+        var now = _time.Now.UtcDateTime;
+        var old = now.AddDays(-60);
+        string[] unrelated =
+        [
+            "traffic-summary.csv", "traffic-2026-01-01-export.csv", "traffic-2026-02-29.csv",
+            "traffic-2026-01-01-0.csv", "traffic-2026-01-01-1.csv", "traffic-2026-01-01-02.csv",
+            "traffic-2026-01-01-2147483648.csv", "Traffic-2026-01-02.CSV",
+        ];
+        foreach (var name in unrelated) FileWith(name, old);
+        var export = FileWith("traffic-recent.csv", now, megabytes: 12);
+        var expired = FileWith("traffic-2024-02-29-2.csv", old);
+        var excess = FileWith("traffic-2026-03-08-10.csv", now.AddDays(-2), megabytes: 6);
+        var kept = FileWith("traffic-2026-03-09-11.csv", now.AddDays(-1), megabytes: 6);
+
+        await using (var log = Open()) { }
+
+        var files = Files();
+        Assert.All(unrelated, name => Assert.Contains(name, files));
+        Assert.True(File.Exists(export));
+        Assert.True(File.Exists(kept));
+        Assert.False(File.Exists(excess));
+        Assert.False(File.Exists(expired));
+    }
+
+    private static void CreateLink(string link, string target, bool directory = false)
+    {
+        try
+        {
+            if (directory) Directory.CreateSymbolicLink(link, target);
+            else File.CreateSymbolicLink(link, target);
+        }
+        // Windows ERROR_PRIVILEGE_NOT_HELD (1314). Surface other file and access errors.
+        catch (Exception ex) when (OperatingSystem.IsWindows() && ex.HResult == unchecked((int)0x80070522))
+        {
+            Assert.Skip("Creating symbolic links requires Windows Developer Mode or the symbolic link privilege.");
+        }
+    }
+
+    [Fact]
+    public async Task Rotation_and_retention_skip_linked_parts_including_dangling_links()
+    {
+        var folder = Directory.CreateDirectory(_folder.Paths.TrafficLogs);
+        var target = Path.Combine(_folder.Path, "outside.csv");
+        var original = TrafficLog.Header + "\n";
+        File.WriteAllText(target, original);
+        var missing = Path.Combine(_folder.Path, "missing.csv");
+        var linked = Path.Combine(folder.FullName, "traffic-2026-03-10.csv");
+        var dangling = Path.Combine(folder.FullName, "traffic-2026-03-10-2.csv");
+        CreateLink(linked, target);
+        CreateLink(dangling, missing);
+        var request = Record("/next");
+        _time.Now = DateTimeOffset.UtcNow.AddDays(40); // The link entries themselves are now old enough to expire.
+        await using (var log = Open())
+        {
+            log.Add(request);
+        }
+
+        Assert.NotNull(new FileInfo(linked).LinkTarget);
+        Assert.NotNull(new FileInfo(dangling).LinkTarget);
+        Assert.Equal(original, File.ReadAllText(target));
+        Assert.False(File.Exists(missing));
+        var next = Path.Combine(folder.FullName, "traffic-2026-03-10-3.csv");
+        Assert.Equal([TrafficLog.Header, TrafficLog.Format(request)], File.ReadAllLines(next));
+    }
+
+    [Fact]
+    public async Task A_linked_log_folder_is_never_cleaned_or_written()
+    {
+        var outside = Directory.CreateDirectory(Path.Combine(_folder.Path, "outside"));
+        var old = Path.Combine(outside.FullName, "traffic-2026-01-01.csv");
+        File.WriteAllText(old, "outside");
+        File.SetLastWriteTimeUtc(old, _time.Now.AddDays(-60).UtcDateTime);
+        CreateLink(_folder.Paths.TrafficLogs, outside.FullName, directory: true);
+        await using var log = Open();
+        log.Add(Record());
+        await log.StopAsync(TestContext.Current.CancellationToken);
+        Assert.NotNull(log.Problem);
+        Assert.Equal(1, log.WriteFailures);
+        Assert.Equal(old, Assert.Single(Directory.GetFiles(outside.FullName)));
+        Assert.Equal("outside", File.ReadAllText(old));
     }
 
     [Theory]
@@ -276,6 +411,8 @@ public sealed class TrafficLogTests : IDisposable
         using (var seed = File.OpenWrite(old))
         {
             seed.Write(System.Text.Encoding.UTF8.GetBytes(TrafficLog.Header + "\r\n"));
+            seed.Seek(-1, SeekOrigin.End);
+            seed.WriteByte((byte)'\n');
         }
 
         var clock = new RetentionClock(_time);
