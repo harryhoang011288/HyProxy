@@ -3,6 +3,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from http.client import HTTPConnection
+import os
 from pathlib import Path
 import re
 import sys
@@ -14,20 +15,24 @@ from loopback import LOOP, require
 from performance import cpu, rss
 
 
-def arguments(description):
+def arguments(description, *, paired=False):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument('--proxy', type=Path, required=True)
+    if paired:
+        parser.add_argument('--baseline', type=Path, required=True)
     parser.add_argument('--version', required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    require(args.proxy.is_absolute() and args.proxy.suffix.lower() in ('.dll', '.exe')
-            and args.proxy.is_file(), 'Expected an absolute candidate executable or DLL path')
+    for path in ([args.proxy, args.baseline] if paired else [args.proxy]):
+        native = paired and os.name == 'posix' and not path.suffix and os.access(path, os.X_OK)
+        require(path.is_absolute() and path.is_file() and (native or path.suffix.lower() in ('.dll', '.exe')),
+                'Expected an absolute executable or DLL path')
     require(re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', args.version), 'Expected numeric CLI version')
     require(args.output.suffix.lower() == '.json' and not args.output.exists(), 'Expected a new JSON file')
     return args
 
 
-def measure(app, proc, clients, run):
+def measure(app, proc, clients, run, on_finished=None):
     """Start all connections together and measure until the final client finishes."""
     def begin():
         # Timestamp before releasing any client, after all sockets are connected.
@@ -52,7 +57,10 @@ def measure(app, proc, clients, run):
             peak = max(peak, rss(proc))
             time.sleep(.01)
         peak = max(peak, rss(proc))
-        elapsed = max(job.result()[1] for job in jobs) - start
+        finished = max(job.result()[1] for job in jobs)
+        elapsed = finished - start
+        if on_finished is not None:
+            on_finished(finished)
         cost = cpu(proc) - used
         samples = [s for job in jobs for s in job.result()[0]]
     return samples, elapsed, cost, peak

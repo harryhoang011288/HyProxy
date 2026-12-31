@@ -42,8 +42,11 @@ public sealed class AdvancedWafTests
         Assert.True(CoreRules.Required(new ProxyConfig { Sites = [site with { Waf = new() { Advanced = new() } }] }));
     }
 
-    [Fact]
-    public async Task Preparation_is_invisible_and_the_first_burst_is_inspected_once_per_request()
+    [Theory]
+    [InlineData("/")]
+    [InlineData("/products/new")]
+    [InlineData("/catalog/today")]
+    public async Task Preparation_is_invisible_and_the_first_burst_is_inspected_once_per_request(string path)
     {
         await using var backend = await TestBackend.StartAsync();
         var config = TestProxy.LoopbackConfig(TestProxy.Site("intranet", backend.Address)) with
@@ -57,7 +60,7 @@ public sealed class AdvancedWafTests
         Assert.Empty(monitor.SecurityReport().Entries);
         using var visitor = proxy.Client();
         visitor.DefaultRequestHeaders.Add("X-Flag", "private-test");
-        var url = proxy.Url(Host);
+        var url = proxy.Url(Host, path);
         await Task.WhenAll(Enumerable.Range(0, 24).Select(async _ =>
         {
             using var response = await visitor.GetAsync(url, Token);
@@ -66,6 +69,7 @@ public sealed class AdvancedWafTests
 
         await proxy.LoggedAsync(row => row.Id == 24);
         Assert.Equal(24, backend.Requests.Count);
+        Assert.All(backend.Requests, request => Assert.Equal(path, request.Target));
         var entry = Assert.Single(monitor.TuningReport().Entries);
         Assert.Equal("custom.Flag", entry.Rule);
         Assert.Equal(24, entry.BelowThreshold);

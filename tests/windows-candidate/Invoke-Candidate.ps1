@@ -17,6 +17,7 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Signed')][ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ExpectedSignerSha256,
     [Parameter(Mandatory, ParameterSetName = 'Test')][switch]$UnsignedTest,
     [hashtable]$Previous,
+    [Parameter(ParameterSetName = 'Test')][hashtable]$StartupBaseline,
     [switch]$Staging,
     [Parameter(Mandatory)][string]$Results
 )
@@ -72,6 +73,8 @@ function Read-Package([hashtable]$Spec, [string]$Folder, [switch]$Extract) {
         ProductVersion = $info.ProductVersion
         FileVersion = $info.FileVersion
         CountrySha256 = $Spec.CountrySha256.ToLowerInvariant()
+        ArchiveBytes = (Get-Item -LiteralPath $source).Length
+        ExecutableBytes = (Get-Item -LiteralPath (Join-Path $Folder 'ReverseProxy.exe')).Length
         ArchiveSha256 = $verified.SHA256
         ExecutableSha256 = $verified.ExecutableSha256
         FilesVerified = $verified.FilesVerified
@@ -113,6 +116,15 @@ try {
         $record.Previous = Read-Package $Previous $priorFolder -Extract
     }
 
+    if ($PSBoundParameters.ContainsKey('StartupBaseline')) {
+        if (!$StartupBaseline -or $StartupBaseline.Version -cne $ExpectedVersion -or
+            $StartupBaseline.ExecutableSha256 -eq $ExpectedExecutableSha256) {
+            throw 'Supply a distinct startup baseline with the same CLI version.'
+        }
+        $baselineFolder = Join-Path $scratch.FullName 'baseline'
+        $record.StartupBaseline = Read-Package $StartupBaseline $baselineFolder -Extract
+    }
+
     # Pilot checks the CLI version in its private data folder before starting the first proxy.
     $evidence = $scratch.CreateSubdirectory('evidence').FullName
     $checks = @('capacity')
@@ -126,6 +138,19 @@ try {
         }
     }
 
+    if ($PSBoundParameters.ContainsKey('StartupBaseline')) {
+        $comparison = Join-Path $evidence 'startup.json'
+        $baselineExe = Join-Path $baselineFolder 'ReverseProxy.exe'
+        & python -B (Join-Path $PSScriptRoot 'startup.py') --proxy $exe --version $ExpectedVersion `
+            --baseline $baselineExe --output $comparison
+        if ($LASTEXITCODE -ne 0) { throw 'Paired startup comparison failed.' }
+        $startup = Get-Content -LiteralPath $comparison -Raw | ConvertFrom-Json
+        if ($startup.baselineSha256 -ne $record.StartupBaseline.ExecutableSha256 -or
+            $startup.candidateSha256 -ne $record.ExecutableSha256) {
+            throw 'Startup measurements do not match the verified executables.'
+        }
+        $null = Read-Package $StartupBaseline $baselineFolder
+    }
     if ($record.Previous) {
         $recovery = Join-Path $evidence 'recovery.json'
         $priorExe = Join-Path $priorFolder 'ReverseProxy.exe'

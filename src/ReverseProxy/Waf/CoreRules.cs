@@ -72,7 +72,8 @@ internal static class CoreRules
         var context = new DefaultHttpContext();
         context.Request.Method = HttpMethods.Get;
         context.Request.Host = new HostString("warmup.example");
-        context.Request.Path = "/";
+        // A bare slash leaves path rules cold until visitors contend for the inspection slots.
+        context.Request.Path = "/products/new";
         context.Request.Protocol = "HTTP/1.1";
         context.Request.Headers.Accept = "*/*";
         context.Request.Headers.UserAgent = "HyProxy";

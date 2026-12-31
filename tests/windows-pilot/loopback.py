@@ -66,9 +66,10 @@ class Origin(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
 
 class Pilot:
-    def __init__(self, binary, policies, capture=True, csv=False, expected_version='1.1.0'):
+    def __init__(self, binary, policies, capture=True, csv=False, expected_version='1.1.0', *, measure_startup=False):
         self.binary = binary.resolve(strict=True)
         self.expected_version = expected_version
+        self.measure_startup = measure_startup
         self.policies = policies
         self.capture, self.csv, self.key = capture, csv, None
         self.rows = 0
@@ -117,20 +118,36 @@ class Pilot:
             pw = secrets.token_urlsafe(30)
             cli(['set-password']+data,(pw+'\n').encode())
             reservations.close()
+            if self.measure_startup:
+                self.launched_at = time.perf_counter()
             self.proc = subprocess.Popen(cmd+data,cwd=self.work,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             stack.callback(self.stop)
-            for _ in range(300):
-                require(self.proc.poll() is None,'Proxy closed during startup')
-                try:
-                    if self.api('hello')['passwordSet']: break
-                except OSError: time.sleep(.1)
-            else: raise TimeoutError('Proxy did not become ready')
+            self.wait_ready()
             self.key = self.api('sign-in',dict(name='admin',password=pw))['key']
             supplied = self.api('config')['config']
             require(supplied['listen']['address']==LOOP and 'waf' not in supplied,'Fixture settings changed')
             require([s['name'] for s in supplied['sites']]==list(self.policies),'Unexpected sites')
             self.stack = stack.pop_all()
         return self
+
+    def wait_ready(self):
+        # Only the paired comparison samples startup. Keep the historical pilot's polling cadence.
+        for _ in range(3000 if self.measure_startup else 300):
+            require(self.proc.poll() is None, 'Proxy closed during startup')
+            if self.measure_startup and time.perf_counter() - self.launched_at >= 30:
+                break
+            try:
+                hello = self.api('hello')
+                if hello['passwordSet']:
+                    if self.measure_startup:
+                        self.process_ready_seconds = time.perf_counter() - self.launched_at
+                        if self.process_ready_seconds >= 30:
+                            break
+                        require(hello['version'] == self.expected_version, 'Unexpected active version')
+                    return
+            except OSError:
+                time.sleep(.01 if self.measure_startup else .1)
+        raise TimeoutError('Proxy did not become ready')
 
     def __exit__(self,*exc):
         try:
@@ -151,6 +168,12 @@ class Pilot:
         h = {'Content-Type':'application/json'}
         if self.key: h['Authorization'] = 'Bearer '+self.key
         with contextlib.closing(HTTPConnection(LOOP,self.admin,timeout=20)) as client:
+            if self.measure_startup and route == 'hello':
+                # Windows can spend seconds retrying a refused loopback connection.
+                # Once connected, allow the usual time for the first admin response.
+                client.timeout = .025
+                client.connect()
+                client.sock.settimeout(20)
             client.request(verb or ('GET' if data is None else 'POST'),'/api/'+route,
                            None if data is None else json.dumps(data).encode(),h)
             reply = client.getresponse()
