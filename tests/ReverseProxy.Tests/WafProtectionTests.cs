@@ -63,6 +63,55 @@ public sealed class WafProtectionTests
     }
 
     [Fact]
+    public async Task Identical_saves_and_imports_preserve_temporary_blocks_routes_and_history()
+    {
+        var time = new ManualTime("2030-01-01T00:00:00Z");
+        await using var backend = await TestBackend.StartAsync();
+        var config = TestProxy.LoopbackConfig(TestProxy.Site("intranet", backend.Address))
+            with { Waf = new() { Mode = WafMode.Block, Protection = Update } };
+        await using var proxy = await TestProxy.StartAsync(config, time);
+        using var visitor = proxy.Client();
+        var store = proxy.Server.Store;
+        var original = store.Current;
+        var route = Assert.Single(original.Active.Routes);
+        var id = 0L;
+
+        async Task ExpectBlock(string rule)
+        {
+            using var response = await visitor.GetAsync(proxy.Url(Host), Token);
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+            var row = await proxy.LoggedAsync(record => record.Id > id);
+            id = row.Id;
+            Assert.Equal(TrafficDenial.Waf, row.DenialReason);
+            Assert.Equal(rule, row.WafRule);
+        }
+
+        async Task ExpectUnchanged(SaveResult result)
+        {
+            Assert.False(result.Outdated);
+            Assert.Empty(result.Problems);
+            Assert.Same(original, result.Current);
+            Assert.True(store.Current.Active.Owns(route));
+            Assert.Empty(store.History());
+            await ExpectBlock("temporaryBlock");
+        }
+
+        await ExpectBlock("missingAgent");
+        await ExpectBlock("missingAgent");
+        visitor.DefaultRequestHeaders.Add("User-Agent", "Normal");
+        await ExpectBlock("temporaryBlock");
+        await ExpectUnchanged(store.Save(original.Config, original.Version));
+        await ExpectUnchanged(store.Import(Encoding.UTF8.GetString(store.Export()), original.Version));
+        Assert.Empty(backend.Requests);
+
+        proxy.Change(current => current with { Waf = null });
+        Assert.False(store.Current.Active.Owns(route));
+        Assert.Single(store.History());
+        Assert.Equal(backend.Name, await visitor.GetStringAsync(proxy.Url(Host), Token));
+        Assert.Single(backend.Requests);
+    }
+
+    [Fact]
     public async Task Scoped_patch_expires_and_feed_changes_and_rollback_take_effect_on_the_next_request()
     {
         var time = new ManualTime("2030-01-01T23:59:59Z");

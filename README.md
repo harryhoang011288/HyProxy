@@ -390,7 +390,7 @@ Protection checks run before the basic and advanced checks. A match returns 403 
 | Virtual patch | Up to 32 patches with distinct IDs using the custom rule ID format. Match either interpretation of a path prefix and optionally an HTTP method. Use UTC ending in `Z` or `+00:00`. A missing expiry keeps the patch active until removed. |
 | Bot controls | Match a missing or blank User-Agent if selected, or one of up to 64 literal case-insensitive substrings of up to 128 characters each. User-Agent values are self-reported and cannot prove identity. |
 
-**Shared addresses.** When a gateway replaces client addresses, one temporary block can affect all visitors behind it. Verify the direct IP in Traffic first. Each policy tracks at most 10,000 site and address pairs. At capacity new pairs wait for a free slot while all normal checks continue. Restarting the process or activating new settings resets strike counts and temporary blocks. Synchronized nodes share settings and maintain independent counts.
+**Shared addresses.** When a gateway replaces client addresses, one temporary block can affect all visitors behind it. Verify the direct IP in Traffic first. Each policy tracks at most 10,000 site and address pairs. At capacity new pairs wait for a free slot while all normal checks continue. Restarting the process or activating changed settings resets strike counts and temporary blocks. Saving or importing identical settings keeps both intact. Synchronized nodes share settings and maintain independent counts.
 
 ### Security reporting
 
@@ -494,7 +494,7 @@ Run these commands in PowerShell as an administrator.
 | Start, stop, restart | `Start-Service ReverseProxy`, `Stop-Service ReverseProxy`, `Restart-Service ReverseProxy` |
 | Replace a forgotten password | `& 'C:\Program Files\ReverseProxy\ReverseProxy.exe' set-password` |
 | Update | Follow [upgrade and recovery](#upgrade-and-recovery). Verify the new package and run its `install.ps1`. Repeat `-VirtualServiceAccount` for a pilot. Settings stay. |
-| Back up the settings | Copy `C:\ProgramData\ReverseProxy\config.json`. The proxy also keeps the last 20 versions in `backups`, next to it. |
+| Back up the settings | Copy `C:\ProgramData\ReverseProxy\config.json`. The proxy keeps up to 20 backup files in `backups` next to it. Repairing a damaged file preserves the damaged bytes. When a repair changes the active settings, the previous working settings are saved as the newest backup. Identical saves on a healthy file leave history and the change audit untouched. |
 | Edit the settings by hand | Change `config.json`. The proxy notices within a few seconds. If there is a mistake in the file, it keeps the last good settings and reports the mistake on the admin page and in the event log. |
 | Uninstall | `powershell -NoProfile -ExecutionPolicy AllSigned -File 'C:\Program Files\ReverseProxy\uninstall.ps1'`. With `-RemoveData`, this also deletes settings, password and logs. |
 

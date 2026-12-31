@@ -186,6 +186,9 @@ public class CountryRecoveryTests
         Assert.Empty(restored.Problems);
         Assert.Equal(original, publisher.Current.Version);
         Assert.Null(publisher.FileError);
-        Assert.Equal(damaged, File.ReadAllBytes(Path.Combine(source.Paths.Backups, publisher.History()[0].Id)));
+        var history = publisher.History();
+        Assert.Equal(3, history.Count);
+        Assert.Equal(ConfigJson.Write(current.Config), File.ReadAllBytes(Path.Combine(source.Paths.Backups, history[0].Id)));
+        Assert.Equal(damaged, File.ReadAllBytes(Path.Combine(source.Paths.Backups, history[1].Id)));
     }
 }
