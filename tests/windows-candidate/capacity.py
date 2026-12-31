@@ -21,6 +21,11 @@ POST = ('POST', BODY, headers(SITE, 'application/json'))
 FILE = ('POST', UPLOAD, headers(SITE, 'multipart/form-data; boundary=FixtureBoundary'))
 INCOMPLETE = ('blocked', 503, 'waf')
 RELOAD = ('reloading', 503, '')
+WARM_OUTCOMES = {
+    'warmup': {('forwarded', 201, ''): 64},
+    'warmGetJson': {('forwarded', 200, ''): 96, ('forwarded', 201, ''): 96},
+    'warmMultipart': {('forwarded', 201, ''): 128},
+}
 
 
 def visit(client, request):
@@ -107,6 +112,15 @@ def batch(app, proc, name, clients, rounds, requests, totals, config):
                 f'Reload requires 192 forwards across two generations, got {len(ok)} forwards, '
                 f'{dispatched} backend calls, {counts[RELOAD]} reload 503s, {counts[INCOMPLETE]} incomplete 503s, '
                 f'inspection failures {dict(reasons)}, {len(set(versions))} versions, generations {dict(generations)}')
+    else:
+        # Reconciled failures still fail the standard workload, even during warmup.
+        require(name in WARM_OUTCOMES, 'Unknown capacity batch')
+        expected = WARM_OUTCOMES[name]
+        require(counts == expected and dispatched == sum(expected.values())
+                and all(r['site'] == SITE for r in rows),
+                f'{name} requires {sum(expected.values())} forwards in the expected status mix, '
+                f'backend calls {dispatched}, incomplete 503s {counts[INCOMPLETE]}, '
+                f'inspection failures {dict(reasons)}')
     return dict(name=name, clients=clients, requests=len(times), backendCalls=len(ok),
                 incomplete503=counts[INCOMPLETE], reload503=counts[RELOAD], failures=reasons,
                 versions=versions, generationCalls=[generations[i] for i in range(len(versions))],

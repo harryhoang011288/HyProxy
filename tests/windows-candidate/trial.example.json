@@ -22,7 +22,25 @@
     "maxP95Ms": 250,
     "maxP99Ms": 500,
     "minRps": 20,
-    "maxPeakMiB": 1024
+    "maxPeakMiB": 1024,
+    "workloads": {
+      "cold": {
+        "minRequests": 24,
+        "maxP99Ms": 500
+      },
+      "peak": {
+        "minRequests": 192,
+        "maxP99Ms": 500
+      },
+      "upload": {
+        "minRequests": 24,
+        "maxP99Ms": 500
+      },
+      "reload": {
+        "minRequests": 192,
+        "maxP99Ms": 500
+      }
+    }
   },
   "calibration": {
     "sampleSha256": "3333333333333333333333333333333333333333333333333333333333333333",
@@ -44,7 +62,31 @@
     "p95Ms": 90,
     "p99Ms": 180,
     "rps": 35,
-    "peakMiB": 412
+    "peakMiB": 412,
+    "overflow": 0,
+    "missingOutcomes": 0,
+    "workloads": {
+      "cold": {
+        "requests": 24,
+        "successful": 24,
+        "p99Ms": 200
+      },
+      "peak": {
+        "requests": 192,
+        "successful": 192,
+        "p99Ms": 200
+      },
+      "upload": {
+        "requests": 24,
+        "successful": 24,
+        "p99Ms": 200
+      },
+      "reload": {
+        "requests": 192,
+        "successful": 192,
+        "p99Ms": 200
+      }
+    }
   },
   "holdout": {
     "sampleSha256": "4444444444444444444444444444444444444444444444444444444444444444",
@@ -66,6 +108,30 @@
     "p95Ms": 120,
     "p99Ms": 215,
     "rps": 32,
-    "peakMiB": 410
+    "peakMiB": 410,
+    "overflow": 0,
+    "missingOutcomes": 0,
+    "workloads": {
+      "cold": {
+        "requests": 24,
+        "successful": 24,
+        "p99Ms": 200
+      },
+      "peak": {
+        "requests": 192,
+        "successful": 192,
+        "p99Ms": 200
+      },
+      "upload": {
+        "requests": 24,
+        "successful": 24,
+        "p99Ms": 200
+      },
+      "reload": {
+        "requests": 192,
+        "successful": 192,
+        "p99Ms": 200
+      }
+    }
   }
 }

@@ -666,7 +666,7 @@ They use high ports on localhost only. Some briefly add certificates to your own
 For the same Windows checks as CI, use a fresh, trusted Git checkout with PowerShell 7.2 or later, Windows PowerShell 5.1, .NET 10, Node 24, Python 3.12 and Edge. Run the following in PowerShell 7. Obtain the full expected commit ID from the review record.
 
 ```powershell
-python -m pip install --target obj/ui-testing -r tests/ui/requirements.txt -r tests/skills/requirements.txt
+python -m pip install --target obj/ui-testing -r tests/ui/requirements.txt -r tests/skills/requirements.txt psutil==7.2.2
 if ($LASTEXITCODE) { throw 'Dependency setup failed.' }
 $env:PYTHONPATH = (Resolve-Path obj/ui-testing).Path
 $revision = Read-Host 'Reviewed 40-digit Git commit ID'
@@ -690,7 +690,7 @@ Remove-Item Env:HYPROXY_LOAD_SECONDS
 
 Compare runs on the same machine. Both sustained tests require zero reload responses. The report separates successful requests from policy denials and reload responses (HTTP 503). It gives successful requests per second, median and 95th percentile successful request latency (capped at one second) and sampled working set. Memory includes the test host, clients and backend. Both runs disable CSV logging.
 
-The [candidate qualification check](tests/windows-candidate/README.md) measures the exact Windows test ZIP after package verification. Keep its synthetic results separate from the approved signed candidate, and rerun the check after signing. Compare cold bursts and reloads with normal warm traffic before choosing readiness and capacity limits. Review the four WAF modes and the per-site rollback rehearsal. Run the offline trial review tests with `python -B -m unittest discover -s tests/windows-candidate -p test_review_trial.py`.
+The [candidate qualification check](tests/windows-candidate/README.md) measures the exact Windows test ZIP after package verification. Keep its synthetic results separate from the approved signed candidate, and rerun the check after signing. Compare cold bursts and reloads with normal warm traffic before choosing readiness and capacity limits. Review the four WAF modes and the per-site rollback rehearsal. Run the offline candidate and trial review tests with `python -B -m unittest discover -s tests/windows-candidate -p 'test_*.py'`.
 
 The [Windows WAF pilot](tests/windows-pilot/README.md) replays staging checks, benchmarks, and inspection-limit tuning against the pinned HyProxy 1.1.0 baseline at `fc8071f`. Use **Actions → Windows WAF pilot (fc8071f) → Run workflow** for a repeatable comparison. Use the standard Windows suite above to verify the current application.
 
