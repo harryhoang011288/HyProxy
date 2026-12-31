@@ -30,6 +30,7 @@ For `-Suite DotNet`, select classes from `tests/ReverseProxy.Tests`. Omit `-Filt
 | Package verification, installation, ACLs, IIS rules or sync share permissions | `-Suite Installer` on Windows or Linux using synthetic packages and mocked host policies |
 | Certificate selection, enrollment, rollback or historical CSV permissions | `-Suite Installer` includes the mock PKI, recovery and ACL tests |
 | Staging access evidence and certificate changes | `CommandLineTests`, `SharedHttpsTests` and the optional IIS Express check in the README |
+| WAF pilot harness or benchmark changes | Run the [Windows WAF pilot](../../../tests/windows-pilot/README.md) against the pinned `fc8071f` baseline. Verify `native.json`, the IIS Express status and the reconciled report alongside the standard checks for the current revision |
 | Operations plan, administrator roster and reload budgets | `CommandLineTests`, `AccountTests`, `TrafficLogTests` and `TrafficReloadTests` |
 | Publisher heartbeat and settings recovery | `SyncHealthTests` and `ConfigStoreTests` with separate local folders |
 | Windows event summaries and test alert | `-Suite Installer` uses test doubles for the service and Application log |
