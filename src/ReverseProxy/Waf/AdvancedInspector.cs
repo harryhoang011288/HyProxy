@@ -14,6 +14,8 @@ internal sealed class AdvancedInspector(WafAdvancedSettings policy)
     private readonly (string Id, PathPattern Scope)[] _exclusions =
         [.. policy.Exclusions.Select(item => (item.RuleId, new PathPattern(item.Path)))];
 
+    private readonly bool _queryRules = policy.Rules.Any(rule => rule.Target == "query");
+
     public int Budget => policy.InspectionBytes;
     public bool ReachedThreshold(WafMatch match) => match.Score is null || match.Score >= policy.Threshold;
 
@@ -29,12 +31,13 @@ internal sealed class AdvancedInspector(WafAdvancedSettings policy)
         var score = 0;
         List<string>? contributors = null;
         var truncated = false;
-        var query = new List<KeyValuePair<string, string>>();
-        if (request.QueryString.HasValue && (policy.CoreRuleSet || _rules.Any(r => r.Rule.Target == "query")))
+        List<KeyValuePair<string, string>>? query = null;
+        if (request.QueryString.HasValue && (policy.CoreRuleSet || _queryRules))
         {
+            int count = 0;
             foreach (var pair in new QueryStringEnumerable(request.QueryString.Value))
             {
-                if (query.Count >= 256)
+                if (++count > 256)
                 {
                     return new("inspectionLimit", StatusCodes.Status414UriTooLong);
                 }
@@ -44,7 +47,11 @@ internal sealed class AdvancedInspector(WafAdvancedSettings policy)
                     return new("queryEncoding", StatusCodes.Status400BadRequest);
                 }
 
-                query.Add(new(pair.DecodeName().ToString(), pair.DecodeValue().ToString()));
+                // CRS reads the raw target. Only custom rules need another decoded copy.
+                if (_queryRules)
+                {
+                    (query ??= []).Add(new(pair.DecodeName().ToString(), pair.DecodeValue().ToString()));
+                }
             }
         }
 
@@ -59,7 +66,7 @@ internal sealed class AdvancedInspector(WafAdvancedSettings policy)
             var matched = rule.Target switch
             {
                 "path" => Contains(path.Literal) || Contains(path.Lenient),
-                "query" => query.Any(pair => Named(pair.Key) && Contains(pair.Value)),
+                "query" => query is not null && query.Any(pair => Named(pair.Key) && Contains(pair.Value)),
                 "header" => request.Headers.Any(pair => Named(pair.Key) && pair.Value.Any(Contains)),
                 "body" => fields.Any(pair => Named(pair.Key) && Contains(pair.Value)),
                 _ => false,
