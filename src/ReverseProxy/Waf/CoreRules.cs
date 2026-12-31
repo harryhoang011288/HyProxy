@@ -19,6 +19,7 @@ internal static class CoreRules
     private const int MaxFieldBytes = 256 * 1024;
     private static readonly Lazy<WafEngine> Engine = new(Build);
     private static readonly Lazy<bool> Prepared = new(WarmUp);
+    private static readonly InspectionHealth Health = new();
     private static readonly InspectionSlots Slots = new(Math.Clamp(Environment.ProcessorCount, 4, 16),
         queueLimit: 32, wait: TimeSpan.FromSeconds(1));
 
@@ -49,6 +50,10 @@ internal static class CoreRules
 
     internal static bool Required(ProxyConfig config) => config.Sites.Any(site =>
         (site.Waf ?? config.Waf) is { Mode: WafMode.Detect or WafMode.Block, Advanced.CoreRuleSet: true });
+
+    // The admin poll must never trigger preparation or evaluate the lazy engine.
+    public static InspectionStatus Status(ProxyConfig config) =>
+        Health.Status(Required(config), Prepared.IsValueCreated ? Prepared.Value : null, Engine.IsValueCreated, Slots.Status());
 
     public static void Prepare(ProxyConfig config, ILogger log)
     {
@@ -93,7 +98,16 @@ internal static class CoreRules
 
         using var lease = await Slots.EnterAsync(context.RequestAborted);
         context.RequestAborted.ThrowIfCancellationRequested();
-        Evaluate(context, bodyFields, add);
+        try
+        {
+            Evaluate(context, bodyFields, add);
+            Health.Record("succeeded");
+        }
+        catch (IncompleteException failure)
+        {
+            Health.Record(failure.Category);
+            throw;
+        }
     }
 
     // Keep the timeout callback and all transaction processing on the same thread.

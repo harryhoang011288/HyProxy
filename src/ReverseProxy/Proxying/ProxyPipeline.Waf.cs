@@ -76,6 +76,7 @@ internal sealed partial class ProxyPipeline
         {
             if (context.RequestAborted.IsCancellationRequested)
             {
+                if (match.FailureCategory == "cancelled") note.Finding = match;
                 note.Result = TrafficResult.VisitorLeft;
                 return;
             }
@@ -156,6 +157,8 @@ internal sealed partial class ProxyPipeline
     private void RecordMatch(RequestNote note, WafMatch match, bool blocking)
     {
         note.Finding = match;
+        // A disconnect during post-forward scoring has no policy decision or security event.
+        if (match.FailureCategory == "cancelled") return;
 
         // Keep per-request evidence in Traffic. Bound writes to the Windows Application log on busy sites.
         var minute = time.GetUtcNow().ToUnixTimeSeconds() / 60;

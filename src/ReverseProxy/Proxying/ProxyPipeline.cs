@@ -89,7 +89,8 @@ internal sealed partial class ProxyPipeline(ConfigStore store, TrafficMonitor mo
                 Scheme = context.Request.Scheme,
                 Host = note.Finding is null ? context.Request.Host.Value ?? "" : "",
                 Path = note.Finding is null ? context.Request.Path.ToUriComponent() : "/…",
-                WafRule = note.Finding?.Rule,
+                // Retain redaction and the cancellation category, but no decision for either WAF report.
+                WafRule = note.Finding?.FailureCategory == "cancelled" ? null : note.Finding?.Rule,
                 WafScore = note.Finding?.Score,
                 WafVersion = note.Finding is null ? null : note.Snapshot.Version,
                 WafThreshold = note.Finding?.Threshold,

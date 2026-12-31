@@ -852,6 +852,26 @@ def check_operator_monitoring(page):
 
     routes = page.get_by_role("status", name="Route status")
     expect(routes).to_contain_text("Routes ready")
+    health = page.get_by_role("region", name="WAF inspection health")
+    expect(health).to_contain_text("All sites since process start")
+
+    def failed_inspection(route):
+        response = route.fetch()
+        data = response.json()
+        data["inspection"].update(enabled=True, preparation="failed", engine="unavailable",
+                                  lastEvaluation="engine", completed=10, engineErrors=3, timeouts=1)
+        data["inspection"]["queue"].update(permits=4, active=4, depth=3, queueLimit=32, peakDepth=32,
+                                           waits=47, totalWaitMs=940, maxWaitMs=100, full=4, expired=2, cancelled=7)
+        route.fulfill(response=response, json=data)
+
+    page.route("**/api/live?*", failed_inspection)
+    expect(health).to_contain_text("Engine unavailable · Warmup failed · Last evaluation engine error")
+    expect(health).to_contain_text("Active 4 of 4 · Waiting 3 of 32 · Peak queue 32")
+    expect(health).to_contain_text("Completed 10 · Engine errors 3 · Timeouts 1")
+    expect(health).to_contain_text("Waits 47 · Total wait 940 ms · Longest wait 100 ms")
+    expect(health).to_contain_text("Queue full 4 · Wait expired 2 · Cancelled while waiting 7")
+    page.unroute("**/api/live?*", failed_inspection)
+    expect(health).not_to_contain_text("Engine unavailable")
 
     # A successful settings read, a stale publisher and a failed route update are independent signals.
     def stale_publisher(route):
