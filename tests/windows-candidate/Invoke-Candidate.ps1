@@ -16,6 +16,8 @@ param(
     [Parameter(Mandatory)][string]$ExpectedProductVersion,
     [Parameter(Mandatory, ParameterSetName = 'Signed')][ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ExpectedSignerSha256,
     [Parameter(Mandatory, ParameterSetName = 'Test')][switch]$UnsignedTest,
+    [hashtable]$Previous,
+    [switch]$Staging,
     [Parameter(Mandatory)][string]$Results
 )
 
@@ -36,8 +38,54 @@ function Assert-Revision {
     if ($LASTEXITCODE -ne 0 -or $changes) { throw 'A clean checkout is required.' }
 }
 
+# Apply the same trust level to both sides of an upgrade. Never take verification switches from the record.
+function Read-Package([hashtable]$Spec, [string]$Folder, [switch]$Extract) {
+    if ($Spec.Revision -isnot [string] -or $Spec.Revision -notmatch '\A[0-9a-fA-F]{40}\z') {
+        throw 'Supply a full package revision.'
+    }
+    $source = Get-LocalPath $Spec.Archive
+    $verify = @{ Archive = $source; ExpectedSha256 = $Spec.ZipSha256; PackageFolder = $Folder }
+    $pins = @{
+        ExpectedZipSha256 = $Spec.ZipSha256
+        ExpectedExecutableSha256 = $Spec.ExecutableSha256
+        ExpectedVersion = $Spec.Version
+        ExpectedProductVersion = $Spec.ProductVersion
+    }
+    if ($UnsignedTest) {
+        if ($Spec.SignerSha256) { throw 'Unsigned test mode cannot use signed package pins.' }
+        $pins.UnsignedTest = $true
+    } else {
+        $verify.Promotion = $true
+        $verify.ExpectedSignerSha256 = $Spec.SignerSha256
+        $pins.ExpectedSignerSha256 = $Spec.SignerSha256
+    }
+    if ($Extract) { Expand-StagePackage $source $Spec.ZipSha256 $Folder }
+    $verified = & (Join-Path $root 'scripts/verify-package.ps1') @verify
+    $info = (Get-Item -LiteralPath (Join-Path $Folder 'ReverseProxy.exe')).VersionInfo
+    Assert-CandidateIdentity -Verified $verified -FileVersion $info.FileVersion -ProductVersion $info.ProductVersion @pins
+    [ordered]@{
+        Revision = $Spec.Revision.ToLowerInvariant()
+        Version = $Spec.Version
+        ProductVersion = $info.ProductVersion
+        FileVersion = $info.FileVersion
+        ArchiveSha256 = $verified.SHA256
+        ExecutableSha256 = $verified.ExecutableSha256
+        FilesVerified = $verified.FilesVerified
+        SignaturesVerified = $verified.SignaturesVerified
+        SignerCertificateSha256 = $verified.SignerCertificateSha256
+    }
+}
+
 Assert-Revision
-$source = Get-LocalPath $Archive
+$candidate = @{
+    Revision = $ExpectedRevision
+    Archive = $Archive
+    Version = $ExpectedVersion
+    ProductVersion = $ExpectedProductVersion
+    ZipSha256 = $ExpectedZipSha256
+    ExecutableSha256 = $ExpectedExecutableSha256
+    SignerSha256 = $ExpectedSignerSha256
+}
 $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Results)
 $parent = Get-LocalPath ([IO.Path]::GetDirectoryName($path))
 $output = Join-Path $parent ([IO.Path]::GetFileName($path))
@@ -49,26 +97,16 @@ $scratch = New-StageDirectory
 try {
     $env:HYPROXY_PILOT_TEMP = $scratch.FullName
     $folder = Join-Path $scratch.FullName 'package'
-    Expand-StagePackage $source $ExpectedZipSha256 $folder
-    $verify = @{ Archive = $source; ExpectedSha256 = $ExpectedZipSha256; PackageFolder = $folder }
-    $pins = @{
-        ExpectedZipSha256 = $ExpectedZipSha256
-        ExpectedExecutableSha256 = $ExpectedExecutableSha256
-        ExpectedVersion = $ExpectedVersion
-        ExpectedProductVersion = $ExpectedProductVersion
-    }
-    if ($UnsignedTest) {
-        $pins.UnsignedTest = $true
-    } else {
-        $verify.Promotion = $true
-        $verify.ExpectedSignerSha256 = $ExpectedSignerSha256
-        $pins.ExpectedSignerSha256 = $ExpectedSignerSha256
-    }
-    $verifier = Join-Path $root 'scripts/verify-package.ps1'
-    $verified = & $verifier @verify
+    $record = Read-Package $candidate $folder -Extract
     $exe = Join-Path $folder 'ReverseProxy.exe'
-    $info = (Get-Item -LiteralPath $exe).VersionInfo
-    Assert-CandidateIdentity -Verified $verified -FileVersion $info.FileVersion -ProductVersion $info.ProductVersion @pins
+    $record.Previous = $null
+    if ($PSBoundParameters.ContainsKey('Previous')) {
+        if (!$Previous -or $Previous.ExecutableSha256 -eq $ExpectedExecutableSha256) {
+            throw 'Recovery requires a distinct previous executable.'
+        }
+        $priorFolder = Join-Path $scratch.FullName 'previous'
+        $record.Previous = Read-Package $Previous $priorFolder -Extract
+    }
 
     # Pilot checks the CLI version in its private data folder before starting the first proxy.
     $evidence = $scratch.CreateSubdirectory('evidence').FullName
@@ -76,24 +114,29 @@ try {
     & python -B (Join-Path $PSScriptRoot 'capacity.py') --proxy $exe --version $ExpectedVersion --output $capacity
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $capacity -PathType Leaf)) { throw 'Capacity checks failed.' }
 
+    if ($record.Previous) {
+        $recovery = Join-Path $evidence 'recovery.json'
+        $priorExe = Join-Path $priorFolder 'ReverseProxy.exe'
+        & python -B (Join-Path $PSScriptRoot 'recovery.py') --proxy $exe --version $ExpectedVersion `
+            --previous $priorExe --previous-version $record.Previous.Version --output $recovery
+        if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $recovery -PathType Leaf)) { throw 'Upgrade rehearsal failed.' }
+        $null = Read-Package $Previous $priorFolder
+    }
+    if ($Staging) {
+        . (Join-Path $PSScriptRoot 'staging.ps1')
+        $stageResult = Join-Path $evidence 'staging.json'
+        Invoke-StagingChecks -Root $root -OutputPath $stageResult | Out-Host
+        if (!(Test-Path -LiteralPath $stageResult -PathType Leaf)) { throw 'No staging report.' }
+    }
+
     # Recheck the archive, full staged tree and checkout before recording successful measurements.
-    $final = & $verifier @verify
-    Assert-CandidateIdentity -Verified $final -FileVersion $info.FileVersion -ProductVersion $info.ProductVersion @pins
+    $null = Read-Package $candidate $folder
     Assert-Revision
     $hashes = [ordered]@{}
     foreach ($file in Get-ChildItem -LiteralPath $evidence -File -Filter '*.json') {
         $hashes[$file.Name] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     }
-    $record = [ordered]@{
-        Revision = $ExpectedRevision.ToLowerInvariant()
-        Version = $ExpectedVersion
-        ProductVersion = $info.ProductVersion
-        FileVersion = $info.FileVersion
-        ArchiveSha256 = $verified.SHA256
-        ExecutableSha256 = $verified.ExecutableSha256
-        FilesVerified = $verified.FilesVerified
-        SignaturesVerified = $verified.SignaturesVerified
-        SignerCertificateSha256 = $verified.SignerCertificateSha256
+    $record += [ordered]@{
         PackageMode = $PSCmdlet.ParameterSetName
         Platform = [Runtime.InteropServices.RuntimeInformation]::OSDescription
         Architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()

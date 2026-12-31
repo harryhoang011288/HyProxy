@@ -487,6 +487,8 @@ $recovery = @{
 
 The helper verifies both hashes before running `version`, `check` and `show` on temporary copies in a private local directory. It checks listener settings and removes the copies without binding a port or changing the installation.
 
+First run the [foreground upgrade rehearsal and Windows staging fixtures](tests/windows-candidate/README.md#rehearse-an-upgrade-and-a-return-to-service) using the exact signed candidate and recovery packages. Retain the resulting identities and check the IIS Express outcome.
+
 On an isolated Windows staging node, drain traffic and pause synchronization. Exercise an upgrade, then stop the service and restore the verified package, matching settings and database state. Check file digests, run `check`, start the service and verify installation using the matching package's checks. Repeat certificate, site and access checks, confirm the original policy and review service events. For older releases, run the access comparison with the reviewed verification build against compatible settings and logs. Record results per node before restoring synchronization and traffic.
 
 ## Everyday tasks

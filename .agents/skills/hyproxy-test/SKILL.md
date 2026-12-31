@@ -12,7 +12,7 @@ $verify = '.agents/skills/hyproxy-test/scripts/verify.ps1'
 pwsh -NoProfile -File $verify -Suite DotNet -Filter 'FullyQualifiedName~ConfigStoreTests|FullyQualifiedName~RoutingTests'
 ```
 
-Use [candidate qualification](../../../tests/windows-candidate/README.md) against the exact verified Windows package. Check cold bursts, warm load and reload accounting. Require the matching identity and measurement hashes. The historical pilot remains pinned.
+Use [candidate qualification](../../../tests/windows-candidate/README.md) against the exact verified Windows package. Check cold bursts, warm load and reload accounting. Require the matching identity and measurement hashes. The historical pilot remains pinned. For upgrade checks pass a distinct previous package and run `-Staging`. Read the foreground recovery results separately from checkout tests and live service evidence. Report missing IIS Express and platform skips.
 
 ## Select checks by impact
 

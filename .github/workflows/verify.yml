@@ -20,6 +20,12 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
+      - name: Check out the recovery fixture at the reviewed pre-change revision
+        uses: actions/checkout@v7
+        with:
+          ref: d868d50d1b22c236018b3c3433b2aeb6d9086b68
+          path: obj/recovery-source
+          persist-credentials: false
       - name: Install test dependencies
         run: python -m pip install -r tests/ui/requirements.txt -r tests/skills/requirements.txt psutil==7.2.2
       - name: Run Windows verification and check the test package
@@ -30,7 +36,20 @@ jobs:
           "Windows verification, packaging and isolated rollback checks passed for $($result.Revision)." >> $env:GITHUB_STEP_SUMMARY
           "HyProxy $($result.Version) unsigned test ZIP SHA-256 is $($result.TestZipSha256)." >> $env:GITHUB_STEP_SUMMARY
           "Test executable SHA-256 is $($result.TestExecutableSha256). Unsigned promotion was rejected." >> $env:GITHUB_STEP_SUMMARY
+          $revision = git -C obj/recovery-source rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $revision -ne 'd868d50d1b22c236018b3c3433b2aeb6d9086b68') { throw 'Unexpected recovery revision.' }
+          $old = & ./obj/recovery-source/.agents/skills/hyproxy-release/scripts/package.ps1 -ExpectedVersion '1.1.0'
           $candidate = @{
+            Staging = $true
+            Previous = @{
+              Revision = $revision
+              Archive = $old.Archive
+              Version = $old.Version
+              ProductVersion = $old.Version
+              ZipSha256 = $old.SHA256
+              ExecutableSha256 = $old.ExecutableSha256
+              SignerSha256 = $null
+            }
             ExpectedRevision = $result.Revision
             Archive = $result.TestArchive
             ExpectedZipSha256 = $result.TestZipSha256
