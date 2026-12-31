@@ -43,6 +43,8 @@ For `-Suite DotNet`, select classes from `tests/ReverseProxy.Tests`. Omit `-Filt
 
 For sustained reload checks, `FullyQualifiedName~TrafficReloadTests` selects both the header and country tests. Run them separately from unrelated tests. Require zero routing 503s in both sustained tests. Use `RouteReadinessTests` and `RouteRematchTests` for stale publication, cancellation and bounded fallback. Use the README's `HYPROXY_LOAD_SECONDS` example for detailed output. Report throughput, policy denials, reload 503s, latency and sampled process memory separately.
 
+For [Windows endurance](../../../tests/windows-candidate/README.md#windows-endurance-checks), check `capacity.json` and the four additional process trials in `endurance.json` individually. Reconcile sustained dispatches and WAF completions, collection counts, idle memory, queue pressure and latency. Check `HttpsEndurance` separately in `staging.json`. This pinned-certificate source test uses a temporary user certificate. Keep the default short regression in the suite.
+
 ## Verify platform coverage
 
 For a complete Windows candidate check follow [Development checks](../../../README.md#development-checks) and run `& .\tests\scripts\verify-windows.ps1 -ExpectedRevision $reviewedCommit` on a fresh, trusted checkout. This is the CI entry point. Record the full SHA and test package hashes with the logs. The script also exercises rejection of unsigned promotion. Signed approval and staging remain separate.

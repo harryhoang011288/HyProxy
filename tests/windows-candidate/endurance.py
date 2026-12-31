@@ -1,0 +1,129 @@
+"""Repeat the standard fixture on one host and exercise sustained HTTP traffic on a fresh process."""
+from collections import Counter
+import json
+import time
+
+import psutil
+
+import capacity
+from measurement import arguments, measure
+from loopback import Pilot, as_json, require
+from performance import quantile, rss
+
+CLIENTS = 8
+SECONDS = 60
+IDLE_SECONDS = 5
+# Synthetic CI guardrails. Each operator must choose independent limits for a site trial.
+BUDGET = dict(minOkRps=20, maxP95Ms=250, maxP99Ms=500, maxPeakMiB=1024)
+WORKLOAD = (capacity.GET, capacity.POST, capacity.FILE)
+
+
+def check_trials(trials):
+    require(len(trials) == 5, 'Expected five complete capacity trials')
+    for trial in trials:
+        require(all(trial[k] == trials[0][k] for k in
+                    ('platform', 'runtime', 'logicalCpus', 'mode', 'inspectionBytes', 'jsonBytes', 'multipartBytes')),
+                'Trial conditions changed')
+        require(trial['csvRows'] == trial['backendCalls'] == 600 and
+                [(r['name'], r['requests'], r['backendCalls']) for r in trial['batches']] ==
+                [('coldGet', 24, 24), ('warmup', 64, 64), ('warmGetJson', 192, 192),
+                 ('warmMultipart', 128, 128), ('reload', 192, 192)], 'Incomplete capacity trial')
+        require(all(not b['incomplete503'] and not b['reload503'] for b in trial['batches']),
+                'Unexpected capacity failure')
+
+
+def check_sustained(run):
+    require(run['seconds'] >= SECONDS and run['edits'] >= 10 and min(run['get'], run['json'], run['multipart']) > 0,
+            'Incomplete sustained workload')
+    require(run['requests'] == run['get'] + run['json'] + run['multipart'] == run['backendCalls']
+            == run['csvRows'] == run['inspected'], 'Sustained dispatch or inspection count mismatch')
+    require(run['reload503s'] == run['incomplete503s'] == 0, 'Unexpected sustained 503')
+    require(run['okRps'] >= BUDGET['minOkRps'] and run['p95Ms'] <= BUDGET['maxP95Ms']
+            and run['p99Ms'] <= BUDGET['maxP99Ms'] and run['sampledPeakMiB'] <= BUDGET['maxPeakMiB'],
+            'Sustained performance outside the fixture budget')
+
+
+def sustained(args):
+    policy = dict(mode='block', advanced=dict(coreRuleSet=True, inspectionBytes=capacity.LIMIT))
+    with Pilot(args.proxy, {capacity.SITE: policy}, csv=True, expected_version=args.version) as app:
+        proc = psutil.Process(app.proc.pid)
+        config = app.api('config')
+        site = config['config']['sites'][0]
+        require(site['waf']['mode'] == 'block' and site['waf']['advanced']['coreRuleSet']
+                and site['waf']['advanced']['inspectionBytes'] == capacity.LIMIT, 'Unexpected sustained policy')
+        snapshots = []
+
+        def snapshot():
+            status = app.api('live?after=2147483647')
+            snapshots.append(dict(workingSetMiB=rss(proc), **status['memory']))
+            return status
+
+        snapshot()
+        edits = 0
+
+        def run(client, index):
+            nonlocal edits
+            # Only the writer changes settings. Other clients keep their connections and continue forwarding.
+            start = time.perf_counter()
+            samples = []
+            while time.perf_counter() - start < SECONDS:
+                if index == 0 and time.perf_counter() - start >= (edits + 1) * 3:
+                    snapshot()
+                    edits += 1
+                    site['responseHeaders'] = {'X-Generation': '1'} if edits % 2 else {}
+                    saved = app.api('config', dict(config=config['config'], basedOn=config['version']), 'PUT')
+                    require(saved['version'] != config['version'], 'No settings change')
+                    config['version'] = saved['version']
+                kind = (index + len(samples)) % len(WORKLOAD)
+                before = time.perf_counter()
+                result, marker = capacity.visit(client, WORKLOAD[kind])
+                ms = (time.perf_counter() - before) * 1000
+                require(result[0] != 'forwarded' or index != 0 or marker == edits % 2,
+                        f'Stale response marker after edit {edits}, got generation {marker}')
+                samples.append((result, kind, ms))
+            return samples
+
+        samples, duration, cost, peak = measure(app, proc, CLIENTS, run)
+        findings = app.completed_report(len(samples))
+        live = snapshot()
+        require(live['routes']['state'] == 'ready' and live['version'] == config['version']
+                and live['metrics']['day']['requests'] == len(samples), 'Route or traffic totals differ')
+        health = live['inspection']
+        outcomes = Counter(sample[0] for sample in samples)
+        require(not findings and all(key[0] == 'forwarded' for key in outcomes),
+                f'Sustained outcomes {dict(outcomes)}, timeouts {health["timeouts"]}, engine errors '
+                f'{health["engineErrors"]}, queue {health["queue"]}, route state {live["routes"]["state"]}')
+        require(health['preparation'] == 'succeeded' and health['engine'] == 'ready'
+                and not health['timeouts'] and not health['engineErrors'], 'Incomplete CRS evaluation')
+        kinds = Counter(sample[1] for sample in samples)
+        timings = [sample[2] for sample in samples]
+        rows = capacity.check_csv(app, outcomes)
+        time.sleep(IDLE_SECONDS)
+        snapshot()
+        collections = [end - start for start, end in zip(snapshots[0]['collections'], snapshots[-1]['collections'])]
+        result = dict(seconds=duration, clients=CLIENTS, requests=len(samples), edits=edits, get=kinds[0],
+                      json=kinds[1], multipart=kinds[2], csvRows=rows, backendCalls=app.origin.count,
+                      reload503s=outcomes[capacity.RELOAD], incomplete503s=outcomes[capacity.INCOMPLETE],
+                      inspected=health['completed'], queue=health['queue'], proxyCpuSeconds=round(cost, 3),
+                      okRps=len(samples) / duration, p95Ms=quantile(timings, .95), p99Ms=quantile(timings, .99),
+                      sampledPeakMiB=peak, gcCollections=collections, idleSeconds=IDLE_SECONDS,
+                      before=snapshots[0], afterLoad=snapshots[-2], afterIdle=snapshots[-1],
+                      sampledPeakManagedBytes=max(row['managedBytes'] for row in snapshots))
+        check_sustained(result)
+        return result
+
+
+def main():
+    args = arguments(__doc__)
+    # Invoke-Candidate has just created capacity.json for this exact executable in its private results folder.
+    first = json.loads(args.output.with_name('capacity.json').read_bytes())
+    repeats = [capacity.run(args) for _ in range(4)]
+    check_trials([first, *repeats])
+    run = sustained(args)
+    print('Five full capacity trials. Sustained HTTP forwards', run['backendCalls'], 'edits', run['edits'])
+    with args.output.open('x', encoding='utf-8') as stream:
+        stream.write(as_json(dict(additionalTrials=repeats, sustained=run, budget=BUDGET)))
+
+
+if __name__ == '__main__':
+    main()

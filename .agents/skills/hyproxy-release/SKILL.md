@@ -44,7 +44,7 @@ The Windows job records the checked revision and test ZIP digest after verificat
 
 For a [virtual service account pilot](../../../README.md#pilot-a-virtual-service-account), use a clean staging node. Include `-VirtualServiceAccount` for installation, verification and upgrades. Record [key grants and rotation](../../../docs/service-key.md), process identity, sharing, restart and rollback results. Reconcile the [independent assessment](../../../docs/assessment.md) against the exact revision and signed archive. An approved exception defers migration until review.
 
-Before deployment, run [candidate qualification](../../../tests/windows-candidate/README.md) with independent revision, signer, version and final signed package pins. Retain the signed ZIP, identity and measurement digests together. Keep unsigned test evidence separate. Rehearse a return to the previous identity with `-Previous` and `-Staging` before the installed recovery drill. A shared numeric version cannot identify either build.
+Before deployment, run [candidate qualification](../../../tests/windows-candidate/README.md) with independent revision, signer, version and final signed package pins. Retain the signed ZIP, identity and measurement digests together. Include all five capacity trials and the [endurance checks](../../../tests/windows-candidate/README.md#windows-endurance-checks) in the staging review. Separate packaged HTTP results from the HTTPS source fixture. Keep unsigned test evidence separate. Rehearse a return to the previous identity with `-Previous` and `-Staging` before the installed recovery drill. A shared numeric version cannot identify either build.
 
 ## Deliver only the requested changes
 

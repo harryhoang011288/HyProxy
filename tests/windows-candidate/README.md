@@ -35,6 +35,16 @@ Require successful completion. `Sdk` identifies the SDK used for qualification. 
 - The Windows CI job uses `-UnsignedTest` with its own digest-verified build. It rejects promotion of that package. Its short-lived artifacts contain only synthetic reports and identity details. A passing test does not authorize release or establish a production capacity target.
 - Keep the [frozen Windows pilot](../windows-pilot/README.md) for historical comparisons. Rehearse recovery and establish site-specific acceptance criteria separately.
 
+## Windows endurance checks
+
+With `-Staging`, allow time for five capacity trials on the same runner and two sustained workloads. The CI job runs all three checks. Each fixture uses its own private data. No host receives an installed proxy or a new trust anchor.
+
+1. Read `capacity.json` and the four `additionalTrials` in `endurance.json`. Each trial starts the same verified executable in a new process on the same machine. Require 600 successful dispatches, every CSV row, both reload generations and zero unexpected 503s in each. Report the range of cold and reload latencies across runs.
+2. The HTTP test in `endurance.json` uses another fresh process for at least 60 seconds with eight concurrent clients. It rotates GET, JSON and 64 KiB multipart requests in CRS Block mode. One client changes a response header every three seconds and checks the next response. All responses, backend counts, completed inspections and CSV rows must agree. Require at least ten edits. Read CPU seconds, inspection queue delays, sampled peak working set and managed bytes, collection deltas for generations 0–2 and the working set after five idle seconds. Live status reads managed memory without forcing a collection. The last GC heap size describes the most recent collection. Samples may miss transient peaks.
+3. `staging.json` includes `HttpsEndurance` from a separate Release source test with a pinned temporary certificate, four paced clients, GET and JSON uploads and repeated settings edits for at least 30 seconds. Each visitor ID must reach the backend once. The request and response generation must agree. To run it in isolation from the checkout root, dot-source `tests/windows-candidate/staging.ps1` in PowerShell 7 and run `Invoke-HttpsEndurance -Root (Get-Location).Path`.
+
+These two sustained tests use conservative CI limits of 20 successful requests per second minimum, 250 ms p95 and 500 ms p99 maximum, and zero unexpected failures. The standalone HTTP process must also stay within a sampled 1,024 MiB working set. The HTTPS test includes deliberate client pacing, so compare each workload only with matching runs. These short synthetic limits cannot establish a site's capacity or a long-term memory trend. Agree on workload and host budgets independently before a signed staging trial.
+
 ## Rehearse an upgrade and a return to service
 
 Use a second independently approved record for the previous signed ZIP. In addition to the candidate prerequisites, use a host with Windows PowerShell 5.1 and Microsoft IIS Express. Reserve loopback port 443 for the two-site TLS fixture. Start with the signed candidate parameters above and a different, unused results path.

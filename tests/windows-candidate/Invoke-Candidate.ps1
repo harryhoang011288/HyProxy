@@ -115,7 +115,10 @@ try {
 
     # Pilot checks the CLI version in its private data folder before starting the first proxy.
     $evidence = $scratch.CreateSubdirectory('evidence').FullName
-    foreach ($check in 'capacity', 'comparison', 'rollout') {
+    $checks = @('capacity')
+    if ($Staging) { $checks += 'endurance' }
+    $checks += @('comparison', 'rollout')
+    foreach ($check in $checks) {
         $report = Join-Path $evidence "$check.json"
         & python -B (Join-Path $PSScriptRoot "$check.py") --proxy $exe --version $ExpectedVersion --output $report
         if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $report -PathType Leaf)) {
