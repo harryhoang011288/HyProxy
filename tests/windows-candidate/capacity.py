@@ -145,8 +145,7 @@ def check_csv(app, totals):
     raise TimeoutError('Missing traffic CSV rows')
 
 
-def main():
-    args = arguments(__doc__)
+def run(args):
     policy = dict(mode='block', advanced=dict(coreRuleSet=True, inspectionBytes=LIMIT))
     started = time.perf_counter()
     with Pilot(args.proxy, {SITE: policy}, csv=True, expected_version=args.version) as app:
@@ -172,6 +171,12 @@ def main():
             result['batches'].append(row)
             print(name, row['backendCalls'], '/', row['requests'], 'forwarded, p99 ms', row['p99Ms'])
         result.update(csvRows=check_csv(app, totals), backendCalls=app.origin.count)
+    return result
+
+
+def main():
+    args = arguments(__doc__)
+    result = run(args)
     with args.output.open('x', encoding='utf-8') as stream:
         stream.write(as_json(result))
 

@@ -20,6 +20,12 @@ internal sealed class StatusApi(ProxyServer server, TimeProvider time)
         {
             Now = now,
             RuntimeVersion = Environment.Version.ToString(),
+            Memory = new
+            {
+                ManagedBytes = GC.GetTotalMemory(forceFullCollection: false),
+                LastGcHeapBytes = GC.GetGCMemoryInfo().HeapSizeBytes,
+                Collections = new[] { GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2) },
+            },
             server.Monitor.Started,
             server.Monitor.InProgress,
             snapshot.Version,
