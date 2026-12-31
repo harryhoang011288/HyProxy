@@ -1,0 +1,168 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+globalThis.sessionStorage = { getItem: () => null, removeItem() {}, setItem() {} };
+const { call, isSignedIn, onSignedOut, useKey } = await import('../../src/ReverseProxy/Admin/Ui/api.js');
+const { forget, onSaved, refresh, remember, replaceConfig, save, state } = await import('../../src/ReverseProxy/Admin/Ui/state.js');
+
+test.beforeEach(() => {
+  useKey('first');
+  Object.assign(state, {
+    version: 'base',
+    config: { log: { enabled: false }, rules: [], trustedCountries: ['US'] },
+    live: { version: 'base', started: 1, sync: { role: 'standalone' } },
+    requests: [{ id: 7 }],
+    skippedRequests: 2,
+  });
+});
+
+test.afterEach(() => {
+  forget();
+  onSaved(() => {});
+  onSignedOut(() => {});
+});
+
+test('a read-only follower rejects edits before building or sending a draft', async t => {
+  state.live.sync.role = 'follower';
+  const change = t.mock.fn();
+  const send = t.mock.method(globalThis, 'fetch', async () => Response.json({}));
+  await assert.rejects(save(change), /publisher/);
+  assert.equal(change.mock.callCount(), 0);
+  assert.equal(send.mock.callCount(), 0);
+});
+
+test('a second conflict stops the edit and retains only the settings fetched after the first conflict', async t => {
+  const fresh = { ...state.config, log: { enabled: true } };
+  const saved = t.mock.fn();
+  onSaved(saved);
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (path, { method, body }) => {
+    calls.push([method, path, body && JSON.parse(body)]);
+    if (method === 'GET') return Response.json({ version: 'fresh', config: fresh });
+    return Response.json({}, { status: 409 });
+  });
+
+  const original = structuredClone(state.config);
+  await assert.rejects(save(config => config.rules.push({ name: 'Office' }), remember(config => config.rules)), { status: 409 });
+  assert.deepEqual(calls, [
+    ['PUT', '/api/config', { basedOn: 'base', config: { ...original, rules: [{ name: 'Office' }] } }],
+    ['GET', '/api/config', undefined],
+    ['PUT', '/api/config', { basedOn: 'fresh', config: { ...fresh, rules: [{ name: 'Office' }] } }],
+  ]);
+  assert.equal(state.version, 'fresh');
+  assert.deepEqual(state.config, fresh);
+  assert.equal(saved.mock.callCount(), 0);
+});
+
+test('confirming after an unrelated conflict binds the review to the rebased draft and saves once', async t => {
+  const fresh = { ...state.config, log: { enabled: true } };
+  const review = { reviewedVersion: 'candidate', unavailable: ['Intranet'] };
+  const saved = t.mock.fn();
+  const confirm = t.mock.fn(async () => true);
+  onSaved(saved, confirm);
+  const writes = [];
+  t.mock.method(globalThis, 'fetch', async (_, { method, body }) => {
+    if (method === 'GET') return Response.json({ version: 'fresh', config: fresh });
+    writes.push(JSON.parse(body));
+    if (writes.length === 1) return Response.json({}, { status: 409 });
+    if (writes.length === 2) return Response.json({ review }, { status: 422 });
+    return Response.json({ version: 'candidate', config: writes[2].config });
+  });
+
+  await save(config => { config.trustedCountries = ['AU']; }, remember(config => config.trustedCountries));
+  const draft = { basedOn: 'fresh', config: { ...fresh, trustedCountries: ['AU'] } };
+  assert.deepEqual(writes.slice(1), [draft, { ...draft, reviewedVersion: 'candidate' }]);
+  assert.deepEqual(confirm.mock.calls.map(call => call.arguments), [[review]]);
+  assert.equal(state.version, 'candidate');
+  assert.deepEqual(state.config, draft.config);
+  assert.equal(saved.mock.callCount(), 1);
+});
+
+test('declining an access review leaves the current settings and traffic untouched', async t => {
+  const before = structuredClone(state);
+  const saved = t.mock.fn();
+  const confirm = t.mock.fn(async () => false);
+  onSaved(saved, confirm);
+  const send = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ review: { reviewedVersion: 'candidate', unavailable: ['Intranet'] } }, { status: 422 }));
+  await assert.rejects(save(config => { config.trustedCountries = ['AU']; }), /No changes were saved/);
+  assert.equal(send.mock.callCount(), 1);
+  assert.equal(confirm.mock.callCount(), 1);
+  assert.equal(saved.mock.callCount(), 0);
+  assert.deepEqual(state, before);
+});
+
+test('an interrupted import response cannot publish the replacement or replay a possibly committed write', async t => {
+  const before = structuredClone(state);
+  const saved = t.mock.fn();
+  onSaved(saved);
+  const send = t.mock.method(globalThis, 'fetch', async () => new Response('{"version":"candidate","config":'));
+  const candidate = { json: '{"rules":[]}', reviewedVersion: 'candidate' };
+  await assert.rejects(replaceConfig('import', candidate, 'base'), { status: 200 });
+  assert.equal(send.mock.callCount(), 1);
+  const [path, { method, body }] = send.mock.calls[0].arguments;
+  assert.equal(path, '/api/config/import');
+  assert.equal(method, 'POST');
+  assert.deepEqual(JSON.parse(body), { ...candidate, basedOn: 'base' });
+  assert.equal(saved.mock.callCount(), 0);
+  assert.deepEqual(state, before);
+});
+
+test('a poll can observe a successful write before the editor receives its acknowledgment', async t => {
+  const committed = { version: 'updated', config: { ...state.config, log: { enabled: true } } };
+  const saved = t.mock.fn();
+  onSaved(saved);
+  const response = Promise.withResolvers();
+  const send = t.mock.method(globalThis, 'fetch', async (path, { method }) => {
+    if (method === 'PUT') return response.promise;
+    if (path === '/api/config') return Response.json(committed);
+    return Response.json({ ...state.live, version: 'updated', requests: [{ id: 10 }] });
+  });
+
+  const pending = save(config => { config.log.enabled = true; }, remember(config => config.log));
+  assert.equal(await refresh(), true);
+  assert.equal(saved.mock.callCount(), 0);
+  response.resolve(Response.json(committed));
+  await pending;
+  assert.equal(saved.mock.callCount(), 1);
+  assert.equal(send.mock.callCount(), 3);
+  assert.equal(state.version, 'updated');
+  assert.equal(state.live.version, 'updated');
+  assert.deepEqual(state.requests, [{ id: 10 }, { id: 7 }]);
+  assert.equal(state.skippedRequests, 4);
+});
+
+test('a failed restart snapshot keeps the old cursor until a complete replacement arrives', async t => {
+  const before = structuredClone(state);
+  const live = { ...state.live, started: 2 };
+  const replies = [
+    Response.json({ ...live, requests: [] }),
+    Response.json({ ...live, requests: null }),
+    Response.json({ ...live, requests: [] }),
+    Response.json({ ...live, requests: [{ id: 1 }, { id: 2 }] }),
+  ];
+  const send = t.mock.method(globalThis, 'fetch', async () => replies.shift());
+  await assert.rejects(refresh(), { status: 200 });
+  assert.deepEqual(state, before);
+  assert.equal(await refresh(), true);
+  assert.deepEqual(send.mock.calls.map(call => call.arguments[0]),
+    ['/api/live?after=7', '/api/live', '/api/live?after=7', '/api/live']);
+  assert.deepEqual(state.requests, [{ id: 2 }, { id: 1 }]);
+  assert.equal(state.skippedRequests, 0);
+});
+
+test('a late unauthorized response from an ordinary request cannot sign out a new session', async t => {
+  const signedOut = t.mock.fn();
+  onSignedOut(signedOut);
+  const response = Promise.withResolvers();
+  t.mock.method(globalThis, 'fetch', async (_, { headers }) =>
+    headers.Authorization === 'Bearer first' ? response.promise : Response.json(headers.Authorization));
+  const pending = call('GET', '/api/accounts');
+  forget();
+  useKey('second');
+  response.resolve(new Response(null, { status: 401 }));
+  await assert.rejects(pending, { status: 401 });
+  assert.equal(signedOut.mock.callCount(), 0);
+  assert.equal(isSignedIn(), true);
+  assert.equal(await call('GET', '/api/accounts'), 'Bearer second');
+});

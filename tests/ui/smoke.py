@@ -1,4 +1,5 @@
 """Exercise the embedded admin UI against an isolated loopback-only Release build."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -894,7 +895,7 @@ def check_operator_monitoring(page):
     expect(routes).to_contain_text("Routes ready")
 
 
-def exercise(folder):
+def exercise(folder, chromium=None):
     exe = Path(__file__).resolve().parents[2] / "src/ReverseProxy/bin/Release/net10.0/ReverseProxy.dll"
     command = ["dotnet", str(exe), "--data", str(folder)]
     environment = {k: v for k, v in os.environ.items() if not k.upper().startswith("HYPROXY_SYNC_")}
@@ -928,7 +929,8 @@ def exercise(folder):
             raise TimeoutError("Admin listener did not start")
 
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(channel="msedge")
+            browser = (playwright.chromium.launch(executable_path=chromium) if chromium
+                       else playwright.chromium.launch(channel="msedge"))
             page = browser.new_page()
             page.set_default_timeout(10000)
             errors = []
@@ -1047,6 +1049,9 @@ def exercise(folder):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--chromium", metavar="PATH", help="Use a local Chromium executable instead of Edge.")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="hyproxy-ui-") as directory:
-        exercise(Path(directory))
+        exercise(Path(directory), args.chromium)
     print("Admin browser smoke test passed.")
