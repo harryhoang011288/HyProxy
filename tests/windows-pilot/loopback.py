@@ -66,8 +66,9 @@ class Origin(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
 
 class Pilot:
-    def __init__(self, binary, policies, capture=True, csv=False):
+    def __init__(self, binary, policies, capture=True, csv=False, expected_version='1.1.0'):
         self.binary = binary.resolve(strict=True)
+        self.expected_version = expected_version
         self.policies = policies
         self.capture, self.csv, self.key = capture, csv, None
         self.rows = 0
@@ -111,7 +112,7 @@ class Pilot:
             def cli(args,stdin=None):
                 return subprocess.run(cmd+args,cwd=self.work,input=stdin,capture_output=True,check=True,env=env,timeout=45).stdout
             self.version = cli(['version']).decode('utf-8-sig').strip()
-            require(self.version == '1.1.0','Unexpected HyProxy version')
+            require(self.version == self.expected_version,'Unexpected HyProxy version')
             cli(['check']+data)
             pw = secrets.token_urlsafe(30)
             cli(['set-password']+data,(pw+'\n').encode())

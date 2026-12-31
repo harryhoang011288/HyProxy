@@ -46,21 +46,74 @@ function New-Object([string] $TypeName) {
     }
     $mock | Add-Member ScriptMethod WaitForExit { return $state.fail -ne 'timeout' }
     $mock | Add-Member ScriptMethod Kill { $state.killed = $true }
-    $mock | Add-Member ScriptMethod Dispose {}
+    $mock | Add-Member ScriptMethod Dispose {
+        if ($state.cleanup -and $state.commands.Count -eq 1) {
+            # Simulate a lock on just this private directory, independently of host file-sharing rules.
+            $folder | Add-Member ScriptMethod Delete {
+                if (!$args[0] -or $this.FullName -ne $state.scratch) { throw 'Unexpected deletion.' }
+                $state.attempts++
+                $detail = "$private $($this.FullName)"
+                if ($state.cleanup -eq 'unexpected') { throw [InvalidOperationException]::new($detail) }
+                if ($state.cleanup -eq 'denied') { throw [UnauthorizedAccessException]::new($detail) }
+                if ($state.cleanup -eq 'persistent' -or $state.attempts -le 2) {
+                    throw [IO.IOException]::new($detail, -2147024864) # Sharing violation
+                }
+                [IO.Directory]::Delete($this.FullName, $true)
+            } -Force
+        }
+    }
     return $mock
 }
 
-function Assert-Rehearsal([string] $ExpectedStage, [string] $Commands) {
+function Start-Sleep([int] $Milliseconds) {
+    if (!$state.cleanup) { Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds; return }
+    $state.delays += $Milliseconds
+    if ($state.delays.Count -gt 4) { throw 'Too many cleanup retries.' }
+}
+
+function Assert-Rehearsal([string] $ExpectedStage, [string] $Commands, [string] $Cleanup = '') {
     $state.commands = @()
     $state.scratch = $null
-    $outcome = try { & $tool @options *>&1 } catch { $_.Exception.Message }
+    $state.cleanup = $Cleanup
+    $state.attempts = 0
+    $state.delays = @()
+    $failed = $false
+    $outcome = try { & $tool @options *>&1 } catch { $failed = $true; $_.Exception.Message }
+    $retained = $state.scratch -and [IO.Directory]::Exists($state.scratch)
+    $expectRetained = $Cleanup -in 'persistent','unexpected','denied'
+    if ($retained -and $expectRetained) {
+        if ([IO.Path]::GetFileName($state.scratch) -notlike 'HyProxy-*' -or
+            [IO.Directory]::GetParent($state.scratch).FullName -ne [IO.Directory]::GetParent($fixture).FullName) {
+            throw 'Unexpected scratch location.'
+        }
+        [IO.Directory]::Delete($state.scratch, $true)
+    }
     if (@($outcome).Count -ne 1 -or ($outcome | ConvertTo-Json -Compress) -match "$private|previous.exe|reviewed.json|127.0.0.1") {
         throw 'Unexpected output or disclosure.'
     }
-    if ($state.scratch -and [IO.Directory]::Exists($state.scratch)) { throw 'Temporary directory was retained.' }
     if (($state.commands -join ',') -ne $Commands) { throw 'Unexpected commands.' }
-    if ($ExpectedStage) {
-        if ($outcome -ne "Rollback rehearsal failed during $ExpectedStage.") { throw "Expected a failure during $ExpectedStage." }
+    $expected = if ($ExpectedStage) { "Rollback rehearsal failed during $ExpectedStage." } else { '' }
+    switch ($Cleanup) {
+        transient {
+            if ($state.attempts -ne 3 -or ($state.delays -join ',') -ne '100,200') { throw 'Transient cleanup retry failed.' }
+        }
+        persistent {
+            if ($state.attempts -ne 5 -or ($state.delays -join ',') -ne '100,200,300,400') { throw 'Incorrect retry limit.' }
+            $expected += ' Could not remove the private rollback rehearsal directory on attempt 5 (I/O error, HRESULT 0x80070020).'
+        }
+        unexpected {
+            if ($state.attempts -ne 1 -or $state.delays.Count) { throw 'Retried a non-I/O failure.' }
+            $expected += ' Could not remove the private rollback rehearsal directory on attempt 1 (unexpected error, HRESULT 0x80131509).'
+        }
+        denied {
+            $limit = if ([IO.Path]::DirectorySeparatorChar -eq '\') { 5 } else { 1 }
+            if ($state.attempts -ne $limit -or $state.delays.Count -ne ($limit - 1)) { throw 'Unexpected access denial retry count.' }
+            $expected += " Could not remove the private rollback rehearsal directory on attempt $limit (access denied, HRESULT 0x80070005)."
+        }
+    }
+    if ($retained -ne $expectRetained) { throw 'Unexpected temporary directory retention.' }
+    if ($expected) {
+        if (!$failed -or $outcome -cne $expected.TrimStart()) { throw "Expected a terminating failure during $ExpectedStage $Cleanup." }
     } elseif ($outcome.Validation -ne 'Passed' -or $outcome.Version -ne '1.1.0' -or
         $outcome.ProxySha256 -ne $options.ExpectedProxySha256 -or $outcome.ConfigSha256 -ne $options.ExpectedConfigSha256) {
         throw 'Incorrect success report.'
@@ -81,6 +134,14 @@ try {
     $state = @{ show = $json; fail = ''; killed = $false }
     $all = 'version,check,show'
     Assert-Rehearsal '' $all
+    Assert-Rehearsal '' $all 'transient'
+    Assert-Rehearsal '' $all 'persistent'
+    Assert-Rehearsal '' $all 'unexpected'
+    Assert-Rehearsal '' $all 'denied'
+    $state.fail = 'check'
+    Assert-Rehearsal 'settings validation' 'version,check' 'transient'
+    Assert-Rehearsal 'settings validation' 'version,check' 'persistent'
+    $state.fail = ''
     foreach ($key in 'ExpectedProxySha256','ExpectedConfigSha256','ExpectedVersion','ExpectedAddress',
         'ExpectedHttpPort','ExpectedHttpsPort','ExpectedAdminPort') {
         $original = $options[$key]

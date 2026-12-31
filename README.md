@@ -686,6 +686,8 @@ Remove-Item Env:HYPROXY_LOAD_SECONDS
 
 Compare runs on the same machine. The report separates successful requests from policy denials and reload responses (HTTP 503). It gives successful requests per second, median and 95th percentile successful request latency (capped at one second) and sampled working set. Memory includes the test host, clients and backend. Both runs disable CSV logging.
 
+The [candidate qualification check](tests/windows-candidate/README.md) measures the exact Windows test ZIP after package verification. Keep its synthetic results separate from the approved signed candidate, and rerun the check after signing. Compare cold bursts and reloads with normal warm traffic before choosing readiness and capacity limits.
+
 The [Windows WAF pilot](tests/windows-pilot/README.md) replays staging checks, benchmarks, and inspection-limit tuning against the pinned HyProxy 1.1.0 baseline at `fc8071f`. Use **Actions → Windows WAF pilot (fc8071f) → Run workflow** for a repeatable comparison. Use the standard Windows suite above to verify the current application.
 
 **Optional IIS Express check on Windows.** The regular suite tests two HTTPS sites with temporary origins and high ports. To repeat it with two [IIS Express 10](https://www.microsoft.com/en-us/download/details.aspx?id=48264) sites and literal port 443, first confirm that port 443 is free on `127.0.0.1`, `127.0.0.2` and `127.0.0.3`. Run from a checkout in PowerShell 7.2 or later.
