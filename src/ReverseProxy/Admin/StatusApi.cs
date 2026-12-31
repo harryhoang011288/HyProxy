@@ -12,6 +12,7 @@ internal sealed class StatusApi(ProxyServer server, TimeProvider time)
     public object Live(long after = 0)
     {
         var snapshot = server.Store.Current;
+        var routes = server.Proxy.RouteStatus(snapshot);
         var now = time.GetUtcNow();
         var metrics = server.Monitor.Metrics();
         return new
@@ -20,6 +21,7 @@ internal sealed class StatusApi(ProxyServer server, TimeProvider time)
             server.Monitor.Started,
             server.Monitor.InProgress,
             snapshot.Version,
+            Routes = routes,
             Sync = server.Store.SyncStatus,
             Metrics = new { Live = new { metrics.Live.Countries, metrics.Live.Reloading }, metrics.Hour, metrics.Day },
             History = metrics.Live.Counts,
@@ -27,7 +29,7 @@ internal sealed class StatusApi(ProxyServer server, TimeProvider time)
             Refused = server.Refused.Latest(snapshot.Active.AllowedClients.Contains, 8),
             Ports = server.Ports.Select(port => new { port.Name, Wanted = port.Wanted?.Port, Open = port.Open?.Port, port.Problem, port.Warning }),
             Sites = snapshot.Config.Sites.Select(site => DescribeSite(site, now)),
-            Notices = Notices.Find(server, now, snapshot),
+            Notices = Notices.Find(server, now, snapshot, routes),
             LogFolder = server.Paths.TrafficLogs,
             ConfigFile = server.Paths.Config,
         };

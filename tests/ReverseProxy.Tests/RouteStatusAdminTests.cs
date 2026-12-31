@@ -1,0 +1,30 @@
+using ReverseProxy.Admin;
+
+namespace ReverseProxy.Tests;
+
+public class RouteStatusAdminTests
+{
+    [Fact]
+    public async Task Route_notices_distinguish_a_short_update_from_a_stall_or_failure()
+    {
+        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig());
+        var snapshot = proxy.Server.Store.Current;
+        var ready = proxy.Server.Proxy.RouteStatus(snapshot);
+        Assert.Equal("ready", ready.State);
+        Assert.Equal(snapshot.Active.Revision, ready.CommittedRevision);
+        Assert.Equal(ready.CommittedRevision, ready.AppliedRevision);
+
+        Notice? RouteNotice(string state, long pending) =>
+            Notices.Find(proxy.Server, DateTimeOffset.UtcNow, snapshot,
+                ready with { State = state, PendingMilliseconds = pending })
+                .SingleOrDefault(notice => notice.Text.Contains("HTTP 503"));
+
+        Assert.Null(RouteNotice("pending", 999));
+        Assert.Equal("warning", RouteNotice("pending", 1000)?.Level);
+        Assert.Equal("warning", RouteNotice("retrying", 50)?.Level);
+        var failed = RouteNotice("failed", 1500);
+        Assert.Equal("error", failed?.Level);
+        Assert.Equal("settings", failed?.Page);
+        Assert.Null(RouteNotice("ready", 0));
+    }
+}

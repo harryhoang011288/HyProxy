@@ -33,7 +33,7 @@ internal sealed class ProxyApp : IAsyncDisposable
     public static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(5);
 
     private readonly WebApplication _app;
-    private readonly InMemoryConfigProvider _routes;
+    private readonly RoutePublication _publication;
     private readonly ConfigStore _store;
 
     public ProxyApp(Port http, Port https, ConfigStore store, CertificateCatalog certificates, TrafficMonitor monitor,
@@ -42,7 +42,10 @@ internal sealed class ProxyApp : IAsyncDisposable
     {
         _store = store;
         var active = store.Current.Active;
-        _routes = new InMemoryConfigProvider(active.Routes, active.Clusters, active.Revision);
+        var routes = new InMemoryConfigProvider(active.Routes, active.Clusters, active.Revision);
+        _publication = new RoutePublication(store, time, next => routes.Update(next.Routes, next.Clusters, next.Revision));
+        var readiness = new RouteReadiness();
+        readiness.Reported += _publication.Report;
 
         var builder = EmbeddedWebServer.CreateBuilder(loggerFactory);
         var services = builder.Services;
@@ -61,8 +64,8 @@ internal sealed class ProxyApp : IAsyncDisposable
         services.AddSingleton<IClusterChangeListener, CheckChangedSites>();
         services.AddSingleton<ILoadBalancingPolicy, FirstAvailablePolicy>();
         services.AddSingleton<MatcherPolicy, SiteHostPolicy>();
-        services.AddSingleton<IProxyConfigProvider>(_routes);
-        services.AddSingleton<RouteReadiness>();
+        services.AddSingleton<IProxyConfigProvider>(routes);
+        services.AddSingleton(readiness);
         services.AddSingleton<IConfigChangeListener>(provider => provider.GetRequiredService<RouteReadiness>());
         services.Configure<KeyManagementOptions>(options => options.XmlRepository = new KeysInMemory());
         services.AddReverseProxy().ConfigureHttpClient((_, handler) =>
@@ -122,18 +125,24 @@ internal sealed class ProxyApp : IAsyncDisposable
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        _store.Changed += Apply;
+        _store.Changed += _publication.Apply;
         return _app.StartAsync(cancellationToken);
     }
 
     /// <summary>Stops taking new connections and gives open requests until the token is cancelled to finish.</summary>
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        _store.Changed -= Apply;
+        _store.Changed -= _publication.Apply;
+        _publication.Dispose();
         await _app.StopAsync(cancellationToken);
     }
 
-    public ValueTask DisposeAsync() => _app.DisposeAsync();
+    public ValueTask DisposeAsync()
+    {
+        _store.Changed -= _publication.Apply;
+        _publication.Dispose();
+        return _app.DisposeAsync();
+    }
 
     internal static void ConfigureClient(SocketsHttpHandler handler)
     {
@@ -142,8 +151,7 @@ internal sealed class ProxyApp : IAsyncDisposable
         handler.PooledConnectionLifetime = TimeSpan.FromMinutes(10);
     }
 
-    private void Apply(ConfigSnapshot snapshot) =>
-        _routes.Update(snapshot.Active.Routes, snapshot.Active.Clusters, snapshot.Active.Revision);
+    public RouteStatus RouteStatus(ConfigSnapshot snapshot) => _publication.Status(snapshot);
 
     /// <summary>
     /// YARP can encrypt sticky-session cookies and creates keys for that at every start. This program uses

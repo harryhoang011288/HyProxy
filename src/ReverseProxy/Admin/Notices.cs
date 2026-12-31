@@ -1,6 +1,7 @@
 using ReverseProxy.Access;
 using ReverseProxy.Config;
 using ReverseProxy.Hosting;
+using ReverseProxy.Proxying;
 using ReverseProxy.Tls;
 
 namespace ReverseProxy.Admin;
@@ -12,13 +13,24 @@ public sealed record Notice(string Level, string Text, string Page);
 /// <summary>Everything that needs the administrator's attention, worst first.</summary>
 internal static class Notices
 {
-    public static IReadOnlyList<Notice> Find(ProxyServer server, DateTimeOffset now, ConfigSnapshot? snapshot = null)
+    public static IReadOnlyList<Notice> Find(ProxyServer server, DateTimeOffset now, ConfigSnapshot? snapshot = null,
+        RouteStatus? routes = null)
     {
         var errors = new List<Notice>();
         var warnings = new List<Notice>();
         var infos = new List<Notice>();
         snapshot ??= server.Store.Current;
+        routes ??= server.Proxy.RouteStatus(snapshot);
         var config = snapshot.Config;
+        if (routes.State == "failed")
+        {
+            errors.Add(new Notice("error", "Route updates failed and automatic retries have stopped. Visitors may receive HTTP 503. Check the route status in Settings.", "settings"));
+        }
+        else if (routes.State == "retrying" || routes is { State: "pending", PendingMilliseconds: >= 1000 })
+        {
+            warnings.Add(new Notice("warning", "The new routes are still pending. Visitors may receive HTTP 503 until the routes are ready.", "settings"));
+        }
+
         if (CountryDatabase.Version.Problem is { } databaseError)
         {
             errors.Add(new Notice("error", databaseError, "settings"));

@@ -850,10 +850,16 @@ def check_operator_monitoring(page):
 
     page.locator("nav").get_by_text("Settings").click()
 
-    # A successful settings read and a stale publisher are independent signals.
+    routes = page.get_by_role("status", name="Route status")
+    expect(routes).to_contain_text("Routes ready")
+
+    # A successful settings read, a stale publisher and a failed route update are independent signals.
     def stale_publisher(route):
         response = route.fetch()
         data = response.json()
+        assert data["routes"]["committedRevision"] == data["routes"]["appliedRevision"]
+        data["routes"].update(state="failed", appliedRevision="previous", retries=3,
+                              pendingMilliseconds=1700, failure="The route table could not be applied.")
         data["sync"] = dict(role="follower", problem=None, countryDatabaseVerified=True,
                             publisherProblem="Publisher heartbeat is stale.", publisherHeartbeatUtc=data["now"])
         route.fulfill(response=response, json=data)
@@ -862,7 +868,10 @@ def check_operator_monitoring(page):
     status = page.get_by_role("status").filter(has_text="Publisher heartbeat is stale.")
     expect(status).to_contain_text("Country database matches the publisher.")
     expect(status).to_contain_text("Last publisher heartbeat")
+    expect(routes).to_contain_text("Route update failed · Retries 3 · Pending for 1700 ms. The route table could not be applied.")
+    expect(routes).to_contain_text("Last applied revision previous")
     expect(page.get_by_text("This server manages its own settings.")).to_be_visible()
+    expect(routes).to_contain_text("Routes ready")
 
 
 def exercise(folder):

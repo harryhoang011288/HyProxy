@@ -127,4 +127,40 @@ public sealed class RouteReadinessTests : IDisposable
         Listener.ConfigurationApplied([_provider.GetConfig()]);
         Assert.Same(_store.Current, await other.WaitAsync(Timeout, Token));
     }
+
+    private sealed class QueuedTimers : TimeProvider
+    {
+        public Queue<Action> Callbacks { get; } = new();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Callbacks.Enqueue(() => callback(state));
+            return base.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    [Fact]
+    public void Queued_retries_cannot_replace_a_restored_revision_or_publish_after_stop()
+    {
+        var time = new QueuedTimers();
+        var calls = new List<string>();
+        using var publication = new RoutePublication(_store, time, active => calls.Add(active.Revision));
+        var first = _store.Current;
+        publication.Apply(first);
+        publication.Report(first.Active.Revision, false);
+        var intermediate = Change(TestProxy.Site("one", "http://127.0.0.1:8081"));
+        publication.Apply(intermediate);
+        publication.Report(intermediate.Active.Revision, false);
+        var restored = Change();
+        publication.Apply(restored);
+        publication.Report(restored.Active.Revision, false);
+        Assert.Equal(first.Version, restored.Version);
+        Assert.Equal("retrying", publication.Status(restored).State);
+        time.Callbacks.Dequeue()();
+        time.Callbacks.Dequeue()();
+        Assert.Equal(0, publication.Status(restored).Retries);
+        publication.Dispose();
+        time.Callbacks.Dequeue()();
+        Assert.Equal([first.Active.Revision, intermediate.Active.Revision, restored.Active.Revision], calls);
+    }
 }
