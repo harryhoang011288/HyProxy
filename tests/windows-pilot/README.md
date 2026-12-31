@@ -2,6 +2,12 @@
 
 Use a disposable Windows Server x64 host, a private local folder and a session without HyProxy sync settings. The kit contains an **unsigned test build** of `fc8071fee572263d48915455ea6f011ddd520d9b`. It uses synthetic loopback traffic, temporary credentials and isolated settings. It never installs a service or applies the candidate policy to an existing site.
 
+## Run in GitHub Actions
+
+Choose **Actions → Windows WAF pilot (fc8071f) → Run workflow**. The selected ref provides the test scripts and HTTPS fixture. The application stays pinned to `fc8071f` so that changes to the test harness can be checked against a fixed baseline. The workflow also runs for pull requests that change the pilot scripts, its workflow or the shared HTTPS test. Use **Verify HyProxy** for the current application revision.
+
+The Windows Server 2025 job builds its own unsigned package and runs the optional IIS Express check when available. Download `hyproxy-windows-pilot-fc8071f` within seven days. It includes the build identity, summary and synthetic JSON evidence. No executable or credentials are uploaded.
+
 ## Run the portable kit
 
 Use PowerShell 7.2+ and Python 3.12+ with `psutil`. To prepare a test environment with the same dependency as the rehearsal, run `python -m pip install --only-binary=:all: psutil==7.2.2`. Compare the outer ZIP with the independently supplied SHA-256 before running any scripts. Extract the outer ZIP to a short, private path on a fixed drive. Leave its inner ZIP intact.

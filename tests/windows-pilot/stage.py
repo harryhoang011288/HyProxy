@@ -1,5 +1,6 @@
 """Exercise a private two-site instance with isolated settings, fake data and no real services."""
 from loopback import Pilot, as_json, options, policy, require, save
+from collections import Counter
 import csv
 import io
 import time
@@ -34,7 +35,7 @@ def main():
         check('Control','control during block','POST','/reports',body)
         require(change('detect')==original['version'],'Original configuration did not return')
         check('Pilot','after rollback','POST','/reports',body,'custom.PilotBody',5)
-        report=app.api('waf/report')['entries']
+        report=app.completed_report(len(rows))
         require(sum(r['detections'] for r in report)==4 and sum(r['blocks'] for r in report)==1,'Counter mismatch')
         events=[e for e in app.api('events') if e['id']==212]
         require(len(events)==5,'Expected one event per WAF finding')
@@ -44,6 +45,18 @@ def main():
             if len(records)>=12 and all(r.get('denial_reason') is not None for r in records): break
             time.sleep(.1)
         require(len(records)==12 and sum(r.get('denial_reason')=='waf' for r in records)==1,'Incomplete CSV')
+        # Match actions, rules, scores and sites irrespective of CSV rotation or event order.
+        findings=Counter()
+        for row in rows:
+            if row['rule']:
+                action='block' if row['blocked'] else 'detect'
+                detail=f"WAF {action} {row['rule']} score {row['score']}"
+                findings[detail,row['site']]+=1
+        csv_findings=Counter((r['detail'],r['site']) for r in records if r['detail'].startswith('WAF '))
+        require(csv_findings==findings,'CSV findings differ from Traffic')
+        expected=Counter({f'{detail} on "{site}"':n for (detail,site),n in findings.items()})
+        actual=Counter(e['message'].partition(' (settings ')[0] for e in events)
+        require(actual==expected,'Event 212 findings differ from Traffic')
         logs=as_json([app.api('live')['requests'],report,events])+''.join(files)
         require(all(value not in logs for value in ('monthly-preview','draft-preview')),'Marker found in logs')
         require(app.origin.count==11,'Wrong origin count')

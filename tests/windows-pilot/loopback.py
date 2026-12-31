@@ -74,7 +74,8 @@ class Pilot:
 
     def __enter__(self):
         with contextlib.ExitStack() as stack:
-            self.work = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='hyproxy-pilot-')))
+            self.work = Path(stack.enter_context(tempfile.TemporaryDirectory(
+                prefix='hyproxy-pilot-', dir=os.environ.get('HYPROXY_PILOT_TEMP'))))
             self.origin = stack.enter_context(ThreadingHTTPServer((LOOP,0),Origin))
             self.origin.count = 0
             self.origin.last = None
@@ -102,6 +103,7 @@ class Pilot:
             (self.work / 'config.json').write_text(as_json(config),encoding='utf-8')
             env = {k:v for k,v in os.environ.items() if not k.upper().startswith('HYPROXY_')}
             env.update(TMP=str(self.work),TEMP=str(self.work),TMPDIR=str(self.work),ASPNETCORE_TEMP=str(self.work),
+                       DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(self.work),
                        DOTNET_CLI_HOME=str(self.work),DOTNET_NOLOGO='1',DOTNET_CLI_TELEMETRY_OPTOUT='1',
                        NO_PROXY='*',no_proxy='*')
             cmd = (['dotnet'] if self.binary.suffix.lower()=='.dll' else []) + [str(self.binary)]
@@ -154,6 +156,16 @@ class Pilot:
             raw = reply.read()
             require(reply.status in (200,204), 'Admin '+route+' returned '+str(reply.status))
             return json.loads(raw) if raw else None
+
+    def completed_report(self, expected):
+        # A client can finish reading the response before Traffic records the finding.
+        for _ in range(200):
+            live = self.api(f'live?after={expected - 1}')
+            if live['requests'] and live['inProgress'] == 0:
+                require(live['requests'][-1]['id'] == expected, 'Unexpected visitor request count')
+                return self.api('waf/report')['entries']
+            time.sleep(.05)
+        raise TimeoutError('Outstanding visitor requests')
 
     def send(self,site,method,path,body=None,media=None):
         h = headers(site,media)

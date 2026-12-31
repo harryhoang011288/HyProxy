@@ -32,7 +32,6 @@ if ($env:HYPROXY_SYNC_ROLE -or $env:HYPROXY_SYNC_DIRECTORY) {
     throw 'Run in a staging session without HyProxy sync settings.'
 }
 if ($IisExpressPath -and !$RepoRoot) { throw 'The IIS Express fixture requires -RepoRoot.' }
-if (Test-Path -LiteralPath $Results) { throw 'Choose a new results directory.' }
 if (!$Archive) { $Archive = Join-Path $PSScriptRoot $pinnedName }
 & python -B -c "import psutil, sys; sys.exit(0 if sys.version_info >= (3,12) else 1)"
 if ($LASTEXITCODE -ne 0) { throw 'Python 3.12+ with psutil is required.' }
@@ -128,6 +127,7 @@ function Invoke-StageCommand([ValidateSet('version','init','check','show','count
 $resultPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Results)
 $resultParent = Get-LocalPath ([IO.Path]::GetDirectoryName($resultPath))
 $Results = [IO.Path]::Combine($resultParent, [IO.Path]::GetFileName($resultPath))
+if (Test-Path -LiteralPath $Results) { throw 'Choose a new results directory.' }
 if ($RepoRoot) {
     $root = Get-LocalPath $RepoRoot
     $head = & git -C $root rev-parse HEAD
@@ -246,7 +246,14 @@ try {
         $evidence.IISExpress = 'Passed'
         $evidence | ConvertTo-Json | Set-Content -LiteralPath $native -Encoding utf8
     }
-    & (Join-Path $PSScriptRoot 'Run-Fixtures.ps1') -Proxy $exe -Results $output
+    # Python otherwise prefers an inherited TMPDIR over the validated Windows TEMP path.
+    $previousPilotTemp = $env:HYPROXY_PILOT_TEMP
+    try {
+        $env:HYPROXY_PILOT_TEMP = $scratch.FullName
+        & (Join-Path $PSScriptRoot 'Run-Fixtures.ps1') -Proxy $exe -Results $output
+    } finally {
+        $env:HYPROXY_PILOT_TEMP = $previousPilotTemp
+    }
     $evidence.Fixtures = 'Passed'
     $evidence.CompletedUtc = [DateTime]::UtcNow.ToString('o')
     $evidence | ConvertTo-Json | Set-Content -LiteralPath $native -Encoding utf8

@@ -36,6 +36,8 @@ Start with the [operator guide](../../../README.md#web-application-firewall). Hy
 
 ## Prove the difference between modes
 
+For repeatable baseline measurements use the [Windows WAF pilot](../../../tests/windows-pilot/README.md) with `$hyproxy-test`. Its application is pinned to `fc8071f`. Compare inspection limits using the paired Detect trials. Report size-limit findings separately from signature matches and keep any candidate site policy in Detect mode until representative traffic has been reviewed.
+
 Extend `WafProtectionTests`, `TemporaryBlocksTests`, `WafReportTests`, `AdvancedWafTests`, `BodyInspectorTests`, `CoreRulesTests`, `WafTests`, `WafUploadTests`, `WafConfigTests` and `AdminPageTests` as relevant. Use `TestProxy.LoopbackConfig` in the repository's `tests/ReverseProxy.Tests` project. For example, allow only GET on one site. Send the same benign POST in each mode. Use a `TestBackend` handler that echoes the body as in `ForwardingTests`. Count visitor requests via `TestBackend.Requests` separately from probes.
 
 | Mode | Backend requests | Expected evidence |

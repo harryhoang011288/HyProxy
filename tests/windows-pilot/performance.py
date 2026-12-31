@@ -97,13 +97,7 @@ def main():
                     print('Trial',k+1,n,site,row['rps'],'rps',flush=True)
         expected=81+256*len(MODES)+sum(r['requests']+4*r['clients'] for r in trials)
         require(expected==app.origin.count,'Dispatch mismatch')
-        for _ in range(200):
-            live=app.api('live?after='+str(expected-1))
-            if live['requests'] and live['requests'][-1]['id']==expected and live['inProgress']==0: break
-            time.sleep(.05)
-        else:
-            raise RuntimeError('Outstanding visitor requests')
-        events=app.api('waf/report')['entries']
+        events=app.completed_report(expected)
         info=app.info()
     results=[]
     for n in (1,4):

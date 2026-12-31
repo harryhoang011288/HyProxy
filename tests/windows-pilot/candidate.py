@@ -39,7 +39,8 @@ def main():
                 trials.append(row)
                 print(k+1,site,row['rps'],flush=True)
         require(app.origin.count==5+512+sum(r['requests']+16 for r in trials),'Unexpected dispatch total')
-        events=app.api('waf/report')['entries']
+        # The rejected boundary request has a Traffic row but no backend call.
+        events=app.completed_report(app.origin.count + 1)
         require(len(events)==2 and all(r['rule']=='inspectionLimit' for r in events) and
                 sum(r['detections'] for r in events)==1 and sum(r['blocks'] for r in events)==1,
                 'Unexpected WAF findings during candidate verification')

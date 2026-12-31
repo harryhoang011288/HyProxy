@@ -28,7 +28,7 @@ def main():
                 trials.append(t)
                 print(k+1,site,t['rps'],flush=True)
         require(app.origin.count==256+18*(640+16),'Incorrect origin count')
-        require(not app.api('waf/report')['entries'],'Unexpected WAF event')
+        require(not app.completed_report(app.origin.count),'Unexpected WAF event')
     summary=[]
     for site in settings:
         group=[t for t in trials if t['mode']==site]
