@@ -10,16 +10,30 @@ export const title = 'Settings';
 
 export function open(page) {
   const ports = h('div', { class: 'stack' });
+  const routes = h('div', { class: 'stack wrap', role: 'status', 'aria-label': 'Route status' });
   const sync = h('p', { role: 'status' });
   const firewall = globalWaf();
-  fill(page, h('header', {}, h('h1', {}, title)), portForm(ports), firewall.element, logForm(), passwordForm(), countryDatabase(), about(), configHistory(sync));
+  fill(page, h('header', {}, h('h1', {}, title)), portForm(ports),
+    h('section', {}, h('h2', {}, 'Route status'), routes),
+    firewall.element, logForm(), passwordForm(), countryDatabase(), about(), configHistory(sync));
 
+  const drawRoutes = drawWhenChanged(route => {
+    const labels = { ready: 'Routes ready', pending: 'Applying routes', retrying: 'Retrying route update', failed: 'Route update failed' };
+    fill(routes,
+      h('p', { class: route.state === 'failed' ? 'problem' : 'answer' },
+        icon(route.state === 'ready' ? 'ok' : route.state === 'failed' ? 'error' : 'warning'),
+        h('span', {}, h('strong', {}, labels[route.state]), ' · Retries ', route.retries,
+          route.state !== 'ready' && ` · Pending for ${route.pendingMilliseconds} ms`, route.failure && `. ${route.failure}`)),
+      h('p', {}, 'Committed revision ', h('code', {}, route.committedRevision)),
+      h('p', {}, 'Last applied revision ', h('code', {}, route.appliedRevision ?? 'none')));
+  });
   const drawPorts = drawWhenChanged(items => fill(ports, items.map(port => h('div', { class: 'answer' },
     icon(port.problem !== null ? 'error' : port.warning !== null || port.wanted !== port.open ? 'warning' : port.open === null ? 'off' : 'ok'),
     h('span', {}, h('strong', {}, port.name), ` · Configured ${port.wanted ?? 'off'} · Active ${port.open ?? 'none'}`,
       port.problem && `. ${port.problem} The proxy keeps trying.`, port.warning && `. ${port.warning}`)))));
   return () => {
     drawPorts(state.live.ports);
+    drawRoutes(state.live.routes);
     firewall.update();
     const { role, problem, countryDatabaseVerified, publisherProblem, publisherHeartbeatUtc } = state.live.sync;
     const labels = {

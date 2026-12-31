@@ -13,6 +13,8 @@ internal sealed class RouteReadiness : IConfigChangeListener
 
     private State _state = new(null, false);
 
+    public event Action<string?, bool>? Reported;
+
     public bool IsReady(ConfigSnapshot snapshot) =>
         Volatile.Read(ref _state) is { Applied: true } state && state.Revision == snapshot.Active.Revision;
 
@@ -44,6 +46,7 @@ internal sealed class RouteReadiness : IConfigChangeListener
         // HyProxy registers a single in-memory provider, including when there are no routes.
         var next = new State(configs.Single().RevisionId, applied);
         Interlocked.Exchange(ref _state, next).Changed.TrySetResult();
+        Reported?.Invoke(next.Revision, applied);
     }
 
     public void ConfigurationLoaded(IReadOnlyList<IProxyConfig> proxyConfigs) { }
