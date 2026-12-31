@@ -159,7 +159,9 @@ def main():
                 and site['waf']['advanced']['inspectionBytes'] == LIMIT, 'Unexpected fixture policy or origin')
         proc = psutil.Process(app.proc.pid)
         totals = Counter()
-        result = dict(platform=app.info(), logicalCpus=psutil.cpu_count(), fixtureReadySeconds=ready,
+        runtime = app.api('live?after=0')['runtimeVersion']
+        require(re.fullmatch(r'10\.0\.[0-9]+', runtime), 'Unexpected running .NET version')
+        result = dict(platform=app.info(), runtime=runtime, logicalCpus=psutil.cpu_count(), fixtureReadySeconds=ready,
                       beforeTrafficMiB=rss(proc),
                       mode='loopback HTTP, CRS Block, CSV enabled', inspectionBytes=LIMIT,
                       jsonBytes=len(BODY), multipartBytes=len(UPLOAD), batches=[])

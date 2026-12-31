@@ -1,6 +1,6 @@
 # Windows candidate qualification
 
-Run this check on a disposable Windows x64 machine in a private session with no HyProxy synchronization settings. Use a clean, trusted checkout of the exact revision. Install PowerShell 7.2+, Git, the .NET 10 SDK, Python 3.12 and psutil 7.2.2. Keep TEMP, source, package and output on private fixed drives. No service installation is required.
+Run this check on a disposable Windows x64 machine in a private session with no HyProxy synchronization settings. Use a clean, trusted checkout of the exact revision. Install PowerShell 7.2+, Git, the stable .NET 10.0.4xx SDK from [global.json](../../global.json), Python 3.12 and psutil 7.2.2. Keep TEMP, source, package and output on private fixed drives. No service installation is required.
 
 ## Signed candidate
 
@@ -26,7 +26,7 @@ The trusted verifier requires all six files and four timestamped embedded signat
 
 ## Interpreting a run
 
-Require successful completion. Compare every full digest and the identity in `identity.json` against the release record. Verify each measurement file against `MeasurementsSha256`. Keep the manifest under independent access controls. The manifest alone cannot authenticate the release.
+Require successful completion. `Sdk` identifies the SDK used for qualification. The build and the CI rollback fixture must use the selected SDK. `Runtime` comes from the running self-contained candidate through authenticated status. Check both versions separately. Compare every full digest and the identity in `identity.json` against the release record. Verify each measurement file against `MeasurementsSha256`. Keep the manifest under independent access controls. The manifest alone cannot authenticate the release.
 
 - `capacity.json` covers a cold concurrent burst, warm traffic and a settings reload with CSV enabled. The 24 clients wait until all connections are open, then each sends a single GET. There are no visitor warmup requests or client retries before this check. All 24 requests must return 200 and reach the backend exactly once. Any cold inspection or reload 503 fails qualification.
 - Require all 64 warmup POSTs, all 192 warm GET/JSON requests and all 128 multipart uploads to reach the backend exactly once with the expected status and bytes. The complete fixture requires 600 forwards. Record deliberate overload experiments separately.
@@ -47,6 +47,7 @@ $previous = @{
     ProductVersion = Read-Host 'Previous product version'
     ZipSha256 = Read-Host 'Previous ZIP SHA-256'
     ExecutableSha256 = Read-Host 'Previous executable SHA-256'
+    CountrySha256 = Read-Host 'Previous approved bundled country database SHA-256'
     SignerSha256 = Read-Host 'Previous signer SHA-256'
 }
 $pins.Results = Read-Host 'New results directory'
@@ -55,7 +56,8 @@ $pins.Results = Read-Host 'New results directory'
 
 The two packages must have different executable hashes. Both undergo the same verification, with their own signer pins. CI uses the reviewed `d868d50` source for an unsigned recovery fixture. Both CI binaries can report 1.1.0. Always check the exact previous and candidate identities.
 
-- `recovery.json` covers the old, upgraded and restored foreground processes with private data, loopback traffic and a synthetic administrator. The two builds are staged side by side. The candidate opens the previous data, then the old executable restarts on a fresh copy of the backup. Require restoration of the prior files, credentials, country data, listeners and both site outcomes. This fixture requires both binaries to support the selected WAF configuration and use the same bundled country database as the checkout. A pre-WAF build or a database migration needs a separate compatibility rehearsal using its own approved data.
+- `recovery.json` covers the old, upgraded and restored foreground processes with private data, loopback traffic and a synthetic administrator. The two builds are staged side by side. The candidate opens the previous data, then the old executable restarts on a fresh copy of the backup. Require restoration of the prior files, credentials, country data, listeners and both site outcomes. Both binaries must support the selected WAF configuration. The previous and restored copies must match the previous approved database digest. The candidate must match its checkout. These two pins can differ. Supply the previous digest from the reviewed build record even when both bundles are identical.
+- The separate `localOverride` rehearsal installs the checkout database with the candidate CLI into another private copy of the data. Require the previous, upgraded and restored binaries to report the local source and expected digest in both CLI and live status. The local file must remain byte-identical. Test compatibility with any different site-specific override on staging before upgrading.
 - `staging.json` covers the source tests at the checked revision. Review the pass and skip counts, offline installer and certificate checks and IIS Express status. A missing IIS Express result leaves that integration open. These tests leave installed services, production trust, real shares and firewall policies alone.
 - For a new installation rehearse returning to the previous traffic path. For an upgrade also perform [installed recovery](../../README.md#rehearse-a-rollback) on an authorized, drained node. Check service identity, startup actions, firewall scopes, TLS key access and renewal, IIS and DNS, and [publisher and follower recovery](../../docs/sync.md). Record the operator's decisions and evidence separately.
 

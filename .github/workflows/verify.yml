@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: '10.0.x'
+          global-json-file: global.json
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
@@ -38,6 +38,9 @@ jobs:
           "Test executable SHA-256 is $($result.TestExecutableSha256). Unsigned promotion was rejected." >> $env:GITHUB_STEP_SUMMARY
           $revision = git -C obj/recovery-source rev-parse HEAD
           if ($LASTEXITCODE -ne 0 -or $revision -ne 'd868d50d1b22c236018b3c3433b2aeb6d9086b68') { throw 'Unexpected recovery revision.' }
+          . ./scripts/build-sdk.ps1
+          $previousSdk = Get-HyProxySdk
+          if ($previousSdk -cne $result.Sdk) { throw 'SDK changed before building the rollback fixture.' }
           $old = & ./obj/recovery-source/.agents/skills/hyproxy-release/scripts/package.ps1 -ExpectedVersion '1.1.0'
           $candidate = @{
             Staging = $true
@@ -48,6 +51,7 @@ jobs:
               ProductVersion = $old.Version
               ZipSha256 = $old.SHA256
               ExecutableSha256 = $old.ExecutableSha256
+              CountrySha256 = (Get-FileHash -LiteralPath ./obj/recovery-source/src/ReverseProxy/Access/user-country.mmdb -Algorithm SHA256).Hash
               SignerSha256 = $null
             }
             ExpectedRevision = $result.Revision
@@ -75,7 +79,12 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: '10.0.x'
+          global-json-file: global.json
+      - name: Verify the selected SDK
+        shell: pwsh
+        run: |
+          . ./scripts/build-sdk.ps1
+          Get-HyProxySdk
       - name: Verify offline deployment checks under PowerShell 7
         run: pwsh -NoProfile -File .agents/skills/hyproxy-test/scripts/verify.ps1 -Suite Installer
       - run: pwsh -NoProfile -File .agents/skills/hyproxy-test/scripts/verify.ps1 -Suite LinuxTimeout

@@ -20,9 +20,11 @@ Check `git status --short --branch`, the target branch, and `Directory.Build.pro
 
 Use the [Windows verification entry point](../../../tests/scripts/verify-windows.ps1) with the full reviewed commit ID to reproduce CI in a clean checkout. Confirm that the unsigned test ZIP is rejected for promotion. During release packaging, signing precedes CLI validation and rollback. Match `ExecutableSha256` in the final archive verification to the rehearsal and keep that digest with the recovery record.
 
+Check `Get-HyProxySdk` from `scripts/build-sdk.ps1` before the current build and the CI recovery build. Verify the candidate runtime separately in `identity.json`. Supply the previous build’s own `CountrySha256` to the recovery rehearsal. Verify per-build bundled data and the separate local override across both transitions.
+
 Use the development checks in `README.md` when preparing a release. Verify the separate Linux connection-timeout check in CI since Windows skips it. Keep test results separate from the packaging result.
 
-From the repository root on Windows with PowerShell 7.2+ and .NET 10, run
+From the repository root on Windows with PowerShell 7.2+ and the stable SDK selected by `global.json`, run
 
 ```powershell
 pwsh -NoProfile -File .agents/skills/hyproxy-release/scripts/package.ps1

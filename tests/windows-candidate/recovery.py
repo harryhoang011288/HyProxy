@@ -60,9 +60,24 @@ def exercise(app, blocked):
     ], 'Unexpected security report')
 
 
-def run(app, binary, expected, version, country, password, listen, env, phase):
+def command(binary):
+    return (['dotnet'] if binary.suffix.lower() == '.dll' else []) + [str(binary)]
+
+
+def country_pin(phase, previous, current, local):
+    if local:
+        return 'Local update', current
+    return 'Bundled', current if phase == 'candidate' else previous
+
+
+def check_country(info, pin):
+    require((info['source'], info['sha256']) == pin and info['updated'] and not info['problem'],
+            'Unexpected country database')
+
+
+def run(app, binary, expected, version, pin, password, listen, env, phase):
     require(digest(binary) == expected, 'Staged binary mismatch')
-    cmd = (['dotnet'] if binary.suffix.lower() == '.dll' else []) + [str(binary)]
+    cmd = command(binary)
     data = ['--data', str(app.work)]
 
     def cli(action, stdin=None):
@@ -74,10 +89,9 @@ def run(app, binary, expected, version, country, password, listen, env, phase):
     require(cli('version') == version, 'CLI version mismatch')
     cli('check')
     require(json.loads(cli('show'))['listen'] == listen, 'CLI listener mismatch')
-    bundled = json.loads(cli('country-db'))
-    require(bundled['source'] == 'Bundled' and bundled['sha256'] == country and bundled['updated']
-            and not bundled['problem'], 'Unexpected country database')
-    if phase == 'previous':
+    database = json.loads(cli('country-db'))
+    check_country(database, pin)
+    if phase == 'previous' and pin[0] == 'Bundled':
         cli('set-password', (password + '\n').encode())
 
     app.key, app.rows = None, 0
@@ -97,14 +111,14 @@ def run(app, binary, expected, version, country, password, listen, env, phase):
         app.key = app.api('sign-in', dict(name='admin', password=password))['key']
         cfg = app.api('config')
         active = app.api('countries')['version']
-        require(all(active[k] == bundled[k] for k in ('source', 'sha256', 'updated', 'problem')),
+        require(all(active[k] == database[k] for k in ('source', 'sha256', 'updated', 'problem')),
                 'Running country database differs from CLI')
         ports = app.api('live')['ports']
         require(cfg['config']['listen'] == listen and all(p['wanted'] == p['open'] and not p['problem'] for p in ports)
                 and {p['name']: p['open'] for p in ports} == {'HTTP': app.port, 'HTTPS': None, 'Admin page': app.admin},
                 'Runtime listener mismatch')
         exercise(app, False)
-        if phase == 'candidate':
+        if phase == 'candidate' and pin[0] == 'Bundled':
             cfg['config']['sites'][0]['waf']['mode'] = 'block'
             updated = app.api('config', dict(config=cfg['config'], basedOn=cfg['version']), 'PUT')
             require(updated['version'] != cfg['version'], 'Settings did not change')
@@ -116,13 +130,17 @@ def run(app, binary, expected, version, country, password, listen, env, phase):
         app.proc = None
     require(digest(binary) == expected, 'Staged binary changed')
     return dict(phase=phase, version=version, binarySha256=expected, configSha256=digest(app.work / 'config.json'),
+                countrySource=active['source'], countrySha256=active['sha256'],
                 requests=app.rows, backendCalls=app.origin.count - prior)
 
 
 def rehearse(args, root):
     previous, current = digest(args.previous), digest(args.proxy)
     require(previous != current, 'Distinct recovery and candidate builds required')
-    country = digest(Path(__file__).resolve().parents[2] / 'src/ReverseProxy/Access/user-country.mmdb')
+    database = Path(__file__).resolve().parents[2] / 'src/ReverseProxy/Access/user-country.mmdb'
+    country = digest(database)
+    require(re.fullmatch('[0-9a-fA-F]{64}', args.previous_country_sha256), 'Invalid previous country digest')
+    prior_country = args.previous_country_sha256.lower()
     password = secrets.token_urlsafe(36)
     data, backup = root / 'data', root / 'backup'
     data.mkdir()
@@ -133,7 +151,7 @@ def rehearse(args, root):
     app = Pilot(args.previous, policies)
     app.work = data
     with ExitStack() as stack:
-        # Keep the same origin and listener settings for all three process lifetimes.
+        # Keep the same origin and listener settings for each process lifetime.
         app.origin = stack.enter_context(ThreadingHTTPServer((LOOP, 0), RecoveryOrigin))
         app.origin.count, app.origin.capture, app.origin.guard = 0, True, threading.Lock()
         worker = threading.Thread(target=app.origin.serve_forever, daemon=True)
@@ -155,8 +173,9 @@ def rehearse(args, root):
             original = stage(args.previous, root / 'previous')
             upgraded = stage(args.proxy, root / 'candidate')
 
-        def launch(binary, identity, version, phase):
-            return run(app, binary, identity, version, country, password, listen, env, phase)
+        def launch(binary, identity, version, phase, local=False):
+            pin = country_pin(phase, prior_country, country, local)
+            return run(app, binary, identity, version, pin, password, listen, env, phase)
 
         first = launch(original, previous, args.previous_version, 'previous')
         files = inventory(data)
@@ -175,8 +194,26 @@ def rehearse(args, root):
                 digest(app.work / 'admin-password.json') == digest(backup / 'admin-password.json'),
                 'Original settings or admin identity changed on restart')
         require(app.origin.count == 11, 'Unexpected total backend calls')
+        # Use a separate copy so a local update cannot mask an incorrect bundled database.
+        app.work = root / 'override'
+        shutil.copytree(backup, app.work)
+        require(files == inventory(app.work) and digest(upgraded) == current, 'Override fixture mismatch')
+        install = command(upgraded) + ['country-db', '--file', str(database), '--sha256', country, '--data', str(app.work)]
+        result = subprocess.run(install, capture_output=True, cwd=app.work, env=env, timeout=45)
+        require(result.returncode == 0, 'Local country installation failed')
+        override = app.work / 'country-db.bin'
+        installed = digest(override)
+        phases = []
+        for binary, identity, version, phase in [(original, previous, args.previous_version, 'previous'),
+                                                (upgraded, current, args.version, 'candidate'),
+                                                (original, previous, args.previous_version, 'restored')]:
+            phases.append(launch(binary, identity, version, phase, local=True))
+            require(digest(override) == installed, 'Local country database changed across builds')
+        require(app.origin.count == 20, 'Unexpected local override backend calls')
         return dict(mode='foreground loopback HTTP', phases=[first, candidate, restored], restoredFiles=len(files),
-                    bundledCountrySha256=country, adminRestored=True, listenersVerified=True, dataRestored=True)
+                    bundledCountrySha256=country, previousBundledCountrySha256=prior_country,
+                    localOverride=dict(countrySha256=country, phases=phases, unchanged=True),
+                    adminRestored=True, listenersVerified=True, dataRestored=True)
 
 
 def main():
@@ -185,6 +222,7 @@ def main():
         parser.add_argument('--' + flag, required=True, type=Path)
     parser.add_argument('--version', required=True)
     parser.add_argument('--previous-version', required=True)
+    parser.add_argument('--previous-country-sha256', required=True)
     args = parser.parse_args()
     require(all(re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', v) for v in (args.version, args.previous_version)),
             'Expected three-part CLI versions')

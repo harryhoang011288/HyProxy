@@ -43,6 +43,9 @@ function Read-Package([hashtable]$Spec, [string]$Folder, [switch]$Extract) {
     if ($Spec.Revision -isnot [string] -or $Spec.Revision -notmatch '\A[0-9a-fA-F]{40}\z') {
         throw 'Supply a full package revision.'
     }
+    if ($Spec['CountrySha256'] -isnot [string] -or $Spec.CountrySha256 -notmatch '\A[0-9a-fA-F]{64}\z') {
+        throw 'Supply the approved bundled country database SHA-256 for each build.'
+    }
     $source = Get-LocalPath $Spec.Archive
     $verify = @{ Archive = $source; ExpectedSha256 = $Spec.ZipSha256; PackageFolder = $Folder }
     $pins = @{
@@ -68,6 +71,7 @@ function Read-Package([hashtable]$Spec, [string]$Folder, [switch]$Extract) {
         Version = $Spec.Version
         ProductVersion = $info.ProductVersion
         FileVersion = $info.FileVersion
+        CountrySha256 = $Spec.CountrySha256.ToLowerInvariant()
         ArchiveSha256 = $verified.SHA256
         ExecutableSha256 = $verified.ExecutableSha256
         FilesVerified = $verified.FilesVerified
@@ -79,6 +83,7 @@ function Read-Package([hashtable]$Spec, [string]$Folder, [switch]$Extract) {
 Assert-Revision
 $candidate = @{
     Revision = $ExpectedRevision
+    CountrySha256 = (Get-FileHash -LiteralPath (Join-Path $root 'src/ReverseProxy/Access/user-country.mmdb') -Algorithm SHA256).Hash
     Archive = $Archive
     Version = $ExpectedVersion
     ProductVersion = $ExpectedProductVersion
@@ -90,8 +95,8 @@ $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
 $parent = Get-LocalPath ([IO.Path]::GetDirectoryName($path))
 $output = Join-Path $parent ([IO.Path]::GetFileName($path))
 if (Test-Path -LiteralPath $output) { throw 'Use a fresh results directory.' }
-$sdk = dotnet --version
-if ($LASTEXITCODE -ne 0) { throw 'Could not identify the SDK.' }
+. (Join-Path $root 'scripts/build-sdk.ps1')
+$sdk = Get-HyProxySdk
 $previousTemp = $env:HYPROXY_PILOT_TEMP
 $scratch = New-StageDirectory
 try {
@@ -122,7 +127,8 @@ try {
         $recovery = Join-Path $evidence 'recovery.json'
         $priorExe = Join-Path $priorFolder 'ReverseProxy.exe'
         & python -B (Join-Path $PSScriptRoot 'recovery.py') --proxy $exe --version $ExpectedVersion `
-            --previous $priorExe --previous-version $record.Previous.Version --output $recovery
+            --previous $priorExe --previous-version $record.Previous.Version `
+            --previous-country-sha256 $record.Previous.CountrySha256 --output $recovery
         if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $recovery -PathType Leaf)) { throw 'Upgrade rehearsal failed.' }
         $null = Read-Package $Previous $priorFolder
     }
@@ -145,6 +151,7 @@ try {
         Platform = [Runtime.InteropServices.RuntimeInformation]::OSDescription
         Architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
         Sdk = $sdk
+        Runtime = (Get-Content -LiteralPath (Join-Path $evidence 'capacity.json') -Raw | ConvertFrom-Json).runtime
         RunId = $env:GITHUB_RUN_ID
         RunAttempt = $env:GITHUB_RUN_ATTEMPT
         CompletedUtc = [DateTime]::UtcNow.ToString('o')

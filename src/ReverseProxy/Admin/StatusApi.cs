@@ -19,6 +19,7 @@ internal sealed class StatusApi(ProxyServer server, TimeProvider time)
         return new
         {
             Now = now,
+            RuntimeVersion = Environment.Version.ToString(),
             server.Monitor.Started,
             server.Monitor.InProgress,
             snapshot.Version,
