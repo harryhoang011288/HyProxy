@@ -14,9 +14,10 @@ public class HealthCheckTests
     private const string Host = "intranet.example.com";
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void A_failed_probe_cannot_recover_a_connection_failure(bool retryExpiredBeforeProbe)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public void A_failed_probe_cannot_recover_a_connection_failure(bool retryExpiredBeforeProbe, bool probeFailedDuringRequest)
     {
         var site = TestProxy.Site("intranet", "http://127.0.0.1:8080");
         var config = Assert.Single(new ActiveConfig(TestProxy.Config(site)).Clusters);
@@ -41,8 +42,16 @@ public class HealthCheckTests
         Assert.Equal("up", health.StateOf(cluster, server).State);
         Assert.Empty(events.Latest);
         Probe(true);
+        if (probeFailedDuringRequest)
+        {
+            Probe(false);
+            Probe(false);
+            Assert.Equal(DestinationHealth.Unhealthy, server.Health.Active);
+        }
         health.RequestProxied(context, cluster, server);
         Assert.Equal(DestinationHealth.Unhealthy, server.Health.Passive);
+        Probe(true);
+        Assert.Equal("down", health.StateOf(cluster, server).State);
         if (retryExpiredBeforeProbe)
         {
             server.Health.Passive = DestinationHealth.Unknown;

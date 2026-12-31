@@ -95,7 +95,8 @@ internal sealed class ServerHealth(IDestinationHealthUpdater updater, ILogger<Se
         {
             lock (_updates.GetOrCreateValue(cluster))
             {
-                if (RequestNote.Of(context).HealthVersion < record.LastChange)
+                // A failed probe cannot replace the passive cooldown of a real connection failure.
+                if (RequestNote.Of(context).HealthVersion < record.LastRecovery)
                 {
                     return;
                 }
@@ -109,7 +110,7 @@ internal sealed class ServerHealth(IDestinationHealthUpdater updater, ILogger<Se
             // Without regular checks, a request that gets through is the only sign that the server is back.
             lock (_updates.GetOrCreateValue(cluster))
             {
-                if (!IsChecked(cluster) && RequestNote.Of(context).HealthVersion >= record.LastChange)
+                if (!IsChecked(cluster) && RequestNote.Of(context).HealthVersion >= record.LastFailure)
                 {
                     // Leave YARP's cooldown alone. Its scheduled reactivation can outlive a new failure.
                     record.Reachable = true;
@@ -157,10 +158,11 @@ internal sealed class ServerHealth(IDestinationHealthUpdater updater, ILogger<Se
         if (problem is not null)
         {
             record.Reachable = false;
+            record.LastFailure = Interlocked.Increment(ref _version);
         }
-        if (problem is not null || wasDown)
+        else if (wasDown)
         {
-            record.LastChange = Interlocked.Increment(ref _version);
+            record.LastRecovery = Interlocked.Increment(ref _version);
         }
         record.Problem = problem;
         if (wasDown == (problem is not null))
@@ -185,7 +187,8 @@ internal sealed class ServerHealth(IDestinationHealthUpdater updater, ILogger<Se
         public ClusterConfig? LastProbe;
         public string? Problem;
         public volatile bool Reachable;
-        public long LastChange;
+        public long LastFailure;
+        public long LastRecovery;
         public bool AsksForWindowsSignIn;
     }
 }
