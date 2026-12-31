@@ -48,9 +48,9 @@ These two sustained tests use conservative CI limits of 20 successful requests p
 
 ## Comparing cold startup
 
-In unsigned Windows CI, `-StartupBaseline` supplies a second verified package from Phase 19 (`ec2d0a17e4a51a5a1a1a33a21225d3270ec47a50`). It is independent of the older `-Previous` recovery package. See [the CI example](../../.github/workflows/verify.yml) for the exact pins. Keep both startup builds on the same SDK, runtime and CLI version. Compare the executable digests in `startup.json` with the candidate and `StartupBaseline` identities. Keep the per-run identity and measurements together.
+In unsigned Windows CI, `-StartupBaseline` supplies a second verified package from Phase 20 (`d95bab110e4dde05196768908c6fe9cd46e5db5f`). It is independent of the older `-Previous` recovery package. See [the CI example](../../.github/workflows/verify.yml) for the exact pins. Keep both startup builds on the same SDK, runtime and CLI version. Compare the executable digests in `startup.json` with the candidate and `StartupBaseline` identities. Keep the per-run identity and measurements together.
 
-The Windows job summary shows `ExecutableBytes` and `ArchiveBytes` from `identity.json` for each verified package. The change column subtracts Phase 19 from the candidate. Phase 20 requires a smaller `ReverseProxy.exe` than the fixed Phase 19 build on the same runner. Later builds can grow while staying below that baseline. ZIP size is informational.
+The Windows job summary shows `ExecutableBytes` and `ArchiveBytes` from `identity.json` for each verified package. The change column subtracts Phase 20 from the candidate. CI requires the candidate `ReverseProxy.exe` to be at most 100 MiB (104,857,600 bytes), independent of the baseline size. ZIP size is informational.
 
 To reproduce the timing portion with two trusted local builds, supply absolute paths to two self-contained executables or two Release DLLs, then choose a fresh output path. Use a private session with the [test prerequisites](../../README.md#development-checks).
 
