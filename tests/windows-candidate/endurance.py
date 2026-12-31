@@ -1,6 +1,7 @@
 """Repeat the standard fixture and run matched GET bursts and sustained HTTP in separate fresh processes."""
 from collections import Counter
 import json
+import sys
 import time
 
 import psutil
@@ -56,8 +57,17 @@ def burst_inspection(before, after):
             and start['maxWaitMs'] <= end['maxWaitMs'] and 0 <= waits <= inspected and total >= 0
             and (waits or total == 0), 'Unexpected burst queue counters')
     # Maximum wait and peak depth are process high-water marks. Only additive counters can be differenced.
-    return dict(inspected=inspected, waits=waits, totalWaitMs=total,
-                meanWaitMs=total / waits if waits else None, queueSinceStart=end)
+    result = dict(inspected=inspected, waits=waits, totalWaitMs=total,
+                  meanWaitMs=total / waits if waits else None, queueSinceStart=end)
+    # Older startup baselines omit this counter. Preparation and queue waits are outside evaluation time.
+    if 'totalEvaluationMs' in before or 'totalEvaluationMs' in after:
+        previous, current = before.get('totalEvaluationMs'), after.get('totalEvaluationMs')
+        require(all(type(v) in (int, float) and 0 <= v <= sys.float_info.max for v in (previous, current))
+                and (previous == 0) == (before['completed'] == 0) and current > previous,
+                'Invalid burst evaluation timing')
+        elapsed = current - previous
+        result.update(totalEvaluationMs=elapsed, meanEvaluationMs=elapsed / inspected)
+    return result
 
 
 def matched_bursts(args, *, measure_startup=False):

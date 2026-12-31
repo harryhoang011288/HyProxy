@@ -15,17 +15,57 @@ public sealed class InspectionHealthTests
     {
         var health = new InspectionHealth();
         using var slots = new InspectionSlots(1, 1, TimeSpan.FromSeconds(1));
-        var queue = slots.Status();
-        Assert.Equal(new InspectionStatus(false, "unused", "uninitialized", "none", 0, 0, 0, queue),
+        var queue = slots.Status() with { Waits = 1, TotalWaitMs = 17, MaxWaitMs = 17 };
+        Assert.Equal(new InspectionStatus(false, "unused", "uninitialized", "none", 0, 0, 0, queue, 0),
             health.Status(false, null, false, queue));
         Assert.Equal("unavailable", health.Status(true, false, false, queue).Engine);
-        health.Record("timeout");
-        health.Record("engine");
-        health.Record("succeeded");
-        health.Record("untrusted text");
-        Assert.Equal(new InspectionStatus(true, "failed", "ready", "succeeded", 1, 1, 1, queue),
+        health.Record("timeout", TimeSpan.FromSeconds(1));
+        health.Record("engine", TimeSpan.FromSeconds(1));
+        health.Record("inputLimit", TimeSpan.FromSeconds(1));
+        health.Record("invalidUri", TimeSpan.FromSeconds(1));
+        health.Record("succeeded", TimeSpan.FromTicks(12_500));
+        health.Record("untrusted text", TimeSpan.FromSeconds(1));
+        Assert.Equal(new InspectionStatus(true, "failed", "ready", "succeeded", 1, 1, 1, queue, 1.25),
             health.Status(true, false, true, queue));
         Assert.Equal("succeeded", health.Status(true, true, true, queue).Preparation);
+    }
+
+    [Fact]
+    public async Task Concurrent_completions_keep_count_and_duration_consistent()
+    {
+        var health = new InspectionHealth();
+        using var slots = new InspectionSlots(1, 1, TimeSpan.FromSeconds(1));
+        var queue = slots.Status();
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() =>
+        {
+            for (int i = 0; i < 128; i++)
+            {
+                health.Record("succeeded", TimeSpan.FromTicks(2_500));
+                var snapshot = health.Status(true, true, true, queue);
+                Assert.Equal(snapshot.Completed * 0.25, snapshot.TotalEvaluationMs);
+            }
+        }, TestContext.Current.CancellationToken)));
+        var total = health.Status(true, true, true, queue);
+        Assert.Equal(1024, total.Completed);
+        Assert.Equal(256d, total.TotalEvaluationMs);
+    }
+
+    [Fact]
+    public async Task Successful_visitor_evaluation_increases_the_process_total()
+    {
+        var config = new ProxyConfig();
+        var context = new DefaultHttpContext { RequestAborted = TestContext.Current.CancellationToken };
+        context.Request.Method = HttpMethods.Get;
+        context.Request.Host = new HostString("books.example");
+        context.Request.Path = "/books/new";
+        context.Request.Protocol = "HTTP/1.1";
+        context.Request.Headers.Accept = "*/*";
+        context.Request.Headers.UserAgent = "HyProxy";
+        var before = CoreRules.Status(config);
+        await CoreRules.EvaluateAsync(context, [], static (_, _) => { });
+        var after = CoreRules.Status(config);
+        Assert.True(after.Completed > before.Completed);
+        Assert.True(after.TotalEvaluationMs > before.TotalEvaluationMs);
     }
 
     [Theory]

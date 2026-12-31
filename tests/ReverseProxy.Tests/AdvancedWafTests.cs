@@ -77,6 +77,40 @@ public sealed class AdvancedWafTests
     }
 
     [Fact]
+    public async Task First_mixed_get_burst_blocks_only_core_rule_matches_before_dispatch()
+    {
+        await using var backend = await TestBackend.StartAsync();
+        var config = TestProxy.LoopbackConfig(TestProxy.Site("intranet", backend.Address)) with
+        {
+            Waf = new() { Mode = WafMode.Block, Advanced = new() { CoreRuleSet = true, Threshold = 5 } },
+        };
+        await using var proxy = await TestProxy.StartAsync(config);
+        using var visitor = proxy.Client();
+        visitor.DefaultRequestHeaders.Add("User-Agent", "HyProxy test");
+        visitor.DefaultRequestHeaders.Add("Accept", "*/*");
+
+        // Pair each clean GET with the same target plus the CRS 942100 fixture from CoreRulesTests.
+        var targets = Enumerable.Range(1, 12).Select(page => $"/products/new?page={page}").ToArray();
+        var match = "&text=" + Uri.EscapeDataString("SELECT title FROM books WHERE published=1");
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requests = Enumerable.Range(0, targets.Length * 2).Select(async index =>
+        {
+            var blocked = index % 2 == 1;
+            var target = targets[index / 2] + (blocked ? match : "");
+            await start.Task;
+            using var response = await visitor.GetAsync(proxy.Url(Host, target), Token);
+            Assert.Equal(blocked ? HttpStatusCode.Forbidden : HttpStatusCode.OK, response.StatusCode);
+        }).ToArray();
+        start.SetResult();
+        await Task.WhenAll(requests);
+
+        await proxy.LoggedAsync(row => row.Id == requests.Length);
+        Assert.Equal(targets.Order(), backend.Requests.Select(request => request.Target).Order());
+        Assert.Equal(new WafReportEntry("intranet", "crs.942100", 0, targets.Length),
+            Assert.Single(proxy.Server.Monitor.SecurityReport().Entries));
+    }
+
+    [Fact]
     public async Task A_delayed_body_detection_and_a_site_override_are_counted_against_their_own_versions()
     {
         var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
