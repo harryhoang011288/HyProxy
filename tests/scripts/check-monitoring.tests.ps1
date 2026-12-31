@@ -86,8 +86,8 @@ $mock.Rows = @(New-FixtureRecord 401 0)
 $report = Read-Report
 if ($report.Complete -or $report.Events[0].Category -ne 'EventReadFailed') { throw 'Accepted an invalid record ID.' }
 
-$info = 100,110,120,123,125,201,400,402,403,405
-$alerts = 101,111,112,121,122,124,200,210,211,300,301,302,401,404,500,501
+$info = 100,110,114,120,123,125,201,400,402,403,405
+$alerts = 101,111,112,113,121,122,124,200,210,211,300,301,302,401,404,500,501
 $mock.Rows = @(foreach ($id in $alerts + $info) { New-FixtureRecord $id $id })
 $report = Read-Report
 if (!$report.Complete -or $report.Alerts -ne $alerts.Count -or $report.Events.Count -ne $mock.Rows.Count) {
@@ -95,6 +95,8 @@ if (!$report.Complete -or $report.Alerts -ne $alerts.Count -or $report.Events.Co
 }
 foreach ($row in $report.Events) {
     if ($row.Alert -ne ($row.Id -in $alerts) -or $row.Test -or $row.Count -ne 1) { throw 'Wrong event severity.' }
+    if (($row.Id -eq 113 -and $row.Category -cne 'PortCheckFailed') -or
+        ($row.Id -eq 114 -and $row.Category -cne 'PortCheckRecovered')) { throw 'Wrong port check category.' }
 }
 
 $mock.Service = 'missing'

@@ -25,6 +25,7 @@ public sealed class ProxyServer : IAsyncDisposable
     private readonly CancellationTokenSource _stopping = new();
     private readonly Lock _lifetime = new();
     private Task _background = Task.CompletedTask;
+    private TaskCompletionSource? _startup;
     private Task? _shutdown;
     private Task? _disposal;
     private bool _proxyStarting;
@@ -70,31 +71,55 @@ public sealed class ProxyServer : IAsyncDisposable
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
+        lock (_lifetime)
+        {
+            if (_startup is not null || _shutdown is not null)
+            {
+                throw new InvalidOperationException("A proxy server can only be started once.");
+            }
+            _startup = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        var running = false;
         try
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            using var startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
+            var token = startup.Token;
+            // CancelAsync marks its own token immediately, but linked callbacks can run later.
+            void CheckCancellation()
+            {
+                _stopping.Token.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            CheckCancellation();
             CoreRules.Prepare(Store.Current.Config, _log);
-            cancellationToken.ThrowIfCancellationRequested();
+            CheckCancellation();
             SetPorts(Store.Current);
             Store.Changed += SetPorts;
 
             _proxyStarting = true;
-            await Proxy.StartAsync(cancellationToken);
+            await Proxy.StartAsync(token);
+            CheckCancellation();
             _adminStarting = true;
-            await _adminApp.StartAsync(cancellationToken);
+            await _adminApp.StartAsync(token);
+            CheckCancellation();
             _background = Task.WhenAll(Store.WatchAsync(), Certificates.WatchAsync(), RemindOfExpiryAsync(), ReportTrafficLossAsync());
-        }
-        catch
-        {
-            await StopAsync(CancellationToken.None);
-            throw;
-        }
 
-        _log.LogInformation(AppEvents.Started, "ReverseProxy {Version} started. Admin page: http://localhost:{Port}",
-            Version, _admin.Open?.Port ?? Store.Current.Config.Listen.AdminPort);
-        if (!_password.IsSet)
+            _log.LogInformation(AppEvents.Started, "ReverseProxy {Version} started. Admin page: http://localhost:{Port}",
+                Version, _admin.Open?.Port ?? Store.Current.Config.Listen.AdminPort);
+            if (!_password.IsSet)
+            {
+                _log.LogWarning("The admin page has no password yet. Run \"ReverseProxy.exe set-password\" as an administrator.");
+            }
+            running = true;
+        }
+        finally
         {
-            _log.LogWarning("The admin page has no password yet. Run \"ReverseProxy.exe set-password\" as an administrator.");
+            // Shutdown must know which hosts were started before it can drain them. Signal it
+            // before joining cleanup, including when startup itself failed or was cancelled.
+            _startup.SetResult();
+            if (!running) await StopAsync(CancellationToken.None);
         }
     }
 
@@ -108,6 +133,12 @@ public sealed class ProxyServer : IAsyncDisposable
 
     private async Task ShutdownAsync(CancellationToken cancellationToken)
     {
+        if (_startup is { Task.IsCompleted: false } pending)
+        {
+            await _stopping.CancelAsync();
+            await pending.Task;
+        }
+
         Store.Changed -= SetPorts;
         using var drain = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         drain.CancelAfter(DrainTime);

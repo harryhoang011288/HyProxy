@@ -38,13 +38,18 @@ internal static class Notices
 
         warnings.AddRange(snapshot.Active.CountryWarnings.Select(message => new Notice("warning", message, "access")));
 
-        foreach (var port in server.Ports.Where(port => port.Problem is not null))
+        foreach (var port in server.Ports)
         {
-            var instead = port.Open is { } open ? $" {port.Name} is still using port {open.Port}." : $" {port.Name} is not available until this is solved.";
-            errors.Add(new Notice("error", $"{port.Problem}{instead}", "settings"));
+            if (port.Problem is { } problem)
+            {
+                var instead = port.Open is { } open ? $" {port.Name} is still using port {open.Port}." : $" {port.Name} is not available until this is solved.";
+                errors.Add(new Notice("error", $"{problem}{instead}", "settings"));
+            }
+            if (port.Warning is { } warning)
+            {
+                warnings.Add(new Notice("warning", warning, "settings"));
+            }
         }
-
-        warnings.AddRange(server.Ports.Where(port => port.Warning is not null).Select(port => new Notice("warning", port.Warning!, "settings")));
 
         if (server.Store.FileError is { } fileError)
         {

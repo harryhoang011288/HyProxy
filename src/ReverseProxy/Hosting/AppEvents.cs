@@ -13,6 +13,8 @@ public static class AppEvents
     public static readonly EventId PortOpen = new(110, nameof(PortOpen));
     public static readonly EventId PortUnavailable = new(111, nameof(PortUnavailable));
     public static readonly EventId PortShared = new(112, nameof(PortShared));
+    public static readonly EventId PortCheckFailed = new(113, nameof(PortCheckFailed));
+    public static readonly EventId PortCheckRecovered = new(114, nameof(PortCheckRecovered));
     public static readonly EventId ConfigChanged = new(120, nameof(ConfigChanged));
     public static readonly EventId ConfigInvalid = new(121, nameof(ConfigInvalid));
     public static readonly EventId PublisherUnhealthy = new(122, nameof(PublisherUnhealthy));

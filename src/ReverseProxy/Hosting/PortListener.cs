@@ -21,8 +21,11 @@ public sealed class Port(string name, bool quiet = false) : EndPoint
     private readonly Lock _lock = new();
     private TaskCompletionSource _changed = NewSignal();
     private volatile IPEndPoint? _wanted;
-    private volatile IPEndPoint? _open;
-    internal volatile IPAddress[] SharedAddresses = [];
+    // Publish the endpoint and its sharing check together. A move must never inherit another
+    // socket's exclusions, and a fresh wildcard needs a successful check before redirecting.
+    internal sealed record Binding(IPEndPoint Endpoint, IPAddress[]? Shared = null,
+        string? SharedWarning = null, string? CheckFailure = null);
+    internal volatile Binding? Active;
 
     public string Name { get; } = name;
 
@@ -32,22 +35,23 @@ public sealed class Port(string name, bool quiet = false) : EndPoint
     public IPEndPoint? Wanted => _wanted;
 
     /// <summary>What is really open right now.</summary>
-    public IPEndPoint? Open { get => _open; internal set => _open = value; }
+    public IPEndPoint? Open => Active?.Endpoint;
 
     // HTTP and HTTPS can finish moving at different times. A port on another interface is no fallback.
     internal int? OpenAt(IPAddress? local)
     {
-        if (Open is not { } endpoint || local is null)
+        if (Active is not { } binding || local is null)
         {
             return null;
         }
 
         local = AddressRange.Normalize(local);
+        var endpoint = binding.Endpoint;
         var address = AddressRange.Normalize(endpoint.Address);
         if (address.Equals(local)) return endpoint.Port;
         var wildcard = address.Equals(IPAddress.IPv6Any) ||
             (address.Equals(IPAddress.Any) && local.AddressFamily == AddressFamily.InterNetwork);
-        return wildcard && !SharedAddresses.Contains(local) ? endpoint.Port : null;
+        return wildcard && binding.Shared is { } shared && !shared.Contains(local) ? endpoint.Port : null;
     }
 
     internal IReadOnlyList<Port> Group { get; set; } = [];
@@ -55,8 +59,13 @@ public sealed class Port(string name, bool quiet = false) : EndPoint
     /// <summary>Why <see cref="Wanted"/> could not be opened, or null.</summary>
     public string? Problem { get; internal set; }
 
-    /// <summary>Set when another program takes some of the traffic, although the port is open.</summary>
-    public string? Warning { get; internal set; }
+    /// <summary>Shared addresses or an unavailable sharing check on an open port.</summary>
+    public string? Warning => Active switch
+    {
+        { CheckFailure: { } failed, SharedWarning: { } shared } => $"{failed} Last check: {shared}",
+        { CheckFailure: { } failed } => failed,
+        var binding => binding?.SharedWarning,
+    };
 
     internal Task Changed
     {
@@ -160,7 +169,8 @@ internal sealed class PortListenerFactory(ILoggerFactory loggerFactory) : IConne
     }
 }
 
-internal sealed class PortListener(Port port, SocketTransportFactory sockets, ILogger log) : IConnectionListener
+internal sealed class PortListener(Port port, IConnectionListenerFactory sockets, ILogger log,
+    Func<IPEndPoint[]>? readListeners = null) : IConnectionListener
 {
     /// <summary>How often a busy port is tried again. Tests shorten it.</summary>
     internal static TimeSpan RetryInterval { get; set; } = TimeSpan.FromSeconds(10);
@@ -169,6 +179,8 @@ internal sealed class PortListener(Port port, SocketTransportFactory sockets, IL
     internal static TimeSpan LookInterval { get; set; } = TimeSpan.FromMinutes(1);
 
     private readonly CancellationTokenSource _stopping = new();
+    private readonly Lock _lifetime = new();
+    private Task? _shutdown;
     private volatile Current _current = new(null);
     private Task _following = Task.CompletedTask;
 
@@ -176,56 +188,72 @@ internal sealed class PortListener(Port port, SocketTransportFactory sockets, IL
 
     public async Task StartAsync()
     {
-        await OpenWantedAsync();
-        _following = FollowAsync();
+        var changed = port.Changed;
+        var retry = await OpenWantedAsync();
+        _following = FollowAsync(changed, retry);
     }
 
     public async ValueTask<ConnectionContext?> AcceptAsync(CancellationToken cancellationToken = default)
     {
-        while (!_stopping.IsCancellationRequested)
+        while (true)
         {
+            // Read the generation first. The final empty generation has no successor to signal it.
             var current = _current;
+            if (_stopping.IsCancellationRequested) return null;
             if (current.Listener is not null && await current.Listener.AcceptAsync(cancellationToken) is { } connection)
             {
                 return connection;
             }
 
             // Nothing is open, or it was just closed. Carry on when there is a new listener.
-            await current.Replaced.Task;
+            await current.Replaced.Task.WaitAsync(cancellationToken);
         }
-
-        return null;
     }
 
-    public async ValueTask UnbindAsync(CancellationToken cancellationToken = default)
+    public ValueTask UnbindAsync(CancellationToken cancellationToken = default)
     {
-        await _stopping.CancelAsync();
-        await _following;
-        await ReplaceAsync(null);
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        if (!_stopping.IsCancellationRequested)
+        lock (_lifetime)
         {
-            await UnbindAsync();
+            return new(_shutdown ??= ShutdownAsync());
         }
-
-        _stopping.Dispose();
     }
 
-    private async Task FollowAsync()
+    public ValueTask DisposeAsync() => UnbindAsync();
+
+    private async Task ShutdownAsync()
+    {
+        using (_stopping)
+        {
+            try
+            {
+                await _stopping.CancelAsync();
+                await _following;
+            }
+            finally
+            {
+                await ReplaceAsync(null);
+            }
+        }
+    }
+
+    private async Task FollowAsync(Task changed, bool retry)
     {
         while (!_stopping.IsCancellationRequested)
         {
-            var changed = port.Changed;
-            var tryAgain = await OpenWantedAsync();
-            // A diagnostic poll must not close a restored listener to retry a failed address move.
-            do
+            using var timer = new PeriodicTimer(retry ? RetryInterval : LookInterval);
+            while (!changed.IsCompleted)
             {
-                LookForOtherPrograms();
-                await Task.WhenAny(changed, Task.Delay(tryAgain ? RetryInterval : LookInterval, _stopping.Token));
-            } while (!tryAgain && !changed.IsCompleted && !_stopping.IsCancellationRequested);
+                var tick = timer.WaitForNextTickAsync(_stopping.Token).AsTask();
+                await Task.WhenAny(changed, tick);
+                if (_stopping.IsCancellationRequested) return;
+                if (changed.IsCompleted) break;
+                if (port.Active is { } binding) port.Active = CheckSharing(binding);
+                // A diagnostic poll must not close a restored listener to retry a failed address move.
+                if (retry) break;
+            }
+            if (_stopping.IsCancellationRequested) return;
+            changed = port.Changed;
+            retry = await OpenWantedAsync();
         }
     }
 
@@ -233,28 +261,41 @@ internal sealed class PortListener(Port port, SocketTransportFactory sockets, IL
     /// While the proxy listens on all addresses of this server, Windows still lets another program open the same
     /// port on one of them. Visitors who come to that address then reach the other program without any error.
     /// </summary>
-    private void LookForOtherPrograms()
+    private Port.Binding CheckSharing(Port.Binding binding)
     {
-        var warning = "";
-        IPAddress[] addresses = [];
-        if (port.Open is { } open && IsAny(open.Address))
+        if (!IsAny(binding.Endpoint.Address)) return binding;
+        var number = binding.Endpoint.Port;
+        IPEndPoint[] listeners;
+        try
         {
-            addresses = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners()
-                .Where(other => other.Port == open.Port && !IsAny(other.Address))
-                .Select(other => AddressRange.Normalize(other.Address)).Distinct().OrderBy(address => address.ToString()).ToArray();
-            if (addresses.Length > 0)
+            listeners = readListeners?.Invoke() ?? IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners();
+        }
+        catch (Exception ex) when (ex is NetworkInformationException or SocketException or IOException
+            or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            // Only the diagnostic failed. Leave the transport, bind retries and last good check alone.
+            if (binding.CheckFailure is null)
             {
-                warning = $"Another program listens on port {open.Port} of {string.Join(" and ", addresses.AsEnumerable())}. Visitors who use that address reach it instead of the proxy.";
+                var failure = $"Could not check whether another program shares port {number}. HyProxy will check again.";
+                log.LogWarning(AppEvents.PortCheckFailed, "{Port}: {Problem} {Reason}", port.Name, failure, ex.Message);
+                return binding with { CheckFailure = failure };
             }
+            return binding;
         }
 
-        if (warning.Length > 0 && port.Warning != warning)
+        var addresses = listeners.Where(other => other.Port == number && !IsAny(other.Address))
+            .Select(other => AddressRange.Normalize(other.Address)).Distinct().OrderBy(address => address.ToString()).ToArray();
+        var warning = addresses.Length == 0 ? null :
+            $"Another program listens on port {number} of {string.Join(" and ", addresses.AsEnumerable())}. Visitors who use that address reach it instead of the proxy.";
+        if (binding.CheckFailure is not null)
+        {
+            log.LogInformation(AppEvents.PortCheckRecovered, "{Port}: The sharing check for port {Number} is working again.", port.Name, number);
+        }
+        if (warning is not null && binding.SharedWarning != warning)
         {
             log.LogWarning(AppEvents.PortShared, "{Port}: {Problem}", port.Name, warning);
         }
-
-        port.SharedAddresses = addresses;
-        port.Warning = warning.Length > 0 ? warning : null;
+        return new(binding.Endpoint, addresses, warning);
 
         static bool IsAny(IPAddress address) => address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any);
     }
@@ -354,18 +395,38 @@ internal sealed class PortListener(Port port, SocketTransportFactory sockets, IL
 
     private async Task ReplaceAsync(IConnectionListener? listener, IPEndPoint? asked = null)
     {
+        Port.Binding? binding = null;
+        if (listener is not null)
+        {
+            try
+            {
+                binding = CheckSharing(new((IPEndPoint)listener.EndPoint));
+            }
+            catch
+            {
+                await listener.DisposeAsync();
+                throw;
+            }
+        }
         var old = _current;
         _current = new Current(listener) { Asked = asked };
-        port.Open = (IPEndPoint?)listener?.EndPoint;
-        if (old.Listener is not null)
+        port.Active = binding;
+        try
         {
-            // Connections that are already open stay open; only new ones go to the new listener.
-            await old.Listener.UnbindAsync();
-            await old.Listener.DisposeAsync();
-            port.Released(old.Asked!.Port);
+            if (old.Listener is not null)
+            {
+                // Connections that are already open stay open; only new ones go to the new listener.
+                await using (old.Listener)
+                {
+                    await old.Listener.UnbindAsync();
+                }
+                port.Released(old.Asked!.Port);
+            }
         }
-
-        old.Replaced.TrySetResult();
+        finally
+        {
+            old.Replaced.TrySetResult();
+        }
     }
 
     private static string Explain(Exception exception, IPEndPoint endPoint)

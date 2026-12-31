@@ -248,7 +248,23 @@ internal static class CommandLine
         builder.Services.AddSingleton(provider =>
             new ProxyServer(paths, events, provider.GetRequiredService<ILoggerFactory>(), TimeProvider.System));
         builder.Services.AddHostedService<Service>();
-        await builder.Build().RunAsync();
+        await RunHostAsync(builder.Build());
+    }
+
+    internal static async Task RunHostAsync(IHost host)
+    {
+        var lifetime = host.Services.GetRequiredService<IHostApplicationLifetime>();
+        var started = lifetime.ApplicationStarted;
+        var stopping = lifetime.ApplicationStopping;
+        try
+        {
+            await host.RunAsync();
+        }
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested && !started.IsCancellationRequested)
+        {
+            // A service stop or Ctrl+C during startup also cancels StartAsync. RunAsync
+            // has already disposed the host and released any partially opened listeners.
+        }
     }
 
     private static int SetPassword(AppPaths paths)

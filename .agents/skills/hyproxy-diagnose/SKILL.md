@@ -36,6 +36,7 @@ Use **Access → Try it out** to compare current policy with the incident. The p
 | Symptom | Evidence and next check |
 | --- | --- |
 | Startup failure or port unavailable | Compare listener ports with Settings on this instance. Events 111 and 112 indicate bind failures and shared ports. Without a service process ID the helper reports `NotQueried` for listeners. The admin listener belongs on loopback. |
+| Port sharing check failed | Match event 113 to the active wildcard endpoint in Settings. Until the first successful check, redirects to that HTTPS endpoint return 503. Later failures preserve the last known shared addresses. Event 114 confirms the check succeeded again. Check for shared addresses separately and recheck the active endpoint after a port change. |
 | 502 | Compare the destination and timestamp with Sites health, events 200/201 and existing backend records. Look for DNS errors, a refused backend connection, certificate name or trust failures, or unsupported Windows sign-in (event 210). Legacy `acceptAnyCertificate` settings leave verification enabled. |
 | 503 | Separate `reloading` from forwarded 503 responses. Check for a routing revision change during reload, an unavailable HTTPS listener during redirect, or all destinations switched off. Unhealthy but enabled servers can still receive requests when all eligible servers appear down. |
 | TLS or renewal | Compare the requested host with Certificates and events 300 through 302. The service uses Local Computer > Personal. Check validity and key access under the service identity. |
