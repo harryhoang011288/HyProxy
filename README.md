@@ -638,7 +638,7 @@ To return to the bundled data, run `.\ReverseProxy.exe country-db-reset` and res
 
 ## Build it from the source code
 
-You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). To build an unsigned development copy from the folder with `ReverseProxy.slnx`, use a fresh destination. Only the synchronization guide ships in the package.
+You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). Run commands from the repository root. `global.json` selects stable 10.0.405 or a newer patch in the 10.0.4xx feature band. Check `dotnet --version` before building. To build an unsigned development copy from the folder with `ReverseProxy.slnx`, use a fresh destination. Only the synchronization guide ships in the package.
 
 ```powershell
 $folder = 'dist/ReverseProxy'
@@ -664,7 +664,7 @@ They use high ports on localhost only. Some briefly add certificates to your own
 
 ### Development checks
 
-For the same Windows checks as CI, use a fresh, trusted Git checkout with PowerShell 7.2 or later, Windows PowerShell 5.1, .NET 10, Node 24, Python 3.12 and Edge. Run the following in PowerShell 7. Obtain the full expected commit ID from the review record.
+For the same Windows checks as CI, use a fresh, trusted Git checkout with PowerShell 7.2 or later, Windows PowerShell 5.1, the SDK pinned by `global.json`, Node 24, Python 3.12 and Edge. Run the following in PowerShell 7. Obtain the full expected commit ID from the review record.
 
 ```powershell
 python -m pip install --target obj/ui-testing -r tests/ui/requirements.txt -r tests/skills/requirements.txt psutil==7.2.2

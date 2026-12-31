@@ -26,6 +26,9 @@ Push-Location -LiteralPath $root
 try {
     Assert-Checkout
     if (!$IsWindows) { throw 'Windows verification requires a native Windows host.' }
+    . ./scripts/build-sdk.ps1
+    $sdk = Get-HyProxySdk
+    Write-Host "Selected build SDK $sdk."
     & python tests/skills/validate.py | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'Project skill checks failed.' }
     & python -B -m unittest discover -s tests/windows-candidate -p 'test_*.py' | Out-Host
@@ -35,6 +38,7 @@ try {
 
     Assert-Checkout
     $package = & ./.agents/skills/hyproxy-release/scripts/package.ps1
+    if ($package.Sdk -cne $sdk) { throw 'SDK changed before packaging.' }
     if ($package.SignaturesVerified -ne 0) { throw 'Expected an unsigned test package.' }
     $folder = Join-Path $root "obj/unsigned-$([guid]::NewGuid())"
     try {
@@ -55,6 +59,7 @@ try {
     }
     Assert-Checkout
     [pscustomobject]@{
+        Sdk = $sdk
         Revision = $ExpectedRevision.ToLowerInvariant()
         CompletedUtc = [DateTime]::UtcNow.ToString('o')
         WindowsTests = 'Passed'

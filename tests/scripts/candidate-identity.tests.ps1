@@ -4,6 +4,15 @@ Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../windows-candidate/identity.ps1')
 
+. (Join-Path $PSScriptRoot '../../scripts/build-sdk.ps1')
+Assert-HyProxySdk '10.0.405'
+Assert-HyProxySdk '10.0.499'
+foreach ($badSdk in '10.0.404', '10.0.500', '11.0.101', '10.0.405-preview.1', '') {
+    try { Assert-HyProxySdk $badSdk }
+    catch { continue }
+    throw "Unexpected SDK accepted."
+}
+
 function Assert-Rejected([hashtable] $Candidate, [string] $Reason) {
     try { Assert-CandidateIdentity @Candidate }
     catch { return }

@@ -45,8 +45,13 @@ $scratch = Join-Path $root "obj/hyproxy-package-$id"
 $publish = Join-Path $scratch 'publish'
 $project = Join-Path $root 'src/ReverseProxy/ReverseProxy.csproj'
 try {
-    & dotnet publish $project -c Release -r win-x64 --artifacts-path (Join-Path $scratch 'build') -o $publish --nologo | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed ($LASTEXITCODE)." }
+    . (Join-Path $root 'scripts/build-sdk.ps1')
+    Push-Location -LiteralPath $root
+    try {
+        $sdk = Get-HyProxySdk
+        & dotnet publish $project -c Release -r win-x64 --artifacts-path (Join-Path $scratch 'build') -o $publish --nologo | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed ($LASTEXITCODE)." }
+    } finally { Pop-Location }
     $files = @(Get-ChildItem -LiteralPath $publish -Force)
     if ($files.Count -ne 1 -or $files[0].Name -cne 'ReverseProxy.exe' -or $files[0].PSIsContainer) {
         throw "Expected one self-contained ReverseProxy.exe in $publish."
@@ -144,6 +149,7 @@ try {
     [IO.File]::Move("$zipPath.sha256", "$archive.sha256")
     [pscustomobject]@{
         Version = $version
+        Sdk = $sdk
         Archive = $archive
         Bytes = (Get-Item -LiteralPath $archive).Length
         Checksum = "$archive.sha256"
