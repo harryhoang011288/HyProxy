@@ -52,9 +52,9 @@ For builds that supply `memory.totalAllocatedBytes`, subtract the before-load va
 
 ## Comparing cold startup
 
-In unsigned Windows CI, `-StartupBaseline` supplies a second verified package from Phase 24 (`4cfbced510f6a410ddcfe7ed611387f22f1ed9a2`). It is independent of the older `-Previous` recovery package. See [the CI example](../../.github/workflows/verify.yml) for the exact pins. Keep both startup builds on the same SDK, runtime and CLI version. Compare the executable digests in `startup.json` with the candidate and `StartupBaseline` identities. Keep the per-run identity and measurements together.
+In unsigned Windows CI, `-StartupBaseline` supplies a second verified package from Phase 25 (`9ab07800e4a7b2750b8682d3039709f4a270282c`). It is independent of the older `-Previous` recovery package. See [the CI example](../../.github/workflows/verify.yml) for the exact pins. Keep both startup builds on the same SDK, runtime and CLI version. Compare the executable digests in `startup.json` with the candidate and `StartupBaseline` identities. Keep the per-run identity and measurements together.
 
-The Windows job summary shows `ExecutableBytes` and `ArchiveBytes` from `identity.json` for each verified package. The change column subtracts Phase 24 from the candidate. CI requires the candidate `ReverseProxy.exe` to be at most 100 MiB (104,857,600 bytes), independent of the baseline size. ZIP size is informational.
+The Windows job summary shows `ExecutableBytes` and `ArchiveBytes` from `identity.json` for each verified package. The change column subtracts Phase 25 from the candidate. CI requires the candidate `ReverseProxy.exe` to be at most 100 MiB (104,857,600 bytes), independent of the baseline size. ZIP size is informational.
 
 To reproduce the timing portion with two trusted local builds, supply absolute paths to two self-contained executables or two Release DLLs, then choose a fresh output path. Use a private session with the [test prerequisites](../../README.md#development-checks).
 
@@ -68,7 +68,27 @@ The harness runs four pairs on the same host. It alternates which build goes fir
 - `processToLastColdSeconds` runs from the same start to the last cold client closing its socket. It includes admin sign-in, status reads, connection setup and the cold burst. Check this alongside request latency to detect work shifted into preparation.
 - `fixtureReadySeconds` starts earlier and includes the CLI checks and password setup. `beforeTrafficMiB` samples the working set after preparation, before sending visitor requests.
 - Batch time starts when all clients have connected and the barrier releases them. Each client times its request from just before sending it through response validation. Request percentiles exclude the delay between the barrier release and the worker resuming. At 24 samples p99 is the maximum.
-- Read the median, minimum and maximum for each build. `pairedDelta` summarizes the per-pair candidate minus baseline differences. Compare queue wait counts together with total wait time. Timing is observational. CI enforces correctness and the existing endurance budgets.
+- Read the median, minimum and maximum for each build. `pairedDelta` summarizes the per-pair candidate minus baseline differences. Compare queue wait counts together with total wait time. The existing endurance budgets and correctness checks still apply.
+
+### Paired startup limits
+
+After uploading the unsigned Windows evidence, CI verifies the startup file hash, both executable identities, the runtime, all four pairs and the summary calculated from those pairs. It fails if **the same metric exceeds both limits in at least three of four pairs**. Equality passes. The script compares each candidate with its own baseline. A single slow process or a split between the two launch orders cannot fail a build.
+
+| Metric | Relative increase | Absolute increase |
+| --- | ---: | ---: |
+| Process ready | 15% | 150 ms |
+| Launch through last cold response | 15% | 200 ms |
+| Cold request median | 25% | 20 ms |
+| Warm request median | 35% | 6 ms |
+| Working set before traffic | 10% | 16 MiB |
+
+These are initial CI tolerances for sustained changes on the same runner. The absolute limits allow for startup polling, short bursts and memory sampling. Relative limits scale with the runner. Review tail latency and queue waits separately. When a check fails, inspect the pairs in the retained evidence and investigate changes to both builds and the runner before adjusting a budget.
+
+Replay the check on a directory containing the original `identity.json` and `startup.json` from the same Windows artifact. Preserve the original bytes, including line endings. Standalone `startup.py` only measures the builds.
+
+```powershell
+python -B tests/windows-candidate/regression.py "$evidence"
+```
 
 ## Rehearse an upgrade and a return to service
 
