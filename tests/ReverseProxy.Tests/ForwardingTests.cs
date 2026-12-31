@@ -117,10 +117,12 @@ public class ForwardingTests
         // The raw UTF-8 bytes of "Bücher.pdf", which is what many web applications send.
         var name = Encoding.Latin1.GetString(Encoding.UTF8.GetBytes("Bücher.pdf"));
         using var backend = new RawServer($"HTTP/1.1 200 OK\r\nX-File: {name}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-        await using var proxy = await TestProxy.StartAsync(TestProxy.Config(TestProxy.Site("intranet", backend.Address)));
-        var response = await RawHttp.SendAsync(proxy.HttpPort, $"GET / HTTP/1.1\r\nHost: {Host}\r\nX-File: {name}\r\nConnection: close\r\n\r\n");
+        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig(TestProxy.Site("intranet", backend.Address)));
+        var response = await RawHttp.SendAsync(proxy.HttpPort, $"GET /download HTTP/1.1\r\nHost: {Host}\r\nX-File: {name}\r\nConnection: close\r\n\r\n");
         Assert.Contains($"X-File: {name}\r\n", response);
-        Assert.Contains($"X-File: {name}\r\n", backend.Requests.Last());
+        // RawServer also records health probes to /, which can arrive after the visitor.
+        var visitor = Assert.Single(backend.Requests, request => request.StartsWith("GET /download ", StringComparison.Ordinal));
+        Assert.Contains($"X-File: {name}\r\n", visitor);
     }
 
     [Theory]
