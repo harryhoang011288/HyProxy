@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using ReverseProxy.Access;
@@ -632,6 +633,78 @@ public sealed class ConfigStoreTests : IDisposable
         Assert.Same(current, follower.Current);
         using var restarted = new ConfigStore(local.Paths, log, replica);
         Assert.Equal(current.Version, restarted.Current.Version);
+    }
+
+    [Fact]
+    public void A_follower_restarts_with_the_staged_site_policy_then_rejoins_a_reviewed_publisher_rollback()
+    {
+        using var shared = new TestFolder();
+        using var local = new TestFolder();
+        var log = NullLogger<ConfigStore>.Instance;
+        var source = new ListenSettings { Address = "127.0.0.1", HttpPort = 8050, HttpsPort = 8450, AdminPort = 9950 };
+        var edge = new ListenSettings { Address = "127.0.0.2", HttpPort = 8060, HttpsPort = 8460, AdminPort = 9960 };
+        var policy = new WafSettings { Mode = WafMode.Block, BlockedPaths = ["/reports"] };
+        var portal = TestProxy.Site("Portal", "http://127.0.0.1:18080") with { Waf = policy };
+        var payroll = TestProxy.Site("Payroll", "http://127.0.0.1:18081")
+            with { Waf = new() { Mode = WafMode.Block, AllowedMethods = ["GET"] } };
+        var settings = new ProxyConfig { Listen = source, Sites = [portal, payroll] };
+        File.WriteAllBytes(_folder.Paths.Config, ConfigJson.Write(settings));
+        File.WriteAllBytes(local.Paths.Config, ConfigJson.Write(new ProxyConfig { Listen = edge }));
+        using var primary = new ConfigSync("publisher", shared.Path, log);
+        using var publisher = new ConfigStore(_folder.Paths, log, primary);
+        var original = publisher.Current;
+
+        string Synchronize(ConfigSync sync, ConfigStore store, WafMode mode)
+        {
+            primary.Check(publisher, CancellationToken.None);
+            sync.Check(store, CancellationToken.None);
+            Assert.Null(primary.Status.Problem);
+            Assert.Null(sync.Status.Problem);
+            Assert.Null(sync.Status.PublisherProblem);
+            Assert.True(sync.Status.CountryDatabaseVerified);
+            Assert.Equal(source, publisher.Current.Config.Listen);
+            Assert.Equal(ConfigJson.Write(publisher.Current.Config with { Listen = edge }), store.Export());
+            Assert.Equal(mode, store.Current.Config.Sites[0].Waf!.Mode);
+            Assert.Equal(WafMode.Block, store.Current.Config.Sites[1].Waf!.Mode);
+            var digest = Convert.ToHexStringLower(SHA256.HashData(publisher.Export()));
+            Assert.Equal(digest, primary.Status.SettingsSha256);
+            Assert.Equal(digest, sync.Status.SettingsSha256);
+            return digest;
+        }
+
+        string baseline;
+        byte[] cached;
+        using (var replica = new ConfigSync("follower", shared.Path, log))
+        using (var follower = new ConfigStore(local.Paths, log, replica))
+        {
+            baseline = Synchronize(replica, follower, WafMode.Block);
+            var pilot = portal with { Waf = policy with { Mode = WafMode.Detect } };
+            Assert.Empty(publisher.Save(settings with { Sites = [pilot, payroll] }, original.Version).Problems);
+            var digest = Synchronize(replica, follower, WafMode.Detect);
+            Assert.NotEqual(baseline, digest);
+            cached = follower.Export();
+            File.Delete(Path.Combine(shared.Path, "hyproxy.settings.json"));
+            replica.Check(follower, CancellationToken.None);
+            Assert.NotNull(replica.Status.Problem);
+            Assert.Equal(digest, replica.Status.SettingsSha256);
+        }
+
+        using var reconnect = new ConfigSync("follower", shared.Path, log);
+        using var restarted = new ConfigStore(local.Paths, log, reconnect);
+        reconnect.Check(restarted, CancellationToken.None);
+        Assert.NotNull(reconnect.Status.Problem);
+        Assert.Equal(cached, restarted.Export());
+
+        var backup = Assert.Single(publisher.History());
+        var staged = publisher.Current;
+        var preview = publisher.Restore(backup.Id, staged.Version, new(true, null, true));
+        var reviewed = Assert.IsType<ConfigSnapshot>(preview.Proposed);
+        Assert.Equal(original.Version, reviewed.Version);
+        Assert.Same(staged, publisher.Current);
+        var restored = publisher.Restore(backup.Id, staged.Version, new(false, reviewed.Version, true));
+        Assert.Same(staged, restored.Previous);
+        Assert.Equal(baseline, Synchronize(reconnect, restarted, WafMode.Block));
+        Assert.Equal(restarted.Export(), File.ReadAllBytes(local.Paths.Config));
     }
 
     [Fact]
