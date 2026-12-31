@@ -43,7 +43,10 @@ function Start-Service {
     if ($failure -eq 'start' -and $fake.running -eq '2.0.0') { throw 'Cannot start.' }
 }
 function New-Service { throw 'Unexpected service creation.' }
-function Invoke-Tool { if ($failure -eq 'sc') { throw 'Could not set service options.' } }
+function Invoke-Tool($Tool, $Arguments) {
+    if ($Arguments[0] -eq 'failure') { $fake.recovery = $Arguments[-1] }
+    throw 'Unexpected service modification during upgrade.'
+}
 function Start-Sleep {}
 function Get-CimInstance {
     $path = if ($failure -eq 'path' -and $fake.running -eq '2.0.0') { 'Other' } else { $Exe }
@@ -182,19 +185,28 @@ try {
     }
     & {
         $service = $null
-        $failure = '::'
-        $fake = @{ running = $null; probes = 0; registered = $false; automatic = $false; localPorts = '80' }
+        $fake = @{ running = $null; probes = 0; registered = $false; automatic = $false; recovery = $null; localPorts = '80' }
         function New-Service($Name, $StartupType) {
             if ($fake.registered -or $StartupType -ne 'Manual') { throw 'New service enabled before verification.' }
             $fake.registered = $true
         }
         function Invoke-Tool($Tool, $Arguments) {
             if ($Arguments[0] -eq 'delete') { $fake.registered = $false }
+            if ($Arguments[0] -eq 'failure') {
+                if ($failure -eq 'sc') { throw 'Could not set service options.' }
+                $fake.recovery = $Arguments[-1]
+            }
         }
         function Set-Service($Name, $StartupType) {
             if ($Name -ne $ServiceName -or $StartupType -ne 'Automatic') { throw 'Expected automatic startup.' }
             $fake.automatic = $true
         }
+        [IO.File]::WriteAllText($IncomingExe, '2.0.0')
+        $failure = 'sc'
+        Assert-Blocked { Install-Program } '*Could not set service options*'
+        if ($fake.registered -or $fake.running) { throw 'Failed setup left the new service installed.' }
+        [IO.File]::Delete($Exe)
+        $failure = '::'
         [IO.File]::WriteAllText($IncomingExe, '2.0.0')
         Assert-Blocked { Install-Program } '*non-loopback*'
         if ($fake.running -or $fake.probes -or $fake.registered -or $fake.automatic) { throw 'Unsafe service retained or probed.' }
@@ -202,10 +214,11 @@ try {
         [IO.File]::WriteAllText($IncomingExe, '2.0.0')
         Install-Program
         if (!$fake.registered -or !$fake.automatic -or $fake.running -ne '2.0.0') { throw 'Fresh installation retry failed.' }
+        if ($fake.recovery -ne 'restart/5000/restart/30000/restart/60000') { throw 'Missing initial restart policy.' }
         [IO.File]::Delete($PreviousExe)
     }
-    foreach ($failure in 'copy mismatch', '0.0.0.0', '::', '192.0.2.10', '2001:db8::1', 'password', 'policy', 'first move', 'second move', 'sc', 'start', 'path', 'ownership', 'ipv6', 'public', 'unrelated', 'version', 'helper', 'rollback', 'none') {
-        $fake = @{ running = '1.0.0'; probes = 0; changes = 0; removed = 0; localPorts = '80' }
+    foreach ($failure in 'copy mismatch', '0.0.0.0', '::', '192.0.2.10', '2001:db8::1', 'password', 'policy', 'first move', 'second move', 'start', 'path', 'ownership', 'ipv6', 'public', 'unrelated', 'version', 'helper', 'rollback', 'none') {
+        $fake = @{ running = '1.0.0'; recovery = 'restart/42000'; probes = 0; changes = 0; removed = 0; localPorts = '80' }
         [IO.File]::WriteAllText($Exe, '1.0.0')
         [IO.File]::WriteAllText($IncomingExe, '2.0.0')
         [IO.File]::WriteAllText($helper, 'old')
@@ -225,6 +238,9 @@ try {
                 throw "Rollback failed ($failure)."
             }
             if ($failure -in 'ownership', 'path', '0.0.0.0', '::', '192.0.2.10', '2001:db8::1' -and $fake.probes) { throw 'Contacted an unrelated listener.' }
+        }
+        finally {
+            if ($fake.recovery -ne 'restart/42000') { throw "Upgrade changed the existing restart policy ($failure)." }
         }
     }
     Write-Output 'Installer checks passed.'

@@ -30,6 +30,8 @@ public sealed class TrafficLog : IAsyncDisposable
 
     private StreamWriter? _file;
     private DateOnly _fileDay;
+    private long _fileBytes;
+    private long _retainedBytes;
     private long _dropped;
     private long _writeFailures;
     private long _discarded;
@@ -156,7 +158,8 @@ public sealed class TrafficLog : IAsyncDisposable
                 {
                     _deadline.Token.ThrowIfCancellationRequested();
                     var today = DateOnly.FromDateTime(_time.GetLocalNow().DateTime);
-                    if (_file is not null && (!_store.Current.Config.Log.Enabled || _fileDay < today))
+                    var settings = _store.Current.Config.Log;
+                    if (_file is not null && (!settings.Enabled || _fileDay < today || _fileBytes > Budget(settings)))
                     {
                         await CloseAsync();
                     }
@@ -178,18 +181,29 @@ public sealed class TrafficLog : IAsyncDisposable
                 try
                 {
                     var previousFile = _file;
+                    var budget = Budget(_store.Current.Config.Log);
+                    // Leave room for at least one previous part even with a small retention budget.
+                    var partLimit = Math.Min(_maxFileBytes, budget / 2);
                     // Bound each batch so a steady stream still gets flushed and accounted for.
                     while (pending < 1024 && !_deadline.IsCancellationRequested && _queue.Reader.TryRead(out var record))
                     {
                         pending++;
-                        OpenFileFor(record);
-                        await _file!.WriteLineAsync(Format(record).AsMemory(), _deadline.Token);
+                        var line = Format(record);
+                        // StreamWriter buffers characters. Count encoded bytes even before the next flush.
+                        var bytes = Encoding.UTF8.GetByteCount(line) + Environment.NewLine.Length;
+                        OpenFileFor(record, bytes, partLimit);
+                        await _file!.WriteLineAsync(line.AsMemory(), _deadline.Token);
+                        _fileBytes += bytes;
+                        if (_file != previousFile || _fileBytes + _retainedBytes > budget)
+                        {
+                            break;
+                        }
                     }
 
                     _deadline.Token.ThrowIfCancellationRequested();
                     await _file!.FlushAsync(_deadline.Token);
                     pending = 0;
-                    if (_file != previousFile)
+                    if (_file != previousFile || _fileBytes + _retainedBytes > budget)
                     {
                         CleanUp();
                     }
@@ -241,10 +255,10 @@ public sealed class TrafficLog : IAsyncDisposable
         }
     }
 
-    private void OpenFileFor(TrafficRecord record)
+    private void OpenFileFor(TrafficRecord record, int bytes, long partLimit)
     {
         var day = DateOnly.FromDateTime(record.Time.DateTime);
-        if (_file is not null && day <= _fileDay && _file.BaseStream.Length < _maxFileBytes)
+        if (_file is not null && day <= _fileDay && _fileBytes + bytes <= partLimit)
         {
             return;
         }
@@ -260,7 +274,7 @@ public sealed class TrafficLog : IAsyncDisposable
             var stream = new FileStream(Path.Combine(_paths.TrafficLogs, name), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
             try
             {
-                if (stream.Length >= _maxFileBytes || (stream.Length > 0 && !HasCurrentHeader(stream)))
+                if (stream.Length > 0 && (stream.Length + bytes > partLimit || !HasCurrentHeader(stream)))
                 {
                     // Never append new columns under an old header. Start the next numbered file on upgrade.
                     stream.Dispose();
@@ -270,9 +284,11 @@ public sealed class TrafficLog : IAsyncDisposable
                 stream.Seek(0, SeekOrigin.End);
                 // The byte order mark tells Excel and Windows PowerShell that the file is UTF-8.
                 _file = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: stream.Length == 0), bufferSize: 64 * 1024);
-                if (stream.Length == 0)
+                _fileBytes = stream.Length;
+                if (_fileBytes == 0)
                 {
                     _file.WriteLine(Header);
+                    _fileBytes = Encoding.UTF8.Preamble.Length + Header.Length + Environment.NewLine.Length;
                 }
             }
             catch
@@ -328,16 +344,24 @@ public sealed class TrafficLog : IAsyncDisposable
         }
     }
 
+    private static long Budget(LogSettings settings) => settings.MaxTotalMegabytes * 1024L * 1024L;
+
     private void DeleteOldFiles(FileInfo[] files, LogSettings settings)
     {
         var oldest = _time.GetUtcNow() - TimeSpan.FromDays(settings.KeepDays);
-        var roomLeft = settings.MaxTotalMegabytes * 1024L * 1024L;
+        // Reserve the open file first. Its last-write timestamp can lag on Windows.
+        var roomLeft = Budget(settings) - (_file is null ? 0 : _fileBytes);
+        _retainedBytes = 0;
         foreach (var file in files.OrderByDescending(file => file.LastWriteTimeUtc))
         {
             _deadline.Token.ThrowIfCancellationRequested();
+            if (_file?.BaseStream is FileStream open && open.Name == file.FullName) continue;
             roomLeft -= file.Length;
-            var inUse = _file?.BaseStream is FileStream open && open.Name == file.FullName;
-            if (!inUse && (roomLeft < 0 || file.LastWriteTimeUtc < oldest.UtcDateTime))
+            if (roomLeft >= 0 && file.LastWriteTimeUtc >= oldest.UtcDateTime)
+            {
+                _retainedBytes += file.Length;
+            }
+            else
             {
                 try
                 {

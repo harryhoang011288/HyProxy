@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using ReverseProxy.Admin;
 using ReverseProxy.Config;
+using ReverseProxy.Hosting;
 
 namespace ReverseProxy.Tests;
 
@@ -189,6 +190,34 @@ public class PortTests
         await Eventually.TrueAsync(() => proxy.Server.Http.Open is { } open && !open.Address.Equals(IPAddress.Loopback));
         Assert.Equal("backend", await AskAsync(proxy, port));
         Assert.Null(proxy.Server.Http.Problem);
+    }
+
+    [Fact]
+    public async Task Diagnostic_polls_keep_the_restored_listener_until_the_endpoint_changes()
+    {
+        await using var backend = await TestBackend.StartAsync();
+        var config = TestProxy.LoopbackConfig(TestProxy.Site("intranet", backend.Address));
+        await using var proxy = await TestProxy.StartAsync(config);
+        var http = proxy.Server.Http;
+        var port = proxy.HttpPort;
+        var other = IPAddress.Parse("127.0.0.2");
+        using (Occupy(port, other))
+        {
+            proxy.Change(current => current with { Listen = current.Listen with { Address = other.ToString() } });
+            await Eventually.TrueAsync(() => http.Problem is not null && Equals(http.Open?.Address, IPAddress.Loopback));
+        }
+
+        // The requested address is now free. Retrying the bind on any poll would move the listener.
+        await Task.Delay(PortListener.LookInterval * 3, Token);
+        Assert.Equal(other, http.Wanted?.Address);
+        Assert.Equal(IPAddress.Loopback, http.Open?.Address);
+        Assert.NotNull(http.Problem);
+        Assert.Equal("backend", await AskAsync(proxy, port));
+
+        var corrected = TestPorts.Next();
+        proxy.Change(current => current with { Listen = config.Listen with { HttpPort = corrected } });
+        await Eventually.TrueAsync(() => http.Open?.Port == corrected && http.Problem is null);
+        Assert.Equal("backend", await AskAsync(proxy, corrected));
     }
 
     [Fact]
