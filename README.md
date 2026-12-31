@@ -296,7 +296,7 @@ Use the WAF to restrict HTTP methods, block paths or parameter and header names,
 1. Open *Settings → Edit global WAF*, or *Sites → Edit → Web application firewall (WAF)* to try one site first. Existing installations start with the WAF off. New policies start in *Detect only*.
 2. Choose the checks you need. Empty lists and zero limits skip their respective checks. Save and send representative requests to a staging site, including uploads, API calls and browser preflight requests. *Access → Try it out* and the site access preview skip WAF checks.
 3. In *Traffic*, select *WAF detections* under *Which requests*. Detection records the first match and lets the request continue. A backend can still return an error. Adjust the policy until expected traffic passes.
-4. Select *Block* and save. Verify *WAF blocks* in Traffic and confirm blocked requests never reached the backend. Switch back to *Detect only* to resume forwarding matches or *Off* to stop checking and retain the settings.
+4. Before enabling *Block*, [review a single-site trial](tests/windows-candidate/README.md#review-a-single-site-trial) with a separate holdout sample, an unchanged comparison site, agreed performance limits and a tested rollback. Obtain site-owner and independent approval. Verify *WAF blocks* in Traffic and confirm blocked requests never reached the backend. Restore the previous site policy immediately for a critical false positive, a forwarding discrepancy or a breached budget.
 
 Every site inherits the global policy unless you choose *Use a site policy*. A site policy **replaces the entire global WAF policy** for that site. A new override copies the current global checks into a detection-only draft. Check the mode before saving, especially when the global policy blocks. Future global edits have no effect on overrides. Selecting *Inherit global policy* and saving removes the override. Other access controls always apply.
 
@@ -688,7 +688,7 @@ Remove-Item Env:HYPROXY_LOAD_SECONDS
 
 Compare runs on the same machine. The report separates successful requests from policy denials and reload responses (HTTP 503). It gives successful requests per second, median and 95th percentile successful request latency (capped at one second) and sampled working set. Memory includes the test host, clients and backend. Both runs disable CSV logging.
 
-The [candidate qualification check](tests/windows-candidate/README.md) measures the exact Windows test ZIP after package verification. Keep its synthetic results separate from the approved signed candidate, and rerun the check after signing. Compare cold bursts and reloads with normal warm traffic before choosing readiness and capacity limits.
+The [candidate qualification check](tests/windows-candidate/README.md) measures the exact Windows test ZIP after package verification. Keep its synthetic results separate from the approved signed candidate, and rerun the check after signing. Compare cold bursts and reloads with normal warm traffic before choosing readiness and capacity limits. Review the four WAF modes and the per-site rollback rehearsal. Run the offline trial review tests with `python -B -m unittest discover -s tests/windows-candidate -p test_review_trial.py`.
 
 The [Windows WAF pilot](tests/windows-pilot/README.md) replays staging checks, benchmarks, and inspection-limit tuning against the pinned HyProxy 1.1.0 baseline at `fc8071f`. Use **Actions → Windows WAF pilot (fc8071f) → Run workflow** for a repeatable comparison. Use the standard Windows suite above to verify the current application.
 

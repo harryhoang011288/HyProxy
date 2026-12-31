@@ -36,6 +36,8 @@ Start with the [operator guide](../../../README.md#web-application-firewall). Hy
 
 ## Prove the difference between modes
 
+For a [single-site trial](../../../tests/windows-candidate/README.md#review-a-single-site-trial), copy the entire effective policy before changing one setting. Keep a separate control site unchanged. Exercise calibration and holdout traffic, reconcile policy outcomes with backend calls and restore the original inheritance or override. Require a fresh holdout after retuning. Separate synthetic results from signed staging, owner approval and independent review. Check cold starts and reloads against the agreed budgets even when warm traffic passes.
+
 For repeatable baseline measurements use the [Windows WAF pilot](../../../tests/windows-pilot/README.md) with `$hyproxy-test`. Its application is pinned to `fc8071f`. Compare inspection limits using the paired Detect trials. Report size-limit findings separately from signature matches and keep any candidate site policy in Detect mode until representative traffic has been reviewed.
 
 Extend `WafProtectionTests`, `TemporaryBlocksTests`, `WafReportTests`, `AdvancedWafTests`, `BodyInspectorTests`, `CoreRulesTests`, `WafTests`, `WafUploadTests`, `WafConfigTests` and `AdminPageTests` as relevant. Use `TestProxy.LoopbackConfig` in the repository's `tests/ReverseProxy.Tests` project. For example, allow only GET on one site. Send the same benign POST in each mode. Use a `TestBackend` handler that echoes the body as in `ForwardingTests`. Count visitor requests via `TestBackend.Requests` separately from probes.

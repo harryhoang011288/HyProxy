@@ -28,6 +28,8 @@ try {
     if (!$IsWindows) { throw 'Windows verification requires a native Windows host.' }
     & python tests/skills/validate.py | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'Project skill checks failed.' }
+    & python -B -m unittest discover -s tests/windows-candidate -p test_review_trial.py | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'WAF trial review tests failed.' }
     & pwsh -NoProfile -File .agents/skills/hyproxy-test/scripts/verify.ps1 | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'Windows test suite failed.' }
 

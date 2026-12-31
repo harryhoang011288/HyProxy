@@ -110,9 +110,13 @@ try {
 
     # Pilot checks the CLI version in its private data folder before starting the first proxy.
     $evidence = $scratch.CreateSubdirectory('evidence').FullName
-    $capacity = Join-Path $evidence 'capacity.json'
-    & python -B (Join-Path $PSScriptRoot 'capacity.py') --proxy $exe --version $ExpectedVersion --output $capacity
-    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $capacity -PathType Leaf)) { throw 'Capacity checks failed.' }
+    foreach ($check in 'capacity', 'comparison', 'rollout') {
+        $report = Join-Path $evidence "$check.json"
+        & python -B (Join-Path $PSScriptRoot "$check.py") --proxy $exe --version $ExpectedVersion --output $report
+        if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $report -PathType Leaf)) {
+            throw "Candidate check failed for $check."
+        }
+    }
 
     if ($record.Previous) {
         $recovery = Join-Path $evidence 'recovery.json'
