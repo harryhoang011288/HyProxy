@@ -46,11 +46,13 @@ With `-Staging`, allow time for five capacity trials on the same runner, two mat
 
 These two sustained tests use conservative CI limits of 20 successful requests per second minimum, 250 ms p95 and 500 ms p99 maximum, and zero unexpected failures. The standalone HTTP process must also stay within a sampled 1,024 MiB working set. The HTTPS test includes deliberate client pacing, so compare each workload only with matching runs. These short synthetic limits cannot establish a site's capacity or a long-term memory trend. Agree on workload and host budgets independently before a signed staging trial.
 
+For builds that report successful CRS evaluation time, the cold and warm rows include `totalEvaluationMs` and `meanEvaluationMs`. These measure successful visitor evaluations after acquiring a permit. They exclude engine preparation, queue waits and backend work. Evaluations can overlap, so their sum can exceed elapsed time. Earlier baselines omit these two values.
+
 ## Comparing cold startup
 
-In unsigned Windows CI, `-StartupBaseline` supplies a second verified package from Phase 20 (`d95bab110e4dde05196768908c6fe9cd46e5db5f`). It is independent of the older `-Previous` recovery package. See [the CI example](../../.github/workflows/verify.yml) for the exact pins. Keep both startup builds on the same SDK, runtime and CLI version. Compare the executable digests in `startup.json` with the candidate and `StartupBaseline` identities. Keep the per-run identity and measurements together.
+In unsigned Windows CI, `-StartupBaseline` supplies a second verified package from Phase 21 (`c61598a837e21eb19094298ffbc1353a11d0559e`). It is independent of the older `-Previous` recovery package. See [the CI example](../../.github/workflows/verify.yml) for the exact pins. Keep both startup builds on the same SDK, runtime and CLI version. Compare the executable digests in `startup.json` with the candidate and `StartupBaseline` identities. Keep the per-run identity and measurements together.
 
-The Windows job summary shows `ExecutableBytes` and `ArchiveBytes` from `identity.json` for each verified package. The change column subtracts Phase 20 from the candidate. CI requires the candidate `ReverseProxy.exe` to be at most 100 MiB (104,857,600 bytes), independent of the baseline size. ZIP size is informational.
+The Windows job summary shows `ExecutableBytes` and `ArchiveBytes` from `identity.json` for each verified package. The change column subtracts Phase 21 from the candidate. CI requires the candidate `ReverseProxy.exe` to be at most 100 MiB (104,857,600 bytes), independent of the baseline size. ZIP size is informational.
 
 To reproduce the timing portion with two trusted local builds, supply absolute paths to two self-contained executables or two Release DLLs, then choose a fresh output path. Use a private session with the [test prerequisites](../../README.md#development-checks).
 

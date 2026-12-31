@@ -31,6 +31,38 @@ class EnduranceTests(unittest.TestCase):
         self.assertEqual(50, warm['queueSinceStart']['maxWaitMs'])
         self.assertIsNone(burst_inspection(cold, inspection(48, 2, 90))['meanWaitMs'])
 
+    def test_evaluation_time_excludes_queue_waits_and_previous_bursts(self):
+        start = inspection(0, 0, 0) | dict(totalEvaluationMs=0)
+        cold = inspection(24, 2, 90) | dict(totalEvaluationMs=150)
+        warm = inspection(48, 2, 90) | dict(totalEvaluationMs=151.5)
+        for before, after, total in ((start, cold, 150), (cold, warm, 1.5)):
+            result = burst_inspection(before, after)
+            self.assertEqual(total, result['totalEvaluationMs'])
+            self.assertEqual(total / 24, result['meanEvaluationMs'])
+
+    def test_older_binaries_must_omit_evaluation_timing_consistently(self):
+        start, cold = inspection(0, 0, 0), inspection(24, 2, 90)
+        result = burst_inspection(start, cold)
+        self.assertNotIn('totalEvaluationMs', result)
+        self.assertNotIn('meanEvaluationMs', result)
+        with self.assertRaisesRegex(RuntimeError, 'evaluation'):
+            burst_inspection(start, cold | dict(totalEvaluationMs=150))
+        with self.assertRaisesRegex(RuntimeError, 'evaluation'):
+            burst_inspection(start | dict(totalEvaluationMs=0), cold)
+
+    def test_burst_evaluation_requires_finite_increasing_visitor_time(self):
+        start, cold, warm = inspection(0, 0, 0), inspection(24, 2, 90), inspection(48, 4, 94)
+        with self.assertRaisesRegex(RuntimeError, 'evaluation'):
+            burst_inspection(start | dict(totalEvaluationMs=1), cold | dict(totalEvaluationMs=150))
+        for invalid in (None, True, '151', -1, 0, float('nan'), float('inf'), 10**400):
+            with self.subTest(previous=invalid), self.assertRaisesRegex(RuntimeError, 'evaluation'):
+                burst_inspection(cold | dict(totalEvaluationMs=invalid), warm | dict(totalEvaluationMs=151))
+            with self.subTest(current=invalid), self.assertRaisesRegex(RuntimeError, 'evaluation'):
+                burst_inspection(start | dict(totalEvaluationMs=0), cold | dict(totalEvaluationMs=invalid))
+        for current in (149, 150):
+            with self.subTest(current=current), self.assertRaisesRegex(RuntimeError, 'evaluation'):
+                burst_inspection(cold | dict(totalEvaluationMs=150), warm | dict(totalEvaluationMs=current))
+
     def test_a_completed_burst_still_fails_with_missing_inspections_or_queue_errors(self):
         cold, warm = inspection(24, 2, 90), inspection(48, 4, 94)
         for field in ('completed', 'timeouts', 'engineErrors'):

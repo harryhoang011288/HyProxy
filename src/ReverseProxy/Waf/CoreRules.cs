@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using Microsoft.AspNetCore.Http;
@@ -55,6 +56,11 @@ internal static class CoreRules
     public static InspectionStatus Status(ProxyConfig config) =>
         Health.Status(Required(config), Prepared.IsValueCreated ? Prepared.Value : null, Engine.IsValueCreated, Slots.Status());
 
+    // Only server construction overlaps preparation with other work. Configuration changes
+    // still wait synchronously before publishing a snapshot that first enables inspection.
+    public static Task PrepareForStartupAsync(ProxyConfig config, ILogger log) =>
+        Prepared.IsValueCreated || !Required(config) ? Task.CompletedTask : Task.Run(() => Prepare(config, log));
+
     public static void Prepare(ProxyConfig config, ILogger log)
     {
         // A startup failure must leave the admin available. Keep the policy active so the normal
@@ -101,8 +107,9 @@ internal static class CoreRules
         context.RequestAborted.ThrowIfCancellationRequested();
         try
         {
+            long started = Stopwatch.GetTimestamp();
             Evaluate(context, bodyFields, add);
-            Health.Record("succeeded");
+            Health.Record("succeeded", Stopwatch.GetElapsedTime(started));
         }
         catch (IncompleteException failure)
         {
@@ -157,12 +164,12 @@ internal static class CoreRules
             tx.ProcessRequestBody();
             CheckComplete(tx);
             context.RequestAborted.ThrowIfCancellationRequested();
-            var seen = new HashSet<int>();
+            HashSet<int>? seen = null;
             foreach (var match in tx.MatchedRules)
             {
                 // Exclude setup, control and threshold rules. A single signature can match multiple fields.
                 var rule = match.Rule;
-                if (rule.Log && rule.Id is >= 910000 and < 949000 && seen.Add(rule.Id))
+                if (rule.Log && rule.Id is >= 910000 and < 949000 && (seen ??= []).Add(rule.Id))
                 {
                     var score = rule.Severity switch
                     {

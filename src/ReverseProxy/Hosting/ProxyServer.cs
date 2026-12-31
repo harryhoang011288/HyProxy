@@ -24,6 +24,7 @@ public sealed class ProxyServer : IAsyncDisposable
     private readonly AdminPassword _password;
     private readonly CancellationTokenSource _stopping = new();
     private readonly Lock _lifetime = new();
+    private readonly Task _preparation;
     private Task _background = Task.CompletedTask;
     private TaskCompletionSource? _startup;
     private Task? _shutdown;
@@ -45,6 +46,9 @@ public sealed class ProxyServer : IAsyncDisposable
         Paths = paths;
         Events = events;
         Store = new ConfigStore(paths, loggerFactory.CreateLogger<ConfigStore>());
+        // Build the private rule engine while the two web hosts are constructed. Neither
+        // listener can start until preparation finishes, even if construction is faster.
+        _preparation = CoreRules.PrepareForStartupAsync(Store.Current.Config, _log);
         Certificates = new CertificateCatalog(certificateStore, time, loggerFactory.CreateLogger<CertificateCatalog>());
         Monitor = new TrafficMonitor(time);
         Refused = new RefusedClients(time);
@@ -93,7 +97,7 @@ public sealed class ProxyServer : IAsyncDisposable
             }
 
             CheckCancellation();
-            CoreRules.Prepare(Store.Current.Config, _log);
+            await _preparation;
             CheckCancellation();
             SetPorts(Store.Current);
             Store.Changed += SetPorts;
@@ -152,7 +156,7 @@ public sealed class ProxyServer : IAsyncDisposable
             await _stopping.CancelAsync();
             Store.Dispose();
             Certificates.Dispose();
-            await Task.WhenAll(_background, TrafficLog.StopAsync(cancellationToken));
+            await Task.WhenAll(_preparation, _background, TrafficLog.StopAsync(cancellationToken));
         }
 
         _log.LogInformation(AppEvents.Stopped, "ReverseProxy stopped.");
