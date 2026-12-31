@@ -57,6 +57,39 @@ def check_shared_rule(page, settings):
     assert saved["rules"][1]["servers"] == ["http://127.0.0.1:1"]
 
 
+def check_rule_paths(page, settings):
+    page.get_by_role("link", name="Access", exact=True).click()
+    client = page.get_by_label("Client's IP address")
+    address = page.get_by_label("Address", exact=True)
+    check = page.get_by_role("button", name="Check", exact=True)
+    answer = page.locator(".answer")
+
+    def verify_decisions(name):
+        client.fill("127.0.0.1")
+        for path in ("/catalog,/weekly", "/items;/details"):
+            address.fill("https://other.example" + path)
+            check.click()
+            expect(answer).to_contain_text(f'The rule "{name}" blocks it.')
+        # Each fragment would be a valid, broader rule if punctuation split the path.
+        for path in ("/catalog", "/weekly", "/items", "/details"):
+            address.fill("https://other.example" + path)
+            check.click()
+            expect(answer).to_contain_text("Allowed.")
+        client.clear()
+
+    before = json.loads(settings.read_text(encoding="utf-8"))["rules"][1]
+    verify_decisions("Shared")
+    page.get_by_role("button", name="Edit Shared", exact=True).click()
+    editor = page.get_by_role("dialog", name="Edit Shared")
+    expect(editor.get_by_label("Paths", exact=True)).to_have_value("\n".join(before["paths"]))
+    editor.get_by_label("Name", exact=True).fill("Shared paths")
+    editor.get_by_role("button", name="Save", exact=True).click()
+    expect(editor).to_have_count(0)
+    assert json.loads(settings.read_text(encoding="utf-8"))["rules"][1] == {**before, "name": "Shared paths"}
+    page.reload()
+    verify_decisions("Shared paths")
+
+
 def check_country_blocks(page, settings):
     page.get_by_role("link", name="Access", exact=True).click()
     unrestricted = page.get_by_text("No country restrictions.", exact=True)
@@ -907,7 +940,8 @@ def exercise(folder, chromium=None):
         "sites": [{"name": name, "hosts": [name.lower() + ".example"], "servers": [{"address": "http://127.0.0.1:1"}],
                    "healthCheck": {"enabled": False}} for name in ("Intranet", "Other")],
         "rules": [{"name": "Office only", "action": "block", "sites": ["intranet"]},
-                  {"name": "Shared", "action": "block", "sites": ["Intranet", "Other"], "paths": ["/private"],
+                  {"name": "Shared", "action": "block", "sites": ["Intranet", "Other"],
+                   "paths": ["/private", "/catalog,/weekly", "/items;/details"],
                    "servers": ["http://127.0.0.1:1"]}],
     }
     config["sites"][0]["acceptAnyCertificate"] = True
@@ -1022,6 +1056,7 @@ def exercise(folder, chromium=None):
             assert json.loads(settings.read_text(encoding="utf-8")) == saved
             check_busy_port(page, public)
             check_shared_rule(page, settings)
+            check_rule_paths(page, settings)
             check_country_blocks(page, settings)
             check_site_countries(page, settings)
             check_waf(page, settings)

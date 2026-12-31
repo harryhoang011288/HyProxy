@@ -1,10 +1,76 @@
 using Microsoft.Extensions.Logging.Abstractions;
+using ReverseProxy.Access;
 using ReverseProxy.Config;
 
 namespace ReverseProxy.Tests;
 
 public sealed class ConfigBoundaryTests
 {
+    [Fact]
+    public void An_invalid_load_balancing_choice_uses_the_last_good_file_and_later_edits_still_apply()
+    {
+        using var local = new TestFolder();
+        var good = ConfigJson.Write(new ProxyConfig { Log = new() { KeepDays = 17 } });
+        File.WriteAllBytes(local.Paths.LastGoodConfig, good);
+        const string invalid = """
+            {"sites":[{"name":"Portal","hosts":["portal.example.com"],
+                "servers":[{"address":"http://127.0.0.1:18080"}],"loadBalancing":"leastBusy,firstAvailable"}]}
+            """;
+        File.WriteAllText(local.Paths.Config, invalid);
+        using var store = new ConfigStore(local.Paths, NullLogger<ConfigStore>.Instance);
+        Assert.Contains("sites[0].loadBalancing", store.FileError);
+        Assert.Equal(good, store.Export());
+        Assert.Equal(invalid, File.ReadAllText(local.Paths.Config));
+
+        var before = store.Current;
+        File.WriteAllText(local.Paths.Config, """{"rules":[{"name":"Office","action":"allow,block"}]}""");
+        store.LookForChanges();
+        Assert.Contains("rules[0].action", store.FileError);
+        Assert.Same(before, store.Current);
+        Assert.Equal(good, File.ReadAllBytes(local.Paths.LastGoodConfig));
+        Assert.Empty(store.History());
+
+        File.WriteAllText(local.Paths.Config, invalid.Replace("leastBusy,firstAvailable", "firstAvailable"));
+        store.LookForChanges();
+        Assert.Null(store.FileError);
+        Assert.Equal(LoadBalancing.FirstAvailable, Assert.Single(store.Current.Config.Sites).LoadBalancing);
+        Assert.Equal(store.Export(), File.ReadAllBytes(local.Paths.LastGoodConfig));
+    }
+
+    [Fact]
+    public void A_follower_rejects_a_combined_action_even_with_a_matching_manifest_and_recovers_on_the_next_poll()
+    {
+        using var local = new TestFolder();
+        using var shared = new TestFolder();
+        File.WriteAllText(local.Paths.Config, """{"listen":{"httpPort":8060}}""");
+        var log = NullLogger<ConfigStore>.Instance;
+        using var sync = new ConfigSync("follower", shared.Path, log);
+        using var follower = new ConfigStore(local.Paths, log, sync);
+        var before = follower.Current;
+        var cache = File.ReadAllBytes(local.Paths.Config);
+
+        void Publish(byte[] settings)
+        {
+            File.WriteAllBytes(Path.Combine(shared.Path, "hyproxy.settings.json"), settings);
+            File.WriteAllBytes(Path.Combine(shared.Path, "hyproxy.country.json"),
+                ConfigSync.CountryManifest(settings, CountryDatabase.Version.Sha256!));
+            sync.Check(follower, CancellationToken.None);
+        }
+
+        Publish("""{"rules":[{"name":"Office","action":"block,allow"}]}"""u8.ToArray());
+        Assert.NotNull(sync.Status.Problem);
+        Assert.Same(before, follower.Current);
+        Assert.Equal(cache, File.ReadAllBytes(local.Paths.Config));
+        Assert.Empty(follower.History());
+
+        Publish("""{"rules":[{"name":"Office","action":"block"}]}"""u8.ToArray());
+        Assert.Null(sync.Status.Problem);
+        Assert.True(sync.Status.CountryDatabaseVerified);
+        Assert.Equal(8060, follower.Current.Config.Listen.HttpPort);
+        Assert.Equal(RuleAction.Block, Assert.Single(follower.Current.Config.Rules).Action);
+        Assert.Single(follower.History());
+    }
+
     [Theory]
     [InlineData("import")]
     [InlineData("restore")]

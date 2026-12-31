@@ -206,7 +206,15 @@ public class ConfigCheckTests
     [InlineData("""{"listen": {"httpPort": 80, "httpPort": 8080}}""", "httpPort")]
     [InlineData("""{"sites": [{"requestHeaders": {"X-Test": "a", "X-Test": "b"}}]}""", "X-Test")]
     [InlineData("""{"sites": [{"name": "A", "loadBalancing": "random"}]}""", "sites[0].loadBalancing")]
+    [InlineData("""{"sites":[{"loadBalancing":"roundRobin,leastBusy"}]}""", "sites[0].loadBalancing")]
+    [InlineData("""{"sites":[{"loadBalancing":"firstAvailable,firstAvailable"}]}""", "sites[0].loadBalancing")]
+    [InlineData("""{"sites":[{"loadBalancing":2}]}""", "sites[0].loadBalancing")]
+    [InlineData("""{"sites":[{"loadBalancing":"1"}]}""", "sites[0].loadBalancing")]
     [InlineData("""{"rules": [{"action": 1}]}""", "rules[0].action")]
+    [InlineData("""{"rules":[{"action":"0"}]}""", "rules[0].action")]
+    [InlineData("""{"rules":[{"action":"allow,"}]}""", "rules[0].action")]
+    [InlineData("""{"rules":[{"action":"block\u002c allow"}]}""", "rules[0].action")]
+    [InlineData("""{"countryMode":"blockSelected","rules":[{"action":"block,block"}]}""", "rules[0].action")]
     [InlineData("""{"allowedClients": null}""", "allowedClients")]
     [InlineData("""{"blockedCountries": null}""", "blockedCountries")]
     [InlineData("""{"trustedCountries": null}""", "trustedCountries")]
@@ -263,6 +271,32 @@ public class ConfigCheckTests
         var json = "\uFEFF{ // who may connect\n \"allowedClients\": [\"10.0.0.0/8\",], }";
         Assert.True(ConfigJson.TryRead(Encoding.UTF8.GetBytes(json), out var config, out var error), error);
         Assert.Equal(["10.0.0.0/8"], config.AllowedClients);
+    }
+
+    [Fact]
+    public void Typed_settings_reject_undefined_choices_before_snapshot_creation()
+    {
+        var invalid = new ProxyConfig
+        {
+            Sites = [Good with { LoadBalancing = (LoadBalancing)3 }],
+            Rules = [new() { Name = "Office", Action = (RuleAction)(-1) }],
+        };
+        Assert.Equal(["sites[0].loadBalancing", "rules[0].action"], FieldsWithProblems(invalid));
+    }
+
+    [Fact]
+    public void Single_choices_accept_existing_spelling_and_export_canonical_names()
+    {
+        Assert.True(ConfigJson.TryRead("""
+            {"sites":[{},{"loadBalancing":" leAstBusy "},{"loadBalancing":"FIRSTAVAILABLE"}],
+             "rules":[{},{"action":" ALLOW "}]}
+            """u8, out var config, out var error), error);
+        Assert.Equal([LoadBalancing.RoundRobin, LoadBalancing.LeastBusy, LoadBalancing.FirstAvailable],
+            config.Sites.Select(site => site.LoadBalancing));
+        Assert.Equal([RuleAction.Block, RuleAction.Allow], config.Rules.Select(rule => rule.Action));
+        var json = Encoding.UTF8.GetString(ConfigJson.Write(config));
+        Assert.Contains("\"loadBalancing\": \"leastBusy\"", json);
+        Assert.Contains("\"action\": \"allow\"", json);
     }
 
     [Fact]

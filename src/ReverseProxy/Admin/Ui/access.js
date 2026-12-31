@@ -196,7 +196,7 @@ function edit(index) {
 
     read = () => ({
       ...rule, name: name.value, action: block.checked ? 'block' : 'allow',
-      clients: readLines(clients), paths: readLines(paths), sites: sites.read(), servers: servers.read(),
+      clients: readLines(clients), paths: readLines(paths, '\n'), sites: sites.read(), servers: servers.read(),
     });
 
     return [
@@ -207,7 +207,7 @@ function edit(index) {
       h('p', { class: 'quiet-text' }, 'The rule applies when everything you fill in here matches. What you leave empty matches everything.'),
       form.field('clients', 'Clients', clients, 'One per line: 10.0.0.25, 10.0.0.0/8 or 10.0.0.10-10.0.0.50'),
       sites.element,
-      form.field('paths', 'Paths', paths, 'One per line. /admin covers that folder and everything in it. * stands for anything, as in *.bak'),
+      form.field('paths', 'Paths', paths, 'One per line. Commas and semicolons are part of the path. /admin covers that folder and everything in it. * stands for anything, as in *.bak'),
       servers.element,
     ];
   }, () => {

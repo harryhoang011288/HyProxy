@@ -93,7 +93,7 @@ export function lines(entries, rows = 3) {
   return h('textarea', { value: entries.join('\n'), rows, spellcheck: 'false' });
 }
 
-export const readLines = control => control.value.split(/[\n,;]/).map(line => line.trim()).filter(line => line !== '');
+export const readLines = (control, separator = /[\n,;]/) => control.value.split(separator).map(line => line.trim()).filter(Boolean);
 
 /** Runs an action of a button and keeps the button from being pressed twice meanwhile. */
 export async function busy(button, action) {
