@@ -8,7 +8,7 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
@@ -25,6 +25,12 @@ jobs:
         with:
           ref: d868d50d1b22c236018b3c3433b2aeb6d9086b68
           path: obj/recovery-source
+          persist-credentials: false
+      - name: Check out the Phase 18 startup baseline
+        uses: actions/checkout@v7
+        with:
+          ref: cd923598c88b9630efbebb415fb64674e73a5c92
+          path: obj/startup-source
           persist-credentials: false
       - name: Install test dependencies
         run: python -m pip install -r tests/ui/requirements.txt -r tests/skills/requirements.txt psutil==7.2.2
@@ -63,7 +69,30 @@ jobs:
             UnsignedTest = $true
             Results = (Join-Path $env:RUNNER_TEMP 'hyproxy-evidence')
           }
+          # Preserve the older rollback target. Measure startup against a separate same-version build.
+          $baselineRevision = git -C obj/startup-source rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $baselineRevision -ne 'cd923598c88b9630efbebb415fb64674e73a5c92') { throw 'Unexpected startup baseline revision.' }
+          $baseline = & ./obj/startup-source/.agents/skills/hyproxy-release/scripts/package.ps1 -ExpectedVersion '1.1.0'
+          if ($baseline.Sdk -cne $result.Sdk) { throw 'Startup baseline used a different SDK.' }
+          $candidate.StartupBaseline = @{
+            Revision = $baselineRevision
+            Archive = $baseline.Archive
+            Version = $baseline.Version
+            ProductVersion = $baseline.Version
+            ZipSha256 = $baseline.SHA256
+            ExecutableSha256 = $baseline.ExecutableSha256
+            CountrySha256 = (Get-FileHash -LiteralPath ./obj/startup-source/src/ReverseProxy/Access/user-country.mmdb -Algorithm SHA256).Hash
+            SignerSha256 = $null
+          }
           & ./tests/windows-candidate/Invoke-Candidate.ps1 @candidate
+          $summary = (Get-Content -LiteralPath (Join-Path $candidate.Results 'startup.json') -Raw | ConvertFrom-Json).summary
+          "### Startup vs Phase 18 on this runner" >> $env:GITHUB_STEP_SUMMARY
+          "| Median of four trials | Baseline | Candidate | Median paired change |" >> $env:GITHUB_STEP_SUMMARY
+          "| --- | ---: | ---: | ---: |" >> $env:GITHUB_STEP_SUMMARY
+          foreach ($metric in 'processReadySeconds','processToLastColdSeconds','coldMedianMs','warmMedianMs','beforeTrafficMiB') {
+            $values = $summary.$metric
+            "| $metric | $($values.baseline.median) | $($values.candidate.median) | $($values.pairedDelta.median) |" >> $env:GITHUB_STEP_SUMMARY
+          }
       - name: Retain synthetic candidate evidence
         uses: actions/upload-artifact@v6
         with:

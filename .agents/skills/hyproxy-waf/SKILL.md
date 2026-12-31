@@ -22,7 +22,7 @@ Start with the [operator guide](../../../README.md#web-application-firewall). Hy
 
 ## Check startup and capacity
 
-Prepare CRS only for effective policies before public startup or first activation. Keep CLI validation, previews and inactive policies free of engine work. Exercise a private warmup without visitor records. Keep the process-wide queue bounded and cancellable. Acquire a permit asynchronously, run the transaction and its timeout callback on one thread, then release before forwarding. Check queue expiry, full capacity, cancellation, permit reuse and the first 24 simultaneous requests with `CoreRulesTests`, `AdvancedWafTests` and [candidate qualification](../../../tests/windows-candidate/README.md).
+Prepare CRS only for effective policies before public startup or first activation. Keep CLI validation, previews and inactive policies free of engine work. Exercise a private non-root path without visitor records or backend calls. Confirm that requests for the same path and other paths still undergo inspection. Compare [cold and warm bursts](../../../tests/windows-candidate/README.md#comparing-cold-startup) and time from process launch to completion of the cold burst. Keep the process-wide queue bounded and cancellable. Acquire a permit asynchronously, run the transaction and its timeout callback on one thread, then release before forwarding. Check queue expiry, full capacity, cancellation, permit reuse and the first 24 simultaneous requests with `CoreRulesTests`, `AdvancedWafTests` and [candidate qualification](../../../tests/windows-candidate/README.md).
 
 ## Manage offline updates and temporary blocks
 

@@ -49,7 +49,7 @@ def visit(client, request):
     return ('forwarded', response.status, ''), int(marker is not None)
 
 
-def batch(app, proc, name, clients, rounds, requests, totals, config):
+def batch(app, proc, name, clients, rounds, requests, totals, config, on_finished=None):
     # At most 200 requests per batch so the live API can verify every decision.
     before = app.origin.count
     versions = [config['version']]
@@ -73,7 +73,7 @@ def batch(app, proc, name, clients, rounds, requests, totals, config):
                 previous = generation
         return samples
 
-    samples, elapsed, cost, peak = measure(app, proc, clients, run)
+    samples, elapsed, cost, peak = measure(app, proc, clients, run, on_finished)
     counts = Counter(outcome for outcome, _, _ in samples)
     times = [ms for _, _, ms in samples]
     ok = [ms for _, generation, ms in samples if generation is not None]

@@ -60,10 +60,11 @@ def burst_inspection(before, after):
                 meanWaitMs=total / waits if waits else None, queueSinceStart=end)
 
 
-def matched_bursts(args):
+def matched_bursts(args, *, measure_startup=False):
     policy = dict(mode='block', advanced=dict(coreRuleSet=True, inspectionBytes=capacity.LIMIT))
     started = time.perf_counter()
-    with Pilot(args.proxy, {capacity.SITE: policy}, csv=True, expected_version=args.version) as app:
+    with Pilot(args.proxy, {capacity.SITE: policy}, csv=True, expected_version=args.version,
+               measure_startup=measure_startup) as app:
         config = app.api('config')
         ready = round(time.perf_counter() - started, 3)
         waf = config['config']['sites'][0]['waf']
@@ -75,11 +76,20 @@ def matched_bursts(args):
                 'Unexpected traffic before cold burst')
         result = dict(platform=app.info(), runtime=live['runtimeVersion'], fixtureReadySeconds=ready,
                       beforeTrafficMiB=rss(proc), batches=[])
+        if measure_startup:
+            result.update(processReadySeconds=round(app.process_ready_seconds, 6), logicalCpus=psutil.cpu_count(),
+                          mode=waf['mode'], inspectionBytes=waf['advanced']['inspectionBytes'])
+
+        def cold_finished(finished):
+            # Last client socket closed, before the polling and CSV reconciliation below.
+            result['processToLastColdSeconds'] = round(finished - app.launched_at, 6)
+
         totals = Counter()
         for name in ('coldGet', 'warmGet'):
             # Each batch opens fresh sockets and releases all 24 clients at the same barrier.
             previous = live['inspection']
-            row = capacity.batch(app, proc, name, 24, 1, [capacity.GET], totals, config)
+            row = capacity.batch(app, proc, name, 24, 1, [capacity.GET], totals, config,
+                                 cold_finished if measure_startup and name == 'coldGet' else None)
             live = app.api(f'live?after={totals.total()}')
             require(live['routes']['state'] == 'ready' and live['version'] == config['version']
                     and live['metrics']['day']['requests'] == totals.total(), 'Burst route or traffic mismatch')

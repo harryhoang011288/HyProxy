@@ -46,6 +46,23 @@ With `-Staging`, allow time for five capacity trials on the same runner, two mat
 
 These two sustained tests use conservative CI limits of 20 successful requests per second minimum, 250 ms p95 and 500 ms p99 maximum, and zero unexpected failures. The standalone HTTP process must also stay within a sampled 1,024 MiB working set. The HTTPS test includes deliberate client pacing, so compare each workload only with matching runs. These short synthetic limits cannot establish a site's capacity or a long-term memory trend. Agree on workload and host budgets independently before a signed staging trial.
 
+## Comparing cold startup
+
+In unsigned Windows CI, `-StartupBaseline` supplies a second verified package from Phase 18 (`cd923598c88b9630efbebb415fb64674e73a5c92`). It is independent of the older `-Previous` recovery package. See [the CI example](../../.github/workflows/verify.yml) for the exact pins. Keep both startup builds on the same SDK, runtime and CLI version. Compare the executable digests in `startup.json` with the candidate and `StartupBaseline` identities. The record also includes archive and executable sizes. Keep the per-run identity and measurements together.
+
+To reproduce the timing portion with two trusted local builds, supply absolute paths to two self-contained executables or two Release DLLs, then choose a fresh output path. Use a private session with the [test prerequisites](../../README.md#development-checks).
+
+```powershell
+python -B tests/windows-candidate/startup.py --baseline "$before" --proxy "$after" --version 1.1.0 --output startup.json
+```
+
+The harness runs four pairs on the same host. It alternates which build goes first. Each trial uses a new proxy process, an isolated loopback origin, CRS Block mode, CSV logging and two consecutive 24-client GET bursts. Require 48 responses, dispatches, completed inspections and CSV rows per trial, with no retries, visitor warmup or unexpected errors. CLI setup runs first and can warm the OS file cache. The experiment measures fresh processes on an already running machine.
+
+- `processReadySeconds` runs from immediately before process creation to the first successful local admin hello. The public app starts before the admin app. Polling adds some uncertainty.
+- `processToLastColdSeconds` runs from the same start to the last cold client closing its socket. It includes admin sign-in, status reads, connection setup and the cold burst. Check this alongside request latency to detect work shifted into preparation.
+- `fixtureReadySeconds` starts earlier and includes the CLI checks and password setup. `beforeTrafficMiB` samples the working set after preparation, before sending visitor requests.
+- Read the median, minimum and maximum for each build. `pairedDelta` summarizes the per-pair candidate minus baseline differences. Cold and warm response latency starts at the common barrier after all clients connect. At 24 samples p99 is the maximum. Compare queue wait counts together with total wait time. Timing is observational. CI enforces correctness and the existing endurance budgets.
+
 ## Rehearse an upgrade and a return to service
 
 Use a second independently approved record for the previous signed ZIP. In addition to the candidate prerequisites, use a host with Windows PowerShell 5.1 and Microsoft IIS Express. Reserve loopback port 443 for the two-site TLS fixture. Start with the signed candidate parameters above and a different, unused results path.
