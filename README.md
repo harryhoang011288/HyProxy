@@ -675,7 +675,7 @@ pwsh -NoProfile -File tests/scripts/verify-linux.ps1
 
 The script validates the project skills, runs the offline Python fixtures, Release .NET tests (including TCP backlog), JavaScript, installer and diagnostic checks, then exercises the dashboard in headless Chromium. Pass `-ChromiumPath /path/to/chromium` for a different executable. The Linux app cannot open the Windows machine certificate store, so event 302 is expected during the browser fixture.
 
-Add `-Extended` for separate 30-second traffic reload and pinned HTTPS runs, five capacity trials, sustained HTTP traffic, a WAF mode comparison and a single-site rollback rehearsal. The script prints the results folder under `tests/ReverseProxy.Tests/TestResults`. These measurements use the Linux Release DLL on loopback. Windows package verification, Edge, IIS and live service checks remain separate.
+Add `-Extended` for separate 30-second traffic reload and pinned HTTPS runs, five capacity trials, [matched cold and warm GET bursts](tests/windows-candidate/README.md#windows-endurance-checks), sustained HTTP traffic, a WAF mode comparison and a single-site rollback rehearsal. The script prints the results folder under `tests/ReverseProxy.Tests/TestResults`. These measurements use the Linux Release DLL on loopback. Linux CI runs this extended suite with Chrome and retains the synthetic JSON and timed test reports for 14 days. Windows package verification, Edge, IIS and live service checks remain separate.
 
 For the same Windows checks as CI, use a fresh, trusted Git checkout with PowerShell 7.2 or later, Windows PowerShell 5.1, the SDK pinned by `global.json`, Node 24, Python 3.12 and Edge. Run the following in PowerShell 7. Obtain the full expected commit ID from the review record.
 

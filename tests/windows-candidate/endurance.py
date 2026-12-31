@@ -1,4 +1,4 @@
-"""Repeat the standard fixture on one host and exercise sustained HTTP traffic on a fresh process."""
+"""Repeat the standard fixture and run matched GET bursts and sustained HTTP in separate fresh processes."""
 from collections import Counter
 import json
 import time
@@ -41,6 +41,55 @@ def check_sustained(run):
     require(run['okRps'] >= BUDGET['minOkRps'] and run['p95Ms'] <= BUDGET['maxP95Ms']
             and run['p99Ms'] <= BUDGET['maxP99Ms'] and run['sampledPeakMiB'] <= BUDGET['maxPeakMiB'],
             'Sustained performance outside the fixture budget')
+
+
+def burst_inspection(before, after):
+    inspected = after['completed'] - before['completed']
+    require(inspected == 24 and after['preparation'] == 'succeeded' and after['engine'] == 'ready'
+            and not after['timeouts'] and not after['engineErrors'], 'Incomplete burst inspection')
+    start, end = before['queue'], after['queue']
+    waits = end['waits'] - start['waits']
+    total = end['totalWaitMs'] - start['totalWaitMs']
+    require(end['active'] == end['depth'] == end['full'] == end['expired'] == end['cancelled'] == 0
+            and start['permits'] == end['permits'] and start['queueLimit'] == end['queueLimit']
+            and start['peakDepth'] <= end['peakDepth'] <= end['queueLimit']
+            and start['maxWaitMs'] <= end['maxWaitMs'] and 0 <= waits <= inspected and total >= 0
+            and (waits or total == 0), 'Unexpected burst queue counters')
+    # Maximum wait and peak depth are process high-water marks. Only additive counters can be differenced.
+    return dict(inspected=inspected, waits=waits, totalWaitMs=total,
+                meanWaitMs=total / waits if waits else None, queueSinceStart=end)
+
+
+def matched_bursts(args):
+    policy = dict(mode='block', advanced=dict(coreRuleSet=True, inspectionBytes=capacity.LIMIT))
+    started = time.perf_counter()
+    with Pilot(args.proxy, {capacity.SITE: policy}, csv=True, expected_version=args.version) as app:
+        config = app.api('config')
+        ready = round(time.perf_counter() - started, 3)
+        waf = config['config']['sites'][0]['waf']
+        require(waf['mode'] == 'block' and waf['advanced']['coreRuleSet']
+                and waf['advanced']['inspectionBytes'] == capacity.LIMIT, 'Unexpected burst policy')
+        proc = psutil.Process(app.proc.pid)
+        live = app.api('live?after=0')
+        require(live['inspection']['completed'] == app.origin.count == 0 and not live['requests'],
+                'Unexpected traffic before cold burst')
+        result = dict(platform=app.info(), runtime=live['runtimeVersion'], fixtureReadySeconds=ready,
+                      beforeTrafficMiB=rss(proc), batches=[])
+        totals = Counter()
+        for name in ('coldGet', 'warmGet'):
+            # Each batch opens fresh sockets and releases all 24 clients at the same barrier.
+            previous = live['inspection']
+            row = capacity.batch(app, proc, name, 24, 1, [capacity.GET], totals, config)
+            live = app.api(f'live?after={totals.total()}')
+            require(live['routes']['state'] == 'ready' and live['version'] == config['version']
+                    and live['metrics']['day']['requests'] == totals.total(), 'Burst route or traffic mismatch')
+            row.update(burst_inspection(previous, live['inspection']))
+            result['batches'].append(row)
+            print(name, 'median ms', row['medianMs'], 'p99 ms', row['p99Ms'], 'queue waits', row['waits'])
+        result.update(csvRows=capacity.check_csv(app, totals), backendCalls=app.origin.count)
+        require(result['csvRows'] == result['backendCalls'] == live['inspection']['completed'] == 48,
+                'Burst dispatch, CSV or inspection count mismatch')
+        return result
 
 
 def sustained(args):
@@ -119,10 +168,12 @@ def main():
     first = json.loads(args.output.with_name('capacity.json').read_bytes())
     repeats = [capacity.run(args) for _ in range(4)]
     check_trials([first, *repeats])
+    bursts = matched_bursts(args)
+    require(all(bursts[k] == first[k] for k in ('platform', 'runtime')), 'Burst fixture changed')
     run = sustained(args)
     print('Five full capacity trials. Sustained HTTP forwards', run['backendCalls'], 'edits', run['edits'])
     with args.output.open('x', encoding='utf-8') as stream:
-        stream.write(as_json(dict(additionalTrials=repeats, sustained=run, budget=BUDGET)))
+        stream.write(as_json(dict(additionalTrials=repeats, matchedBursts=bursts, sustained=run, budget=BUDGET)))
 
 
 if __name__ == '__main__':

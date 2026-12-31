@@ -2,6 +2,7 @@
 from collections import Counter
 import csv
 import re
+from statistics import median
 import time
 
 import psutil
@@ -100,9 +101,11 @@ def batch(app, proc, name, clients, rounds, requests, totals, config):
     require(len(failed) == counts[INCOMPLETE] and set(reasons) <= {'busy', 'timeout'}
             and all(r['wafVersion'] in versions and r['result'] == 'blocked' for r in failed),
             'Unexpected inspection failure or version')
-    if name == 'coldGet':
-        require(before == 0 and clients == app.origin.count == 24 and counts == {('forwarded', 200, ''): 24},
-                f'Cold burst requires 24 forwards, got {len(ok)}, {counts[INCOMPLETE]} incomplete 503s '
+    if name in ('coldGet', 'warmGet'):
+        require(before == (0 if name == 'coldGet' else 24) and clients == 24 and rounds == 1
+                and requests == [GET] and counts == {('forwarded', 200, ''): 24}
+                and all(r['site'] == SITE for r in rows),
+                f'{name} requires 24 forwards, got {len(ok)}, {counts[INCOMPLETE]} incomplete 503s '
                 f'and {counts[RELOAD]} reload 503s, inspection failures {dict(reasons)}')
     elif name == 'reload':
         require(clients == 8 and rounds == 24 and dispatched == len(ok) == 192
@@ -125,7 +128,7 @@ def batch(app, proc, name, clients, rounds, requests, totals, config):
                 incomplete503=counts[INCOMPLETE], reload503=counts[RELOAD], failures=reasons,
                 versions=versions, generationCalls=[generations[i] for i in range(len(versions))],
                 seconds=round(elapsed, 5), rps=round(len(times) / elapsed, 1), okRps=round(len(ok) / elapsed, 1),
-                p95Ms=quantile(times, .95), p99Ms=quantile(times, .99),
+                medianMs=round(median(times), 3), p95Ms=quantile(times, .95), p99Ms=quantile(times, .99),
                 okP95Ms=quantile(ok, .95), okP99Ms=quantile(ok, .99),
                 sampledPeakMiB=peak, proxyCpuSeconds=round(cost, 3))
 
