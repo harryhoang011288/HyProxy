@@ -16,7 +16,8 @@ MAXIMUM = {'p95Ms': 'maxP95Ms', 'p99Ms': 'maxP99Ms', 'peakMiB': 'maxPeakMiB'}
 RATES = {'falsePositives': 'maxFalsePositivesPer10000',
          'limitEvents': 'maxLimitEventsPer10000', 'errors': 'maxErrorsPer10000'}
 COVERAGE = ('uploads', 'api', 'preflight')
-ZERO = ('criticalDenials', 'misses', 'incompleteInspections', 'dispatchMismatches', 'controlDrift')
+WORKLOADS = ('cold', 'peak', 'upload', 'reload')
+ZERO = ('overflow', 'missingOutcomes', 'criticalDenials', 'misses', 'incompleteInspections', 'dispatchMismatches', 'controlDrift')
 
 
 def require(valid):
@@ -63,8 +64,8 @@ def load_trial(filename):
 
 
 def check_window(sample, budget):
-    fields(sample, ('sampleSha256', 'expectedBlocks', *COVERAGE, *ZERO, *MINIMUM, *MAXIMUM, *RATES))
-    for key in sample.keys() - {'sampleSha256'}:
+    fields(sample, ('sampleSha256', 'workloads', 'expectedBlocks', *COVERAGE, *ZERO, *MINIMUM, *MAXIMUM, *RATES))
+    for key in sample.keys() - {'sampleSha256', 'workloads'}:
         integer(sample[key], minimum=1 if key in MAXIMUM else 0)
     legitimate = sample['legitimate']
     total = legitimate + sample['expectedBlocks']
@@ -80,6 +81,21 @@ def check_window(sample, budget):
     reasons.extend(k for k, limit in MINIMUM.items() if sample[k] < budget[limit])
     reasons.extend(k for k, limit in MAXIMUM.items() if sample[k] > budget[limit])
     reasons.extend(k for k, limit in RATES.items() if sample[k] * 10000 > legitimate * budget[limit])
+    # Success across the whole window can hide a failed burst. Require a complete result for each.
+    workloads = sample['workloads']
+    fields(workloads, WORKLOADS)
+    for name in WORKLOADS:
+        result = workloads[name]
+        target = budget['workloads'][name]
+        fields(result, ('requests', 'successful', 'p99Ms'))
+        integer(result['requests'], maximum=legitimate)
+        integer(result['successful'], maximum=result['requests'])
+        integer(result['p99Ms'], 1)
+        if (result['requests'] < target['minRequests'] or result['successful'] != result['requests']
+                or result['p99Ms'] > target['maxP99Ms']):
+            reasons.append('workloads.' + name)
+    if workloads['upload']['requests'] > sample['uploads'] and 'uploads' not in reasons:
+        reasons.append('uploads')
     return reasons
 
 
@@ -102,7 +118,12 @@ def review_trial(trial):
     reasons.extend(key for key in APPROVERS if not review[key])
 
     budget = trial['budget']
-    fields(budget, (*MINIMUM.values(), *MAXIMUM.values(), *RATES.values()))
+    fields(budget, ('workloads', *MINIMUM.values(), *MAXIMUM.values(), *RATES.values()))
+    fields(budget['workloads'], WORKLOADS)
+    for target in budget['workloads'].values():
+        fields(target, ('minRequests', 'maxP99Ms'))
+        integer(target['minRequests'], 1)
+        integer(target['maxP99Ms'], 1)
     for key in (*MINIMUM.values(), *MAXIMUM.values()):
         integer(budget[key], 1)
     for key in RATES.values():

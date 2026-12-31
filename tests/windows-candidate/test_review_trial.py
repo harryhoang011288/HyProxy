@@ -71,6 +71,51 @@ class TrialTests(unittest.TestCase):
                     case[window][key] = value
                     self.assertEqual([window + '.' + key], tool.review_trial(case)['reasons'])
 
+    def test_bursts_and_evidence_loss_cannot_be_averaged_away(self):
+        for window in tool.WINDOWS:
+            for mode, decision in [('detect', 'hold'), ('block', 'revert')]:
+                for name in tool.WORKLOADS:
+                    for breach in ('failures', 'tooFew', 'slow'):
+                        with self.subTest(window=window, mode=mode, workload=name, breach=breach):
+                            case = ready(mode)
+                            sample = case[window]
+                            sample.update(legitimate=2_000_000, controlRequests=2_000_000, errors=67)
+                            result = sample['workloads'][name]
+                            if breach == 'failures':
+                                result['successful'] -= 67 if name == 'reload' else 1
+                            elif breach == 'tooFew':
+                                result['requests'] -= 1
+                                result['successful'] -= 1
+                            else:
+                                result['p99Ms'] += 1000
+                            self.assertEqual(dict(decision=decision, approved=False,
+                                                  reasons=[f'{window}.workloads.{name}']), tool.review_trial(case))
+                for key in ('overflow', 'missingOutcomes'):
+                    case = ready(mode)
+                    case[window][key] = 1
+                    self.assertEqual([window + '.' + key], tool.review_trial(case)['reasons'])
+
+    def test_workload_counts_require_complete_and_bounded_evidence(self):
+        for window in tool.WINDOWS:
+            for key, value in [('successful', True), ('successful', 25), ('requests', 1001), ('p99Ms', 0)]:
+                case = ready()
+                case[window]['workloads']['cold'][key] = value
+                with self.assertRaises(ValueError):
+                    tool.review_trial(case)
+            for key in ('workloads', 'overflow', 'missingOutcomes'):
+                case = ready()
+                del case[window][key]
+                with self.assertRaises(ValueError):
+                    tool.review_trial(case)
+            case = ready()
+            del case[window]['workloads']['reload']
+            with self.assertRaises(ValueError):
+                tool.review_trial(case)
+        case = ready()
+        case['budget']['workloads']['cold']['minRequests'] = 0
+        with self.assertRaises(ValueError):
+            tool.review_trial(case)
+
     def test_critical_denials_override_allowances_for_both_kinds_of_match(self):
         for mode, decision in [('detect', 'hold'), ('block', 'revert')]:
             for metric in ('falsePositives', 'limitEvents'):
