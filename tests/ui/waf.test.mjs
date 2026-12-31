@@ -73,3 +73,13 @@ test('scored findings use the recorded action and only show recognized rule IDs'
     assert.equal(wafFinding({ wafRule, wafScore: 'private' }), 'WAF detection');
   }
 });
+
+test('tuning details include validated IDs, threshold outcomes and settings only', () => {
+  const event = { wafRule: 'custom.Tag', wafScore: 6, wafThreshold: 6, wafVersion: 'abcd1234abcd1234',
+    wafContributors: ['custom.Tag', 'private value', 'custom.Color', 'crs.942100'], wafContributorsTruncated: true };
+  const finding = wafFinding(event);
+  assert.match(finding, /Reached threshold 6 · Also custom.Color, crs.942100 … · Settings abcd1234abcd1234$/);
+  assert.match(wafFinding({ ...event, wafThreshold: 7 }), /Below threshold 7/);
+  assert.match(wafFinding({ wafRule: 'inspectionError', wafFailureCategory: 'busy' }), / · busy$/);
+  assert.doesNotMatch(wafFinding({ ...event, wafFailureCategory: 'private value', wafVersion: 'private value' }), /private/);
+});

@@ -25,7 +25,7 @@ Start with the [operator guide](../../../README.md#web-application-firewall). Hy
 - Keep `WafProtectionSettings` an optional, self-contained update. Check `ConfigApi.PreviewProtection`, the strict JSON options, validation and the editor together. Verify that preview, rejection and cancellation do not publish or audit a change. Compare update digests even for a same-revision replacement.
 - Follow `ProtectionInspector` for the direct peer, patch path and method, UTC expiry and literal user-agent patterns. Forwarded headers never identify a client. Bot patterns are hints and cannot authenticate a crawler.
 - Track actual denials in `TemporaryBlocks` only in blocking mode. Test site and address isolation, the fixed window, capacity, expiry, concurrent strikes and reload. A hit during a temporary block or an engine failure must never increase the duration.
-- Use `WafReport` for authenticated aggregate reports. Keep source IDs local to each process, bound the number of counters and combine cumulative snapshots only once per source. Never add request content or client addresses to reports.
+- Use `WafReport` for authenticated aggregate reports. Keep source IDs local to each process, bound the number of counters and combine cumulative snapshots only once per source. Never add request content or client addresses to reports. Keep v1 totals compatible. For local tuning, test settings versions across reloads, below-threshold and would-block counts, actual denials, failure categories and overflow. Verify that more than eight contributors still score in full and display only bounded IDs.
 
 ## Report the decision
 

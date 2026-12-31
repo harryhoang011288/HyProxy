@@ -68,6 +68,9 @@ public class CoreRulesTests
         Assert.NotNull(other);
         Assert.Equal("crs.942100", other.Value.Rule);
         Assert.Equal(5, other.Value.Score);
+        Assert.Equal(5, other.Value.Threshold);
+        Assert.Equal(["crs.942100"], other.Value.Contributors);
+        Assert.False(other.Value.ContributorsTruncated);
         Assert.True(inspector.ReachedThreshold(other.Value));
     }
 
@@ -89,13 +92,32 @@ public class CoreRulesTests
         var extra = Enumerable.Repeat(new KeyValuePair<string, string>("a", "private"), 257).ToArray();
         var query = "/books?" + string.Join('&', Enumerable.Repeat("a=private", 257));
         var results = new Dictionary<string, int>();
-        Assert.Throws<InvalidOperationException>(() => CoreRules.Evaluate(Request(), extra, results.Add));
-        Assert.Throws<InvalidOperationException>(() => CoreRules.Evaluate(Request(query), [], results.Add));
-        var error = Assert.Throws<InvalidOperationException>(() =>
-            CoreRules.Evaluate(Request(), [new("private", new string('é', 131072))], results.Add));
-        Assert.DoesNotContain("private", error.Message);
-        Assert.Null(error.InnerException);
+        CheckLimit(Request(), extra);
+        CheckLimit(Request(query), []);
+        CheckLimit(Request(), [new("private", new string('é', 131072))]);
         Assert.Empty(results);
+
+        void CheckLimit(HttpContext context, IReadOnlyList<KeyValuePair<string, string>> fields)
+        {
+            var error = Assert.Throws<CoreRules.IncompleteException>(() => CoreRules.Evaluate(context, fields, results.Add));
+            Assert.Equal("inputLimit", error.Category);
+            Assert.DoesNotContain("private", error.Message);
+            Assert.Null(error.InnerException);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, "timeout")]
+    [InlineData(false, "engine")]
+    public void Failed_evaluation_reports_only_a_fixed_category(bool timedOut, string category)
+    {
+        // Simulate an exception in the synchronous evaluation without timing a regex.
+        Exception failure = timedOut ? new TimeoutException("private-value") : new InvalidOperationException("private-value");
+        var error = Assert.Throws<CoreRules.IncompleteException>(() => CoreRules.Evaluate(Request(),
+            [new("text", "SELECT title FROM books WHERE published=1")], (_, _) => throw failure));
+        Assert.Equal(category, error.Category);
+        Assert.DoesNotContain("private-value", error.Message);
+        Assert.Null(error.InnerException);
     }
 
     [Fact]

@@ -27,6 +27,7 @@ public sealed class AdvancedWafTests
 
     [Theory]
     [InlineData(WafMode.Detect, 6, false)]
+    [InlineData(WafMode.Detect, 7, false)]
     [InlineData(WafMode.Block, 7, false)]
     [InlineData(WafMode.Block, 6, true)]
     public async Task Distinct_scores_control_dispatch_without_exposing_inputs(WafMode mode, int threshold, bool blocked)
@@ -61,6 +62,18 @@ public sealed class AdvancedWafTests
         Assert.Equal("…", record.Method);
         Assert.Equal(6, record.WafScore);
         Assert.Equal("custom.Color", record.WafRule);
+        Assert.Equal(threshold, record.WafThreshold);
+        Assert.Equal(proxy.Server.Store.Current.Version, record.WafVersion);
+        Assert.Equal(["custom.Color", "custom.Preview", "custom.Flag"], record.WafContributors);
+        Assert.False(record.WafContributorsTruncated);
+        Assert.Null(record.WafFailureCategory);
+        var row = Assert.Single(proxy.Server.Monitor.TuningReport().Entries);
+        Assert.Equal(record.WafVersion, row.Version);
+        Assert.Equal("custom.Color", row.Rule);
+        Assert.Equal(threshold, row.Threshold);
+        Assert.Equal(threshold > 6 ? 1 : 0, row.BelowThreshold);
+        Assert.Equal(!blocked && threshold <= 6 ? 1 : 0, row.WouldBlock);
+        Assert.Equal(blocked ? 1 : 0, row.Blocks);
         Assert.Equal(blocked ? TrafficDenial.Waf : (TrafficDenial?)null, record.DenialReason);
         Assert.Equal(json.Length, record.Received);
         Assert.DoesNotContain("private-", record.ToString());
@@ -70,6 +83,31 @@ public sealed class AdvancedWafTests
         Assert.DoesNotContain("private-", csv);
         Assert.False(proxy.HasEvent("private-"));
         Assert.Single(proxy.Server.Events.Latest, entry => entry.Id == AppEvents.WafMatch.Id);
+    }
+
+    [Theory]
+    [InlineData(8, false)]
+    [InlineData(9, true)]
+    public void Contributor_limit_preserves_order_and_full_score_after_exclusions(int count, bool truncated)
+    {
+        var inspector = new AdvancedInspector(Policy with
+        {
+            Threshold = 9,
+            Rules = [.. Enumerable.Range(0, count + 1).Select(i => new WafCustomRule
+            {
+                Id = $"Rule{i}", Target = "path", Contains = "private-review", Score = 1,
+            })],
+            Exclusions = [new() { RuleId = "Rule0", Path = "/private-review" }],
+        });
+        var result = inspector.Inspect(new DefaultHttpContext(), new("/private-review", "/private-review"), null);
+        Assert.NotNull(result);
+        var match = result.Value;
+        Assert.Equal("custom.Rule1", match.Rule);
+        Assert.Equal(Enumerable.Range(1, 8).Select(i => $"custom.Rule{i}"), match.Contributors);
+        Assert.Equal(truncated, match.ContributorsTruncated);
+        Assert.Equal(count, match.Score);
+        Assert.Equal(9, match.Threshold);
+        Assert.Equal(count >= 9, inspector.ReachedThreshold(match));
     }
 
     [Fact]
@@ -109,8 +147,18 @@ public sealed class AdvancedWafTests
         var inspector = new AdvancedInspector(new());
         var context = new DefaultHttpContext { RequestAborted = new CancellationToken(canceled: true) };
         var match = inspector.Inspect(context, new RequestPath("/", "/"), new BodyInspection([]));
-        Assert.Equal("inspectionError", match?.Rule);
-        Assert.Null(match?.Score);
+        Assert.Equal(new WafMatch("inspectionError", 503, FailureCategory: "cancelled"), match);
+    }
+
+    [Fact]
+    public void Incomplete_core_inspection_discards_earlier_custom_scores_and_contributors()
+    {
+        var inspector = new AdvancedInspector(Policy with { CoreRuleSet = true });
+        var context = new DefaultHttpContext();
+        context.Request.Headers["X-Flag"] = "private-test";
+        var body = new BodyInspection([.. Enumerable.Repeat(new KeyValuePair<string, string>("flag", "private-preview"), 257)]);
+        var match = inspector.Inspect(context, new("/", "/"), body);
+        Assert.Equal(new WafMatch("inspectionError", 503, FailureCategory: "inputLimit"), match);
     }
 
     [Fact]

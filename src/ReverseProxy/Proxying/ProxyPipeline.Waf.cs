@@ -146,8 +146,7 @@ internal sealed partial class ProxyPipeline
 
     private void RecordMatch(RequestNote note, WafMatch match, bool blocking)
     {
-        note.WafRule = match.Rule;
-        note.WafScore = match.Score;
+        note.Finding = match;
 
         // Keep per-request evidence in Traffic. Bound writes to the Windows Application log on busy sites.
         var minute = time.GetUtcNow().ToUnixTimeSeconds() / 60;

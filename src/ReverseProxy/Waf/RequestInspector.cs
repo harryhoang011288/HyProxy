@@ -8,8 +8,10 @@ using ReverseProxy.Config;
 
 namespace ReverseProxy.Waf;
 
-/// <summary>A stable rule identifier and the response to use only in blocking mode.</summary>
-internal readonly record struct WafMatch(string Rule, int Status = StatusCodes.Status403Forbidden, int? Score = null)
+/// <summary>One decision. Only scored matches carry a threshold and bounded contributing rule IDs.</summary>
+internal readonly record struct WafMatch(string Rule, int Status = StatusCodes.Status403Forbidden, int? Score = null,
+    int? Threshold = null, IReadOnlyList<string>? Contributors = null, bool ContributorsTruncated = false,
+    string? FailureCategory = null)
 {
     public static readonly WafMatch BodySize = new("bodySize", StatusCodes.Status413PayloadTooLarge);
 }

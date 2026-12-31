@@ -14,6 +14,7 @@ internal sealed class AdminApi(ProxyServer server, TimeProvider time, AccountApi
         var status = new StatusApi(server, time);
         routes.MapGet("/api/live", status.Live);
         routes.MapGet("/api/waf/report", () => server.Monitor.SecurityReport());
+        routes.MapGet("/api/waf/tuning", () => server.Monitor.TuningReport());
         routes.MapGet("/api/events", () => server.Events.Latest);
         routes.MapGet("/api/certificates", status.Certificates);
     }

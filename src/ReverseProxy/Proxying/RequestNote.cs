@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http.Features;
 using ReverseProxy.Access;
 using ReverseProxy.Config;
 using ReverseProxy.Traffic;
+using ReverseProxy.Waf;
 using Yarp.ReverseProxy.Model;
 
 namespace ReverseProxy.Proxying;
@@ -19,8 +20,7 @@ internal sealed class RequestNote(ConfigSnapshot snapshot)
 
     public string Detail { get; set; } = "";
     public TrafficDenial? DenialReason { get; set; }
-    public string? WafRule { get; set; }
-    public int? WafScore { get; set; }
+    public WafMatch? Finding { get; set; }
 
     /// <summary>Detection-only check against bytes read while forwarding an unknown-length body.</summary>
     public int DetectBodyLimit { get; set; }

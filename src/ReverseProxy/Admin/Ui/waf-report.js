@@ -5,6 +5,7 @@ import { combineReports, readReports } from './waf-report-data.js';
 export async function showSecurityReport() {
   const session = sessionSignal();
   const content = h('div', { class: 'fields', role: 'status' }, 'Reading this proxy’s counters…');
+  const tuning = h('div', { class: 'fields' }, 'Reading local tuning counters…');
   const error = h('div', { class: 'problem', role: 'alert' });
   const files = h('input', { type: 'file', multiple: true, accept: '.json,application/json', disabled: true,
     'aria-label': 'Load reports', onchange: load });
@@ -18,6 +19,7 @@ export async function showSecurityReport() {
       h('p', {}, 'Each WAF match counts once under its first rule. Counters reset when a proxy restarts.'),
       h('label', { class: 'field' }, 'Load reports', files),
       h('p', { class: 'hint' }, 'Combine this snapshot with up to 16 trusted JSON files, 256 KiB each. Files stay in this browser. Each selection replaces the last. Only the newest counters from each process count.'),
+      h('details', {}, h('summary', {}, 'Local policy outcomes'), tuning),
       error, content),
     h('footer', {}, download, h('span', { class: 'hint' }, 'This proxy only'), h('button', {}, 'Close'))));
   function close() { dialog.close(); }
@@ -25,6 +27,13 @@ export async function showSecurityReport() {
   session.addEventListener('abort', close, { once: true });
   document.body.append(dialog);
   dialog.showModal();
+
+  // The local view has its own request and never participates in imported v1 totals.
+  call('GET', '/api/waf/tuning').then(report => {
+    if (active()) fill(tuning, policyOutcomes(report));
+  }).catch(() => {
+    if (active()) fill(tuning, 'Could not load local policy outcomes.');
+  });
 
   let local;
   try {
@@ -85,4 +94,24 @@ function results({ sources, rows, detections, blocks }) {
         h('thead', {}, h('tr', {}, ['Site', 'First rule', 'Detections', 'Blocks'].map(label => h('th', {}, label)))), body)),
     rows.some(row => row.site === null) && h('p', { class: 'hint' }, 'Other sites and rules includes pairs beyond the first 256 per process.'),
     more);
+}
+
+function policyOutcomes({ started, generated, entries, overflow }) {
+  const stamp = value => new Date(value).toLocaleString();
+  return h('div', { class: 'fields' },
+    h('p', { class: 'hint' }, 'This proxy only · ', stamp(started), ' – ', stamp(generated)),
+    h('p', {}, 'Would block counts detections that reached the threshold or triggered an unscored check. Each request counts once.'),
+    entries.length === 0 ? 'No WAF matches recorded.' :
+      h('div', { class: 'table' }, h('table', { 'aria-label': 'Local WAF policy outcomes' },
+        h('thead', {}, h('tr', {}, ['Site and settings', 'Rule and threshold', 'Below', 'Would block', 'Blocked']
+          .map(label => h('th', {}, label)))),
+        h('tbody', {}, entries.map(row => h('tr', {},
+          h('td', { class: 'wrap' }, row.site, h('div', { class: 'quiet-text' }, row.version ?? 'Unknown version')),
+          h('td', { class: 'wrap' }, row.rule, h('div', { class: 'quiet-text' },
+            row.threshold != null ? 'Threshold ' + row.threshold : row.failureCategory ?? 'Unscored')),
+          h('td', { class: 'number' }, formatNumber(row.belowThreshold)),
+          h('td', { class: 'number' }, formatNumber(row.wouldBlock)),
+          h('td', { class: 'number' }, formatNumber(row.blocks))))))),
+    overflow > 0 && h('p', { class: 'hint' }, count(overflow, 'additional match', 'additional matches'),
+      ' outside the 256 displayed groups. See the cumulative totals below.'));
 }

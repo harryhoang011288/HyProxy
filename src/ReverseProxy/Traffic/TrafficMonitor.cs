@@ -38,10 +38,7 @@ public sealed class TrafficMonitor(TimeProvider time)
         {
             record = record with { Id = ++_count };
             _latest[(_count - 1) % Remembered] = record;
-            if (record.WafRule is { } rule)
-            {
-                _waf.Add(record.Site, rule, record.DenialReason == TrafficDenial.Waf);
-            }
+            _waf.Add(record);
 
             var now = time.GetUtcNow().ToUnixTimeSeconds();
             var index = CountryIndex(record.Country);
@@ -57,6 +54,14 @@ public sealed class TrafficMonitor(TimeProvider time)
         lock (_lock)
         {
             return _waf.Snapshot(Started, time.GetUtcNow());
+        }
+    }
+
+    internal WafTuningReport TuningReport()
+    {
+        lock (_lock)
+        {
+            return _waf.TuningSnapshot(Started, time.GetUtcNow());
         }
     }
 

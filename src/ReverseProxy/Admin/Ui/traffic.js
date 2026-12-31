@@ -1,4 +1,4 @@
-// The start page: how much is going on, and every request as it happens.
+// The start page: how much is going on, and a sample of the latest requests.
 import { h, fill, icon, count, drawWhenChanged, formatBytes, formatDuration, formatNumber, formatTime } from './dom.js';
 import { trafficChart } from './chart.js';
 import { countryLabel } from './countries.js';
@@ -73,6 +73,12 @@ export function open(page) {
     country.value = selectedCountry;
   });
   const pause = h('button', { type: 'button', 'aria-pressed': 'false', onclick: togglePause }, icon('pause'), 'Pause');
+  const skipped = h('p', { class: 'hint', role: 'status', hidden: true });
+  const showSkipped = drawWhenChanged(total => {
+    skipped.hidden = total === 0;
+    skipped.textContent = total === 0 ? '' :
+      `This tab missed ${count(total, 'request')} between updates. Filters only search received rows. See Security report for WAF totals.`;
+  });
   const steps = firstSteps();
   let paused = null;
   let newest = 0;
@@ -87,6 +93,7 @@ export function open(page) {
         h('div', { class: 'toolbar' }, h('div', { class: 'search' }, icon('search'), search), kind, pause,
           h('button', { type: 'button', onclick: showSecurityReport }, 'Security report'))),
       h('div', { class: 'traffic-filters' }, website, country, reason),
+      skipped,
       h('div', { class: 'table' }, h('table', { class: 'requests' },
         h('thead', {}, h('tr', {},
           h('th', { class: 'time' }, 'Time'), h('th', { class: 'client' }, 'Client'), h('th', {}, 'Address'), h('th', { class: 'result' }, 'Result'),
@@ -163,6 +170,7 @@ export function open(page) {
   function update() {
     steps.hidden = state.config.sites.length > 0;
     updateChart();
+    showSkipped(state.skippedRequests);
     const latest = state.requests[0]?.id ?? 0;
     if (paused) {
       return;
