@@ -7,7 +7,7 @@ using Yarp.ReverseProxy.Model;
 namespace ReverseProxy.Proxying;
 
 /// <summary>Retries only eligible failures, using the destinations approved by the access rules.</summary>
-internal sealed class ServerRetry(ILogger<ServerRetry> log)
+internal sealed class ServerRetry(ILogger<ServerRetry> log, ServerHealth health)
 {
     private const int MaxAttempts = 3;
 
@@ -29,13 +29,23 @@ internal sealed class ServerRetry(ILogger<ServerRetry> log)
             context.Request.ContentLength = 0;
         }
 
+        var note = RequestNote.Of(context);
+        var candidates = note.Candidates;
+        if (candidates.Count <= 1)
+        {
+            // No second choice. Skip the collections needed to reset affinity and exclude previous attempts.
+            note.HealthVersion = health.Version;
+            await next(context);
+            return;
+        }
+
         var proxy = context.GetReverseProxyFeature();
-        var candidates = RequestNote.Of(context).Candidates;
         var available = proxy.AvailableDestinations;
         var itemsBefore = context.Items.Keys.ToArray();
         var tried = new List<DestinationState>(MaxAttempts);
         while (true)
         {
+            note.HealthVersion = health.Version;
             await next(context);
             if (proxy.ProxiedDestination is not { } server)
             {
