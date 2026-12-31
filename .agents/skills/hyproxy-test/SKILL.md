@@ -12,7 +12,7 @@ $verify = '.agents/skills/hyproxy-test/scripts/verify.ps1'
 pwsh -NoProfile -File $verify -Suite DotNet -Filter 'FullyQualifiedName~ConfigStoreTests|FullyQualifiedName~RoutingTests'
 ```
 
-Use [candidate qualification](../../../tests/windows-candidate/README.md) against the exact verified Windows package. Check all 24 cold GETs reach the backend once with no warmup or retries. Compare fixture startup time and memory before traffic separately from warm load and reload accounting. Require the matching identity and measurement hashes. The historical pilot remains pinned. For upgrade checks pass a distinct previous package and run `-Staging`. Read the foreground recovery results separately from checkout tests and live service evidence. Report missing IIS Express and platform skips.
+Use [candidate qualification](../../../tests/windows-candidate/README.md) against the exact verified Windows package. Check all 24 cold GETs reach the backend once with no warmup or retries. Require all 192 requests during a settings reload to reach the backend once, with both response generations observed. Compare fixture startup time and memory before traffic separately from warm load and reload accounting. Require the matching identity and measurement hashes. The historical pilot remains pinned. For upgrade checks pass a distinct previous package and run `-Staging`. Read the foreground recovery results separately from checkout tests and live service evidence. Report missing IIS Express and platform skips.
 
 ## Select checks by impact
 
@@ -41,7 +41,7 @@ For `-Suite DotNet`, select classes from `tests/ReverseProxy.Tests`. Omit `-Filt
 | Virtual account pilot | `-Suite Installer` covers startup, identity mismatch, permissions, [key access](../../../docs/service-key.md) and rollback. Use Windows staging to verify effective rights, live TLS, renewal and SMB |
 | Diagnostics | `-Suite PowerShell` includes the installer tests and offline data |
 
-For sustained reload checks, `FullyQualifiedName~TrafficReloadTests` selects both the header and country tests. Run them separately from unrelated tests. Use the README's `HYPROXY_LOAD_SECONDS` example for detailed output. Report throughput, policy denials, reload 503s, latency and sampled process memory separately.
+For sustained reload checks, `FullyQualifiedName~TrafficReloadTests` selects both the header and country tests. Run them separately from unrelated tests. Require zero routing 503s in both sustained tests. Use `RouteReadinessTests` and `RouteRematchTests` for stale publication, cancellation and bounded fallback. Use the README's `HYPROXY_LOAD_SECONDS` example for detailed output. Report throughput, policy denials, reload 503s, latency and sampled process memory separately.
 
 ## Verify platform coverage
 

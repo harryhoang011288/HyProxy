@@ -50,6 +50,7 @@ def batch(app, proc, name, clients, rounds, requests, totals, config):
 
     def run(client, index):
         samples = []
+        previous = 0
         for i in range(rounds):
             if name == 'reload' and index == 0 and i == rounds // 4:
                 # One writer changes only the response marker while other clients continue.
@@ -59,6 +60,11 @@ def batch(app, proc, name, clients, rounds, requests, totals, config):
             start = time.perf_counter()
             outcome, generation = visit(client, requests[(i + index) % len(requests)])
             samples.append((outcome, generation, (time.perf_counter() - start) * 1000))
+            if name == 'reload' and generation is not None:
+                # Only the writer knows precisely which requests preceded and followed the save.
+                require(generation >= previous and (index != 0 or generation == int(i >= rounds // 4)),
+                        f'Unexpected response generation {generation} for client {index}, request {i + 1}')
+                previous = generation
         return samples
 
     samples, elapsed, cost, peak = measure(app, proc, clients, run)
@@ -66,12 +72,11 @@ def batch(app, proc, name, clients, rounds, requests, totals, config):
     times = [ms for _, _, ms in samples]
     ok = [ms for _, generation, ms in samples if generation is not None]
     generations = Counter(g for _, g, _ in samples if g is not None)
-    require(len(times) == clients * rounds and ok and app.origin.count - before == len(ok),
-            'Missing successes or backend count mismatch')
+    dispatched = app.origin.count - before
     require(all(re.fullmatch('[0-9a-f]{16}', v) for v in versions), 'Invalid settings version')
-    if name == 'reload':
-        require(len(set(versions)) == 2 and set(generations) == {0, 1}, 'Reload not observed')
-    else:
+    if name != 'reload':
+        require(len(times) == clients * rounds and ok and dispatched == len(ok),
+                'Missing successes or backend count mismatch')
         require(set(generations) == {0} and not counts[RELOAD], 'Unexpected reload')
 
     prior = totals.total()
@@ -94,6 +99,14 @@ def batch(app, proc, name, clients, rounds, requests, totals, config):
         require(before == 0 and clients == app.origin.count == 24 and counts == {('forwarded', 200, ''): 24},
                 f'Cold burst requires 24 forwards, got {len(ok)}, {counts[INCOMPLETE]} incomplete 503s '
                 f'and {counts[RELOAD]} reload 503s, inspection failures {dict(reasons)}')
+    elif name == 'reload':
+        require(clients == 8 and rounds == 24 and dispatched == len(ok) == 192
+                and counts == {('forwarded', 200, ''): 96, ('forwarded', 201, ''): 96}
+                and len(set(versions)) == 2 and set(generations) == {0, 1}
+                and all(r['site'] == SITE for r in rows),
+                f'Reload requires 192 forwards across two generations, got {len(ok)} forwards, '
+                f'{dispatched} backend calls, {counts[RELOAD]} reload 503s, {counts[INCOMPLETE]} incomplete 503s, '
+                f'inspection failures {dict(reasons)}, {len(set(versions))} versions, generations {dict(generations)}')
     return dict(name=name, clients=clients, requests=len(times), backendCalls=len(ok),
                 incomplete503=counts[INCOMPLETE], reload503=counts[RELOAD], failures=reasons,
                 versions=versions, generationCalls=[generations[i] for i in range(len(versions))],

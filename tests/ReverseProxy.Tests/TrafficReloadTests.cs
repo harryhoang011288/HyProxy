@@ -43,6 +43,67 @@ public sealed class TrafficReloadCollection
 public sealed class TrafficReloadTests(ITestOutputHelper output)
 {
     [Fact]
+    public async Task A_post_to_a_new_site_waits_for_publication_then_runs_quota_inspection_and_dispatch_once()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var backend = await TestBackend.StartAsync(handler: context =>
+            context.Request.Body.CopyToAsync(context.Response.Body, context.RequestAborted));
+        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig(), new ManualTime("2026-03-10T12:00:00Z"));
+        var store = proxy.Server.Store;
+        var monitor = proxy.Server.Monitor;
+        using var visitor = proxy.Client();
+        var url = proxy.Url("new.example.com", "/api/order");
+        var site = TestProxy.Site("new", backend.Address) with
+        {
+            Path = "/api", StripPath = true, RequestsPerMinute = 1,
+            Waf = new() { Mode = WafMode.Detect, BlockedPaths = ["/api"] },
+        };
+
+        // Delay delivery of the new site's table while the store already exposes the new settings.
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        store.Changed += snapshot =>
+        {
+            if (snapshot.Config.Sites.Count == 0)
+            {
+                entered.TrySetResult();
+                resume.Wait(TimeSpan.FromSeconds(10), token);
+            }
+        };
+        var change = Task.Run(() => proxy.Change(c => c with { Log = c.Log with { KeepDays = c.Log.KeepDays + 1 } }), token);
+        using var body = new StringContent("one order");
+        Task<HttpResponseMessage> pending;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+            proxy.Change(c => c with { Sites = [site] });
+            pending = visitor.PostAsync(url, body, token);
+            await Eventually.TrueAsync(() => monitor.InProgress == 1 || pending.IsCompleted);
+            Assert.False(pending.IsCompleted);
+            Assert.Empty(backend.Requests);
+        }
+        finally
+        {
+            resume.Set();
+            await change;
+        }
+
+        using var response = await pending;
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("one order", await response.Content.ReadAsStringAsync(token));
+        var row = await proxy.LoggedAsync(r => r.Site == "new");
+        Assert.Equal(store.Current.Version, row.WafVersion);
+        Assert.Equal("path", row.WafRule);
+        Assert.Equal(9, row.Received);
+        Assert.Single(monitor.After(0, 10));
+        using var limited = await visitor.GetAsync(url, token);
+        Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
+        Assert.Equal("/order", Assert.Single(backend.Requests).Target);
+        Assert.Equal(1, Assert.Single(monitor.SecurityReport().Entries).Detections);
+        Assert.Equal(0, monitor.Metrics().Live.Reloading);
+    }
+
+    [Fact]
     public async Task Reload_responses_are_distinct_from_backend_503s_in_status_and_csv()
     {
         var token = TestContext.Current.CancellationToken;
@@ -216,6 +277,7 @@ public sealed class TrafficReloadTests(ITestOutputHelper output)
         timer.Stop();
         var monitor = proxy.Server.Monitor;
         await Eventually.TrueAsync(() => monitor.After(0, 1).Single().Id == successes + reloading + 1); // Includes warmup.
+        Assert.Equal(0, reloading);
         Assert.Equal(reloading, monitor.Metrics().Live.Reloading);
         double Percentile(double fraction) => TrafficReloadCollection.Percentile(latency, successes, fraction);
 

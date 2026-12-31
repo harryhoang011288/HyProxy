@@ -57,7 +57,8 @@ public sealed class ActiveConfig
     private readonly RequestInspector? _globalInspector;
     private readonly Dictionary<string, RequestInspector?> _siteInspectors;
     private readonly Lazy<IReadOnlyList<string>> _countryWarnings;
-    private readonly string _revision = Guid.NewGuid().ToString("N");
+    // A restored version has the same content hash but a different routing lifetime.
+    internal string Revision { get; } = Guid.NewGuid().ToString("N");
     private const string RevisionKey = "revision";
 
     public ActiveConfig(ProxyConfig config)
@@ -150,7 +151,7 @@ public sealed class ActiveConfig
     }
 
     // The route table and the store are published separately. Never combine an old route with new policies.
-    internal bool Owns(RouteConfig route) => route.Metadata?.GetValueOrDefault(RevisionKey) == _revision;
+    internal bool Owns(RouteConfig route) => route.Metadata?.GetValueOrDefault(RevisionKey) == Revision;
 
     internal SiteConfig? SiteFor(string name, RequestPath path) =>
         FindSite(name) is { } site && new PathPattern(site.Path).Matches(path.Lenient) ? site : null;
@@ -215,7 +216,7 @@ public sealed class ActiveConfig
         // path /api would beat app.example.com with the path /.
         Order = new HostPattern(host).Order,
         Match = new RouteMatch { Path = site.Path == "/" ? "/{**rest}" : site.Path + "/{**rest}" },
-        Metadata = new Dictionary<string, string> { [SiteHostPolicy.HostKey] = host, [RevisionKey] = _revision },
+        Metadata = new Dictionary<string, string> { [SiteHostPolicy.HostKey] = host, [RevisionKey] = Revision },
         Transforms = site.StripPath ? [new Dictionary<string, string> { ["PathRemovePrefix"] = site.Path }] : null,
     };
 

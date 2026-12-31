@@ -42,7 +42,7 @@ internal sealed class ProxyApp : IAsyncDisposable
     {
         _store = store;
         var active = store.Current.Active;
-        _routes = new InMemoryConfigProvider(active.Routes, active.Clusters);
+        _routes = new InMemoryConfigProvider(active.Routes, active.Clusters, active.Revision);
 
         var builder = EmbeddedWebServer.CreateBuilder(loggerFactory);
         var services = builder.Services;
@@ -62,6 +62,8 @@ internal sealed class ProxyApp : IAsyncDisposable
         services.AddSingleton<ILoadBalancingPolicy, FirstAvailablePolicy>();
         services.AddSingleton<MatcherPolicy, SiteHostPolicy>();
         services.AddSingleton<IProxyConfigProvider>(_routes);
+        services.AddSingleton<RouteReadiness>();
+        services.AddSingleton<IConfigChangeListener>(provider => provider.GetRequiredService<RouteReadiness>());
         services.Configure<KeyManagementOptions>(options => options.XmlRepository = new KeysInMemory());
         services.AddReverseProxy().ConfigureHttpClient((_, handler) =>
         {
@@ -140,7 +142,8 @@ internal sealed class ProxyApp : IAsyncDisposable
         handler.PooledConnectionLifetime = TimeSpan.FromMinutes(10);
     }
 
-    private void Apply(ConfigSnapshot snapshot) => _routes.Update(snapshot.Active.Routes, snapshot.Active.Clusters);
+    private void Apply(ConfigSnapshot snapshot) =>
+        _routes.Update(snapshot.Active.Routes, snapshot.Active.Clusters, snapshot.Active.Revision);
 
     /// <summary>
     /// YARP can encrypt sticky-session cookies and creates keys for that at every start. This program uses

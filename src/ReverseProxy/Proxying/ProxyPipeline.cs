@@ -16,7 +16,8 @@ using Yarp.ReverseProxy.Model;
 namespace ReverseProxy.Proxying;
 
 /// <summary>The steps every request goes through, in the order in which <see cref="ProxyApp"/> adds them.</summary>
-internal sealed partial class ProxyPipeline(ConfigStore store, TrafficMonitor monitor, TrafficLog trafficLog, RequestLimit limit, Port https, TimeProvider time, ILogger<ProxyPipeline> log)
+internal sealed partial class ProxyPipeline(ConfigStore store, TrafficMonitor monitor, TrafficLog trafficLog, RequestLimit limit, Port https, TimeProvider time, ILogger<ProxyPipeline> log,
+    RouteReadiness? readiness = null)
 {
     /// <summary>Marks requests this proxy has sent, so it notices when one comes back to it.</summary>
     public const string LoopHeader = "X-ReverseProxy-Id";
@@ -31,12 +32,12 @@ internal sealed partial class ProxyPipeline(ConfigStore store, TrafficMonitor mo
         var started = Stopwatch.GetTimestamp();
         var startTime = time.GetLocalNow();
         var bytes = ByteCounter.Attach(context);
-        var note = new RequestNote(store.Current);
-        context.Features.Set(note);
+        context.Features.Set(new RequestNote(store.Current));
         monitor.Begin();
         try
         {
-            await next(context);
+            await RouteAsync(context, next);
+            var note = RequestNote.Of(context);
             var error = context.Features.Get<IForwarderErrorFeature>();
             if (note.Result is null)
             {
@@ -50,6 +51,7 @@ internal sealed partial class ProxyPipeline(ConfigStore store, TrafficMonitor mo
         }
         catch (Exception ex)
         {
+            var note = RequestNote.Of(context);
             note.Detail = ex.Message;
             if (!context.Response.HasStarted)
             {
@@ -66,6 +68,7 @@ internal sealed partial class ProxyPipeline(ConfigStore store, TrafficMonitor mo
         finally
         {
             monitor.End();
+            var note = RequestNote.Of(context);
             if (note.Finding is null && note.DetectBodyLimit > 0 && bytes.Received > note.DetectBodyLimit)
             {
                 RecordMatch(note, WafMatch.BodySize, blocking: false);
@@ -108,6 +111,63 @@ internal sealed partial class ProxyPipeline(ConfigStore store, TrafficMonitor mo
 
             trafficLog.Add(record, settings.Enabled);
         }
+    }
+
+    private async Task RouteAsync(HttpContext context, RequestDelegate next)
+    {
+        var note = RequestNote.Of(context);
+        await next(context);
+        if (note.Result != TrafficResult.Reloading || context.Response.HasStarted)
+        {
+            return;
+        }
+
+        // Only the pre-dispatch revision guards can request a rematch. No quota, inspection,
+        // body read or backend attempt has happened. Never interpret an HTTP status as a retry.
+        if (readiness is not null)
+        {
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+            budget.CancelAfter(TimeSpan.FromSeconds(1));
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                ConfigSnapshot? snapshot;
+                try
+                {
+                    snapshot = await readiness.WaitAsync(store, budget.Token);
+                }
+                catch (OperationCanceledException) when (budget.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                if (snapshot is null || budget.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                // Re-enter from the direct-peer and global checks, including on a reused connection.
+                // Keep the outer traffic record, byte counters and original request stream intact.
+                context.SetEndpoint(null);
+                context.Request.RouteValues.Clear();
+                context.Features.Set<IReverseProxyFeature>(null);
+                note = new RequestNote(snapshot);
+                context.Features.Set(note);
+                await next(context);
+                if (note.Result != TrafficResult.Reloading || context.Response.HasStarted)
+                {
+                    return;
+                }
+            }
+        }
+
+        if (context.RequestAborted.IsCancellationRequested)
+        {
+            note.Result = TrafficResult.VisitorLeft;
+            return;
+        }
+
+        await Stop(context, StatusCodes.Status503ServiceUnavailable, TrafficResult.Reloading, "Site settings changed during routing",
+            "Site settings changed", "Please try again.");
     }
 
     // Values and bare query fragments can carry credentials. Only keep simple parameter names
@@ -153,7 +213,9 @@ internal sealed partial class ProxyPipeline(ConfigStore store, TrafficMonitor mo
             return BlockCountry(context, denial, TrafficDenial.GlobalCountry);
         }
 
-        return next(context);
+        // Apply revocations on reused connections immediately, even when YARP has no ready table.
+        // An empty or stale table could otherwise turn a newly added site into a false 404.
+        return readiness is not null && !readiness.IsReady(note.Snapshot) ? Rematch(note) : next(context);
     }
 
     private static Task BlockCountry(HttpContext context, string denial, TrafficDenial reason) =>
@@ -167,9 +229,9 @@ internal sealed partial class ProxyPipeline(ConfigStore store, TrafficMonitor mo
         note.Path = RequestPath.From(context.Request.Path.Value ?? "", context.Features.GetRequiredFeature<IHttpRequestFeature>().RawTarget);
         var active = note.Snapshot.Active;
         var route = context.GetEndpoint()?.Metadata.GetMetadata<RouteModel>();
-        if (route is not null && !active.Owns(route.Config))
+        if (!ReferenceEquals(store.Current, note.Snapshot) || (route is not null && !active.Owns(route.Config)))
         {
-            return Reloading(context);
+            return Rematch(note);
         }
 
         note.Site = route?.Cluster?.ClusterId ?? "";
@@ -219,7 +281,7 @@ internal sealed partial class ProxyPipeline(ConfigStore store, TrafficMonitor mo
         if (!ReferenceEquals(store.Current, note.Snapshot))
         {
             // YARP may have selected a new set of destinations since this request was routed.
-            return Reloading(context);
+            return Rematch(note);
         }
 
         var proxy = context.GetReverseProxyFeature();
@@ -255,9 +317,11 @@ internal sealed partial class ProxyPipeline(ConfigStore store, TrafficMonitor mo
             "Too many requests", $"Please try again in {seconds} seconds.", TrafficDenial.RateLimit);
     }
 
-    private static Task Reloading(HttpContext context) =>
-        Stop(context, StatusCodes.Status503ServiceUnavailable, TrafficResult.Reloading, "Site settings changed during routing",
-            "Site settings changed", "Please try again.");
+    private static Task Rematch(RequestNote note)
+    {
+        note.Result = TrafficResult.Reloading;
+        return Task.CompletedTask;
+    }
 
     public static IPAddress ClientOf(HttpContext context) =>
         AddressRange.Normalize(context.Connection.RemoteIpAddress ?? IPAddress.None);

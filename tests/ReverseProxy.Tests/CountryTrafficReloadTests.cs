@@ -147,6 +147,7 @@ public sealed class CountryTrafficReloadTests(ITestOutputHelper output)
         await Eventually.TrueAsync(() => monitor.After(0, 1).Single().Id == successes + denied + reloading);
         var live = monitor.Metrics().Live;
         Assert.Equal(new TrafficCountryCount(null, successes, denied), Assert.Single(live.Countries));
+        Assert.Equal(0, reloading);
         Assert.Equal(reloading, live.Reloading);
         Assert.Equal(0, live.Counts.Sum(bucket => bucket.Failed));
 
