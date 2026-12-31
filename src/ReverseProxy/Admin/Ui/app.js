@@ -1,7 +1,7 @@
 // The frame around all pages: signing in, the menu, notices, and asking the proxy for news every two seconds.
 import { h, fill, icon, drawWhenChanged } from './dom.js';
 import { ask as confirmChange, busy, Form } from './form.js';
-import { ApiError, call, currentName, isSignedIn, noteActivity, onSignedOut, sessionSignal, useKey } from './api.js';
+import { ApiError, call, currentName, isSignedIn, noteActivity, onSignedOut, revokeSession, sessionSignal, useKey } from './api.js';
 import { forget, onSaved, refresh, state } from './state.js';
 import * as access from './access.js';
 import * as accounts from './accounts.js';
@@ -149,10 +149,9 @@ function frame() {
     main);
 }
 
-async function signOut() {
-  const session = sessionSignal();
-  await call('POST', '/api/sign-out').catch(() => {});
-  if (!session.aborted) showSignIn();
+function signOut() {
+  void revokeSession();
+  showSignIn();
 }
 
 async function showSignIn(message) {

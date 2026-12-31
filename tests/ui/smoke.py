@@ -612,6 +612,11 @@ def check_security_report(page):
     dialog = page.get_by_role("dialog", name="Security report")
     expect(dialog).to_contain_text("1 process ·")
     expect(dialog).to_contain_text("custom.ReportTag")
+    dialog.get_by_text("Local policy outcomes", exact=True).click()
+    outcomes = dialog.get_by_role("table", name="Local WAF policy outcomes")
+    expect(outcomes).to_contain_text("custom.ReportTag")
+    expect(outcomes).to_contain_text("Would block")
+    expect(outcomes).not_to_contain_text("monthly-marker")
     with page.expect_download() as download:
         dialog.get_by_role("button", name="Download JSON").click()
     raw = download.value.path().read_bytes()
@@ -790,14 +795,15 @@ def check_dashboard(page):
         data = response.json()
         common = dict(time=data["now"], method="GET", host="intranet.example", path="/", status=503,
                       client="127.0.0.1", detail="", site="Intranet", received=0, sent=0, milliseconds=1)
-        data["requests"] = [dict(common, id=1, result="reloading", server=""),
-                            dict(common, id=2, result="forwarded", server="http://127.0.0.1:1")]
+        data["requests"] = [dict(common, id=151, result="reloading", server=""),
+                            dict(common, id=152, result="forwarded", server="http://127.0.0.1:1")]
         route.fulfill(response=response, json=data)
 
     page.route("**/api/live?*", two_503s, times=1)
     which = page.get_by_label("Which requests")
     which.select_option("reloading")
     expect(page.get_by_text("Reload (503)", exact=True)).to_be_visible()
+    expect(page.get_by_text("This tab missed 150 requests between updates.", exact=False)).to_be_visible()
     expect(page.get_by_text("503 from server", exact=True)).to_have_count(0)
     which.select_option("failed")
     expect(page.get_by_text("Reload (503)", exact=True)).to_have_count(0)
@@ -990,7 +996,17 @@ def exercise(folder):
             check_waf(page, settings)
             check_security_report(page)
             check_country_groups(page, settings)
-            page.get_by_role("button", name="Sign out").click()
+            # Keep server revocation pending while checking that the tab signs out immediately.
+            pending = []
+            page.route("**/api/sign-out", lambda route: pending.append(route), times=1)
+            with page.expect_request("**/api/sign-out"):
+                page.get_by_role("button", name="Sign out").click()
+            expect(page.get_by_label("Password", exact=True)).to_be_visible(timeout=4000)
+            expect(page.get_by_role("navigation")).to_have_count(0)
+            assert page.evaluate("""['reverse-proxy-key', 'reverse-proxy-account']
+                .every(key => sessionStorage.getItem(key) === null)""")
+            with page.expect_response("**/api/sign-out"):
+                pending[0].continue_()
             page.get_by_label("Password", exact=True).fill(password)
             page.get_by_role("button", name="Sign in").click()
             expect(page.get_by_role("button", name="Edit Intranet")).to_be_visible()

@@ -66,7 +66,7 @@ internal sealed partial class ProxyPipeline(ConfigStore store, TrafficMonitor mo
         finally
         {
             monitor.End();
-            if (note.WafRule is null && note.DetectBodyLimit > 0 && bytes.Received > note.DetectBodyLimit)
+            if (note.Finding is null && note.DetectBodyLimit > 0 && bytes.Received > note.DetectBodyLimit)
             {
                 RecordMatch(note, WafMatch.BodySize, blocking: false);
             }
@@ -77,12 +77,17 @@ internal sealed partial class ProxyPipeline(ConfigStore store, TrafficMonitor mo
                 Time = startTime,
                 Client = ClientOf(context).ToString(),
                 Country = note.Country,
-                Method = note.WafRule is null ? context.Request.Method : "…",
+                Method = note.Finding is null ? context.Request.Method : "…",
                 Scheme = context.Request.Scheme,
-                Host = note.WafRule is null ? context.Request.Host.Value ?? "" : "",
-                Path = note.WafRule is null ? context.Request.Path.ToUriComponent() : "/…",
-                WafRule = note.WafRule,
-                WafScore = note.WafScore,
+                Host = note.Finding is null ? context.Request.Host.Value ?? "" : "",
+                Path = note.Finding is null ? context.Request.Path.ToUriComponent() : "/…",
+                WafRule = note.Finding?.Rule,
+                WafScore = note.Finding?.Score,
+                WafVersion = note.Finding is null ? null : note.Snapshot.Version,
+                WafThreshold = note.Finding?.Threshold,
+                WafContributors = note.Finding?.Contributors,
+                WafContributorsTruncated = note.Finding?.ContributorsTruncated ?? false,
+                WafFailureCategory = note.Finding?.FailureCategory,
                 // If the visitor left before the answer began, no status was ever sent.
                 Status = note.Result == TrafficResult.VisitorLeft && !context.Response.HasStarted ? 0 : context.Response.StatusCode,
                 Result = note.Result ?? TrafficResult.ServerError,
@@ -92,11 +97,11 @@ internal sealed partial class ProxyPipeline(ConfigStore store, TrafficMonitor mo
                 Sent = bytes.Sent,
                 Milliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                 // An exception from forwarding can contain request text. Keep only the WAF rule ID on matches.
-                Detail = note.WafRule is null ? note.Detail : "",
+                Detail = note.Finding is null ? note.Detail : "",
                 DenialReason = note.DenialReason,
             });
             var settings = note.Snapshot.Config.Log;
-            if (note.WafRule is null && settings.Enabled && settings.QueryStrings && context.Request.QueryString.HasValue)
+            if (note.Finding is null && settings.Enabled && settings.QueryStrings && context.Request.QueryString.HasValue)
             {
                 record = record with { Path = WithParameterNames(record.Path, context.Request.QueryString) };
             }

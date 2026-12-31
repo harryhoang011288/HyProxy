@@ -116,7 +116,7 @@ test('headers preserve punctuation and reject duplicate names', () => {
 
 globalThis.sessionStorage = { getItem: () => null, removeItem() {}, setItem() {} };
 const { state, remember, save, replaceConfig, refresh, forget, onSaved } = await import('../../src/ReverseProxy/Admin/Ui/state.js');
-const { ApiError, call, noteActivity, useKey } = await import('../../src/ReverseProxy/Admin/Ui/api.js');
+const { ApiError, call, isSignedIn, noteActivity, revokeSession, sessionSignal, useKey } = await import('../../src/ReverseProxy/Admin/Ui/api.js');
 
 test('polling reports only fresh operator activity once, within the current session', async t => {
   let now = 100;
@@ -157,7 +157,7 @@ test('a broken settings response cannot publish live status without matching set
       ? Response.json({ version: 'new', requests: [{ id: 1 }] }) : reply);
     await assert.rejects(refresh(), ApiError);
     assert.equal(send.mock.callCount(), 2);
-    assert.deepEqual(state, { config: null, version: '', live: null, requests: [] });
+    assert.deepEqual(state, { config: null, version: '', live: null, requests: [], skippedRequests: 0 });
     send.mock.restore();
   }
 });
@@ -166,6 +166,67 @@ test('account and sign-out endpoints accept successful responses with no body', 
   t.mock.method(globalThis, 'fetch', async path => new Response(null, { status: path === '/api/sign-out' ? 200 : 204 }));
   assert.equal(await call('DELETE', '/api/accounts/old'), null);
   assert.equal(await call('POST', '/api/sign-out'), null);
+});
+
+test('a stalled revocation has its own deadline and a late 401 cannot end a new session', async t => {
+  t.after(forget);
+  const deadline = new AbortController();
+  const timeout = t.mock.method(AbortSignal, 'timeout', () => deadline.signal);
+  const response = Promise.withResolvers();
+  const send = t.mock.method(globalThis, 'fetch', async (path, options) =>
+    path === '/api/sign-out' ? response.promise : Response.json(options.headers.Authorization));
+  useKey('first');
+  const previous = sessionSignal();
+  const pending = revokeSession();
+  forget();
+  assert.equal(previous.aborted, true);
+  assert.equal(isSignedIn(), false);
+  assert.deepEqual(timeout.mock.calls[0].arguments, [5000]);
+  const [path, options] = send.mock.calls[0].arguments;
+  assert.equal(path, '/api/sign-out');
+  assert.equal(options.method, 'POST');
+  assert.equal(options.headers.Authorization, 'Bearer first');
+  assert.equal(options.signal, deadline.signal);
+  assert.equal(options.signal.aborted, false);
+
+  useKey('second');
+  response.resolve(new Response(null, { status: 401 }));
+  await pending;
+  assert.equal(await call('GET', '/api/live'), 'Bearer second');
+});
+
+test('polling counts missed rows across bursts and resets the count on restart or sign-out', async t => {
+  forget();
+  t.after(forget);
+  const rows = (first, length) => Array.from({ length }, (_, i) => ({ id: first + i }));
+  const polls = [
+    ['?after=0', 1, rows(1001, 200)],
+    ['?after=1200', 1, rows(1351, 200)],
+    ['?after=1550', 1, []],
+    ['?after=1550', 1, rows(1551, 200)],
+    ['?after=1750', 1, rows(1753, 200)],
+    ['?after=1952', 2, []],
+    ['', 2, rows(501, 200)],
+    ['?after=700', 2, rows(702, 200)],
+  ];
+  t.mock.method(globalThis, 'fetch', async path => {
+    if (path === '/api/config') return Response.json({ config: setup(), version: 'current' });
+    const [query, started, requests] = polls.shift();
+    assert.equal(path, '/api/live' + query);
+    return Response.json({ version: 'current', started, requests });
+  });
+  for (const expected of [0, 150, 150, 150, 152]) {
+    assert.equal(await refresh(), true);
+    assert.equal(state.skippedRequests, expected);
+  }
+  assert.equal(state.requests.length, 500);
+  assert.equal(await refresh(), true);
+  assert.equal(state.skippedRequests, 0);
+  assert.deepEqual(state.requests, rows(501, 200).reverse());
+  assert.equal(await refresh(), true);
+  assert.equal(state.skippedRequests, 1);
+  forget();
+  assert.equal(state.skippedRequests, 0);
 });
 
 test('a conflicting rule edit cancels the retry of a site deletion', async t => {
@@ -265,7 +326,7 @@ test('sign-out invalidates an entire in-flight update including traffic, then si
   const pending = await reading.promise;
   forget();
   assert.equal(pending.aborted, true);
-  assert.deepEqual(state, { config: null, version: '', live: null, requests: [] });
+  assert.deepEqual(state, { config: null, version: '', live: null, requests: [], skippedRequests: 0 });
   useKey('second');
   assert.equal(await refresh(), true);
   release.resolve();

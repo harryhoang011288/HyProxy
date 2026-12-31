@@ -48,6 +48,20 @@ export function useKey(newKey, name = currentName()) {
   }
 }
 
+// Use only the current token. Local sign-out aborts normal requests immediately, and a
+// late response (even a 401) must never affect a subsequent sign-in.
+export async function revokeSession() {
+  if (key === null) return;
+  try {
+    await fetch('/api/sign-out', {
+      method: 'POST', headers: { Authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(5000), keepalive: true,
+    });
+  } catch {
+    // The server's session deadlines still apply if it can't be reached.
+  }
+}
+
 export async function call(method, path, body) {
   const headers = {};
   const { signal } = session;

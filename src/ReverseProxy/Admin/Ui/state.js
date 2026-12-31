@@ -11,6 +11,8 @@ export const state = {
   live: null,
   /** Requests, newest first. */
   requests: [],
+  /** Rows skipped between polls in this tab since opening the dashboard or a service restart. */
+  skippedRequests: 0,
 };
 
 let whenSaved = () => {};
@@ -43,7 +45,8 @@ export async function refresh() {
   const { version, live: previous, requests } = state;
   const stale = () => session.aborted || state.version !== version || state.live !== previous;
   try {
-    let live = await readLive(`/api/live?after=${requests[0]?.id ?? 0}`);
+    const after = requests[0]?.id ?? 0;
+    let live = await readLive(`/api/live?after=${after}`);
     if (stale()) return false;
     const restarted = previous !== null && live.started !== previous.started;
     if (restarted) {
@@ -56,8 +59,13 @@ export async function refresh() {
       fresh = await configRequest('GET', '/api/config');
       if (stale() || fresh.version !== live.version) return false;
     }
+    // The server returns the newest window, oldest first. An initial snapshot is a
+    // baseline, not evidence that this tab missed earlier requests.
+    const first = live.requests[0]?.id;
+    const gap = first > after ? first - after - 1 : 0;
     Object.assign(state, fresh, {
       live,
+      skippedRequests: previous === null || restarted ? 0 : state.skippedRequests + gap,
       requests: [...live.requests.reverse(), ...(restarted ? [] : requests)].slice(0, requestsToKeep),
     });
     return true;
@@ -69,7 +77,7 @@ export async function refresh() {
 
 export function forget() {
   useKey(null);
-  Object.assign(state, { config: null, version: '', live: null, requests: [] });
+  Object.assign(state, { config: null, version: '', live: null, requests: [], skippedRequests: 0 });
 }
 
 /**

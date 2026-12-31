@@ -61,5 +61,13 @@ export function wafFinding(request) {
   const signature = /^(?:(?:custom|patch)\.[A-Za-z][A-Za-z0-9_-]{0,31}|crs\.(?:9[1-3]\d|94[0-8])\d{3})$/;
   const rule = Object.hasOwn(ruleLabels, id) ? `${ruleLabels[id]} (${id})` : signature.test(id) ? id : '';
   const score = Number.isSafeInteger(request.wafScore) && request.wafScore >= 0 ? `Score ${request.wafScore}` : '';
-  return [label, rule, score].filter(Boolean).join(' · ');
+  const threshold = score && Number.isSafeInteger(request.wafThreshold) && request.wafThreshold > 0
+    ? (request.wafScore >= request.wafThreshold ? 'Reached' : 'Below') + ' threshold ' + request.wafThreshold : '';
+  const contributors = Array.isArray(request.wafContributors)
+    ? request.wafContributors.slice(0, 8).filter(key => key !== id && typeof key === 'string' && signature.test(key)) : [];
+  const others = contributors.length ? 'Also ' + contributors.join(', ') + (request.wafContributorsTruncated ? ' …' : '') : '';
+  const reason = ['busy', 'timeout', 'engine', 'inputLimit', 'invalidUri', 'cancelled'].includes(request.wafFailureCategory)
+    ? request.wafFailureCategory : '';
+  const version = /^[a-f0-9]{16}$/.test(request.wafVersion) ? 'Settings ' + request.wafVersion : '';
+  return [label, rule, score, threshold, others, reason, version].filter(Boolean).join(' · ');
 }

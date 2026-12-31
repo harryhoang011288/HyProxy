@@ -46,15 +46,20 @@ internal static class CoreRules
     public static void Evaluate(HttpContext context, IReadOnlyList<KeyValuePair<string, string>> bodyFields, Action<string, int> add)
     {
         context.RequestAborted.ThrowIfCancellationRequested();
-        if (bodyFields.Count > MaxFields || !Slots.Wait(0))
+        if (bodyFields.Count > MaxFields)
         {
-            throw Incomplete();
+            throw new IncompleteException("inputLimit");
+        }
+
+        if (!Slots.Wait(0))
+        {
+            throw new IncompleteException("busy");
         }
 
         try
         {
-            using var tx = Engine.Value.NewTransaction();
             _timedOut = false;
+            using var tx = Engine.Value.NewTransaction();
             var connection = context.Connection;
             tx.ProcessConnection(connection.RemoteIpAddress?.ToString() ?? "", connection.RemotePort,
                 connection.LocalIpAddress?.ToString() ?? "", connection.LocalPort);
@@ -84,7 +89,7 @@ internal static class CoreRules
                 remaining -= Encoding.UTF8.GetByteCount(key) + Encoding.UTF8.GetByteCount(value);
                 if (remaining < 0)
                 {
-                    throw Incomplete();
+                    throw new IncompleteException("inputLimit");
                 }
 
                 tx.AddPostRequestArgument(ByteString.FromUtf16(key), ByteString.FromUtf16(value));
@@ -107,16 +112,16 @@ internal static class CoreRules
                         Severity.Error => 4,
                         Severity.Warning => 3,
                         Severity.Notice => 2,
-                        _ => throw Incomplete(),
+                        _ => throw new IncompleteException("engine"),
                     };
                     add(rule.Id.ToString(CultureInfo.InvariantCulture), score);
                 }
             }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException and not IncompleteException)
         {
             // Engine errors can include request material. Keep it out of logs and responses.
-            throw Incomplete();
+            throw new IncompleteException(_timedOut || ex is TimeoutException ? "timeout" : "engine");
         }
         finally
         {
@@ -126,11 +131,24 @@ internal static class CoreRules
 
     private static void CheckComplete(Transaction tx)
     {
-        if (_timedOut || tx.Variables.ArgumentsLimitReached.Value == "1" || tx.Variables.UriParseError.Value == "1")
+        if (_timedOut)
         {
-            throw Incomplete();
+            throw new IncompleteException("timeout");
+        }
+
+        if (tx.Variables.ArgumentsLimitReached.Value == "1")
+        {
+            throw new IncompleteException("inputLimit");
+        }
+
+        if (tx.Variables.UriParseError.Value == "1")
+        {
+            throw new IncompleteException("invalidUri");
         }
     }
 
-    private static InvalidOperationException Incomplete() => new("Core Rule Set inspection was incomplete.");
+    internal sealed class IncompleteException(string category) : InvalidOperationException("Core Rule Set inspection was incomplete.")
+    {
+        public string Category { get; } = category;
+    }
 }

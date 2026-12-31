@@ -33,6 +33,8 @@ Monitor the Settings page for independent sync and heartbeat errors. Exercise th
 - For `/api/test-server`, send unsaved host aliases, original-host preference, path, validated request headers and strictness. Preserve HTTPS certificate verification even for legacy configurations.
 - Compare effective site and server pairs for multi-site rules even when their address list stays unchanged.
 - Keep site and rule transformations in `site-edit.js`. Track original row addresses through insertions and deletions, preserve shared references and show affected rules before saving. Empty conditions mean any value, so losing the last reference must never silently expand a rule.
+- For sign-out, clear this tab immediately and isolate the old session’s bounded revocation from a new login. Simulate an unavailable server and delayed unauthorized response.
+- For live requests, check gaps between polls, restart and sign-out. Distinguish the sampled rows from aggregate WAF counters. Local tuning groups stay separate from version 1 report imports.
 
 ## Test the interaction
 

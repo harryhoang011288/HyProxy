@@ -8,6 +8,7 @@ namespace ReverseProxy.Waf;
 /// <summary>Score distinct signatures once. Exclusions affect a single signature and never weaken basic checks.</summary>
 internal sealed class AdvancedInspector(WafAdvancedSettings policy)
 {
+    private const int MaxContributors = 8;
     private readonly (WafCustomRule Rule, PathPattern Scope)[] _rules =
         [.. policy.Rules.Select(rule => (rule, new PathPattern(rule.Path)))];
     private readonly (string Id, PathPattern Scope)[] _exclusions =
@@ -26,7 +27,8 @@ internal sealed class AdvancedInspector(WafAdvancedSettings policy)
         var request = context.Request;
         var fields = body?.Fields ?? [];
         var score = 0;
-        string? first = null;
+        List<string>? contributors = null;
+        var truncated = false;
         var query = new List<KeyValuePair<string, string>>();
         if (request.QueryString.HasValue && (policy.CoreRuleSet || _rules.Any(r => r.Rule.Target == "query")))
         {
@@ -80,16 +82,17 @@ internal sealed class AdvancedInspector(WafAdvancedSettings policy)
             catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
             {
                 // The visitor can leave between a complete capture and scoring. Preserve the forwarding result.
-                return new("inspectionError", StatusCodes.Status503ServiceUnavailable);
+                return new("inspectionError", StatusCodes.Status503ServiceUnavailable, FailureCategory: "cancelled");
             }
-            catch (InvalidOperationException)
+            catch (CoreRules.IncompleteException error)
             {
                 // No partial scores and no library exception text in traffic or responses.
-                return new("inspectionError", StatusCodes.Status503ServiceUnavailable);
+                return new("inspectionError", StatusCodes.Status503ServiceUnavailable, FailureCategory: error.Category);
             }
         }
 
-        return first is null ? null : new(first, Score: score);
+        return contributors is null ? null : new(contributors[0], Score: score, Threshold: policy.Threshold,
+            Contributors: contributors.AsReadOnly(), ContributorsTruncated: truncated);
 
         void Add(string id, int points)
         {
@@ -98,8 +101,17 @@ internal sealed class AdvancedInspector(WafAdvancedSettings policy)
                 return;
             }
 
-            first ??= char.IsAsciiDigit(id[0]) ? $"crs.{id}" : $"custom.{id}";
+            // Validation ensures unique custom IDs and CoreRules emits each signature once.
+            // Keep scoring after the evidence list fills, in the original evaluation order.
             score += points;
+            contributors ??= [];
+            if (contributors.Count == MaxContributors)
+            {
+                truncated = true;
+                return;
+            }
+
+            contributors.Add(char.IsAsciiDigit(id[0]) ? $"crs.{id}" : $"custom.{id}");
         }
     }
 }

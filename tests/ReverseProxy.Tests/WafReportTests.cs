@@ -65,31 +65,126 @@ public sealed class WafReportTests
     }
 
     [Fact]
+    public void Tuning_counts_one_decision_per_match_using_the_captured_settings()
+    {
+        var clock = new ManualTime("2026-01-01T00:00:00Z");
+        var monitor = new TrafficMonitor(clock);
+        const string version = "aaaaaaaaaaaaaaaa";
+        var match = Detection() with
+        {
+            WafVersion = version,
+            WafThreshold = 5,
+            WafScore = 3,
+            WafContributors = ["custom.Review", "custom.Second"],
+        };
+        monitor.Add(match);
+        var initial = monitor.TuningReport();
+        monitor.Add(match with { WafScore = 5 }); // The backend returned 403.
+        monitor.Add(match with { WafScore = 7, Result = TrafficResult.ServerError, Status = 502 });
+        monitor.Add(match with { WafScore = 5, Result = TrafficResult.Blocked, DenialReason = TrafficDenial.Waf });
+        monitor.Add(match with { WafVersion = "bbbbbbbbbbbbbbbb" });
+        monitor.Add(match with { WafThreshold = 3 });
+        monitor.Add(match with { Site = "Other" });
+        var limit = Detection() with { WafVersion = version, WafRule = "inspectionLimit" };
+        monitor.Add(limit);
+        monitor.Add(limit with { WafRule = "bodySize" });
+        var failure = limit with { WafRule = "inspectionError" };
+        monitor.Add(failure with { WafFailureCategory = "cancelled" });
+        monitor.Add(failure with { WafFailureCategory = "timeout" });
+        monitor.Add(match with { WafRule = null });
+
+        clock.Now = clock.Now.AddMinutes(1);
+        var report = monitor.TuningReport();
+        Assert.Equal(monitor.SecurityReport().Source, report.Source);
+        Assert.Equal(monitor.Started, report.Started);
+        Assert.Equal(clock.Now, report.Generated);
+        Assert.Equal(0, report.Overflow);
+        var first = new WafTuningEntry(version, "Portal", "custom.Review", 5, null, 1, 0, 0);
+        Assert.Equal(first, Assert.Single(initial.Entries));
+        Assert.Equal(8, report.Entries.Count);
+        Assert.Contains(first with { WouldBlock = 2, Blocks = 1 }, report.Entries);
+        Assert.Contains(first with { Version = "bbbbbbbbbbbbbbbb" }, report.Entries);
+        Assert.Contains(first with { Threshold = 3, BelowThreshold = 0, WouldBlock = 1 }, report.Entries);
+        Assert.Contains(first with { Site = "Other" }, report.Entries);
+        var unscored = new WafTuningEntry(version, "Portal", "inspectionLimit", null, null, 0, 1, 0);
+        Assert.Contains(unscored, report.Entries);
+        Assert.Contains(unscored with { Rule = "bodySize" }, report.Entries);
+        Assert.Contains(unscored with { Rule = "inspectionError", FailureCategory = "cancelled" }, report.Entries);
+        Assert.Contains(unscored with { Rule = "inspectionError", FailureCategory = "timeout" }, report.Entries);
+    }
+
+    [Fact]
+    public void Tuning_overflow_counts_requests_without_losing_known_groups_or_affecting_the_version_one_report()
+    {
+        var monitor = new TrafficMonitor(TimeProvider.System);
+        static string Version(int number) => $"{number:x16}";
+        for (var i = 0; i < 260; i++)
+        {
+            monitor.Add(Detection() with { WafVersion = Version(i) });
+        }
+
+        var block = Detection() with { Result = TrafficResult.Blocked, DenialReason = TrafficDenial.Waf };
+        monitor.Add(block with { WafVersion = Version(0) });
+        monitor.Add(block with { WafVersion = Version(259) });
+        var report = monitor.TuningReport();
+        Assert.Equal(256, report.Entries.Count);
+        Assert.Equal(5, report.Overflow);
+        Assert.Contains(new WafTuningEntry(Version(0), "Portal", "custom.Review", null, null, 0, 1, 1), report.Entries);
+        Assert.Equal(new WafReportEntry("Portal", "custom.Review", 260, 2), Assert.Single(monitor.SecurityReport().Entries));
+    }
+
+    [Fact]
     public async Task Only_authenticated_admins_receive_the_aggregate_and_it_excludes_request_details()
     {
         var token = TestContext.Current.CancellationToken;
         await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig());
-        proxy.Server.Monitor.Add(Detection());
+        proxy.Server.Monitor.Add(Detection() with { WafVersion = "0123456789abcdef", WafThreshold = 5, WafScore = 3 });
         using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false })
         {
             BaseAddress = new Uri($"http://127.0.0.1:{proxy.AdminPort}"),
         };
-        const string path = "/api/waf/report";
-        using var denied = await client.GetAsync(path, token);
-        Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+        const string reportPath = "/api/waf/report";
+        const string tuningPath = "/api/waf/tuning";
+        foreach (var path in new[] { reportPath, tuningPath })
+        {
+            using var denied = await client.GetAsync(path, token);
+            Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+        }
+
         using var login = await client.PostAsJsonAsync("/api/sign-in", new { password = TestProxy.Password }, token);
         var result = await login.Content.ReadFromJsonAsync<JsonElement>(token);
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", result.GetProperty("key").GetString());
-        using var answer = await client.GetAsync(path, token);
-        Assert.Equal(HttpStatusCode.OK, answer.StatusCode);
-        Assert.True(answer.Headers.CacheControl?.NoStore);
-        var json = await answer.Content.ReadAsStringAsync(token);
-        Assert.DoesNotContain("private-", json);
-        Assert.DoesNotContain("192.0.2.4", json);
-        using var document = JsonDocument.Parse(json);
-        var root = document.RootElement;
-        Assert.Equal(1, root.GetProperty("version").GetInt32());
-        Assert.Matches("^[a-f0-9]{32}$", root.GetProperty("source").GetString()!);
-        Assert.Equal("custom.Review", root.GetProperty("entries")[0].GetProperty("rule").GetString());
+
+        async Task<JsonElement> ReadAsync(string path)
+        {
+            using var answer = await client.GetAsync(path, token);
+            Assert.Equal(HttpStatusCode.OK, answer.StatusCode);
+            Assert.True(answer.Headers.CacheControl?.NoStore);
+            var json = await answer.Content.ReadAsStringAsync(token);
+            Assert.DoesNotContain("private-", json);
+            Assert.DoesNotContain("192.0.2.4", json);
+            return JsonSerializer.Deserialize<JsonElement>(json);
+        }
+
+        var report = await ReadAsync(reportPath);
+        Assert.Equal(1, report.GetProperty("version").GetInt32());
+        Assert.Matches("^[a-f0-9]{32}$", report.GetProperty("source").GetString()!);
+        Assert.Equal("custom.Review", report.GetProperty("entries")[0].GetProperty("rule").GetString());
+        Assert.False(report.GetProperty("entries")[0].TryGetProperty("threshold", out _));
+
+        var tuning = await ReadAsync(tuningPath);
+        Assert.Equal(report.GetProperty("source").GetString(), tuning.GetProperty("source").GetString());
+        Assert.Equal(report.GetProperty("started").GetDateTimeOffset(), tuning.GetProperty("started").GetDateTimeOffset());
+        Assert.True(tuning.GetProperty("generated").GetDateTimeOffset() >= tuning.GetProperty("started").GetDateTimeOffset());
+        Assert.Equal(0, tuning.GetProperty("overflow").GetInt64());
+        var entry = Assert.Single(tuning.GetProperty("entries").EnumerateArray());
+        Assert.Equal("0123456789abcdef", entry.GetProperty("version").GetString());
+        Assert.Equal("Portal", entry.GetProperty("site").GetString());
+        Assert.Equal("custom.Review", entry.GetProperty("rule").GetString());
+        Assert.Equal(5, entry.GetProperty("threshold").GetInt32());
+        Assert.Equal(JsonValueKind.Null, entry.GetProperty("failureCategory").ValueKind);
+        Assert.Equal(1, entry.GetProperty("belowThreshold").GetInt64());
+        Assert.Equal(0, entry.GetProperty("wouldBlock").GetInt64());
+        Assert.Equal(0, entry.GetProperty("blocks").GetInt64());
     }
 }
