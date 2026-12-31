@@ -26,10 +26,15 @@ internal static class WindowsSignIn
         headerValue is not null
         && (headerValue.StartsWith("NTLM", StringComparison.OrdinalIgnoreCase) || headerValue.StartsWith("Negotiate", StringComparison.OrdinalIgnoreCase));
 
-    public static bool IsRequestedBy(HttpResponseHeaders headers) =>
-        headers.WwwAuthenticate.Any(challenge => IsScheme(challenge.Scheme));
+    private static bool IsWindowsChallenge(AuthenticationHeaderValue challenge) =>
+        challenge.Scheme.Equals("NTLM", StringComparison.OrdinalIgnoreCase) ||
+        challenge.Scheme.Equals("Negotiate", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>The other sign-in methods the server offers, such as Basic.</summary>
-    public static StringValues WithoutWindowsSchemes(StringValues challenges) =>
-        new([.. challenges.Where(challenge => !IsScheme(challenge))]);
+    public static bool IsRequestedBy(HttpResponseHeaders headers) =>
+        headers.WwwAuthenticate.Any(IsWindowsChallenge);
+
+    // Use the parsed challenges, including multiple schemes on one line and quoted commas.
+    public static StringValues WithoutWindowsSchemes(HttpResponseHeaders headers) =>
+        new([.. headers.WwwAuthenticate.Where(challenge => !IsWindowsChallenge(challenge))
+            .Select(challenge => challenge.ToString())]);
 }

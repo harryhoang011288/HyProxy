@@ -129,7 +129,7 @@ Bind local IIS backends to loopback where possible. Keep port 8080 closed to oth
 ## Publish a site
 
 1. **Check whether the site uses Windows sign-in.** Such sites can't go through this version of the proxy, see [below](#sites-with-windows-sign-in).
-2. **Add the site**: on the admin page, choose *Sites*, *Add site*. Enter the name visitors use, such as `intranet.example.com`, and the address of the server behind it, such as `http://10.0.0.11:8080`. *Test* shows whether the proxy can reach it.
+2. **Add the site**: on the admin page, choose *Sites*, *Add site*. Enter the name visitors use, such as `intranet.example.com`, and the address of the server behind it, such as `http://10.0.0.11:8080`. *Test* shows whether the proxy can reach it. Run the test again after changing the address or probe settings.
 3. **Add its certificate**, for `https://`: on the server, run `certlm.msc` and import the certificate with its private key (`.pfx`) into *Personal*. The proxy finds it by the host name within a minute. Renewed certificates are detected automatically when the service already has key access. For the [virtual account pilot](#pilot-a-virtual-service-account), grant access to the new key and restart after permission changes.
 4. **Point the name to the proxy** in DNS.
 
@@ -231,7 +231,7 @@ The check verifies the selected certificate and Windows SSL policy for the name.
 
 ## Sites with Windows sign-in
 
-Some internal sites sign visitors in with their Windows account, using NTLM or Kerberos. That sign-in belongs to one network connection, and the proxy shares its connections between visitors, so it does not pass such sign-ins on. Visitors would get a page that says so.
+Some internal sites sign visitors in with their Windows account, using NTLM or Kerberos. That sign-in belongs to one network connection, and the proxy shares its connections between visitors, so it does not pass such sign-ins on. If the server offers only Windows sign-in, visitors receive an explanation and HTTP 502. If it also offers other methods, such as Basic, HyProxy returns HTTP 401 with only those alternatives. This works whether the challenges share one header or appear on separate lines.
 
 Check each site before you move it behind the proxy:
 
@@ -283,7 +283,7 @@ Use `requireTrustedCountry` (true or false) and `trustedCountries` (for example,
 
 Settings from the earlier preview retain an active trusted list. If the earlier preview excluded specific countries, HyProxy converts that policy to a trusted list of all remaining known countries. Review that list before switching over, since unknown and private addresses will also lose access. A legacy list excluding every country requires a manual decision. To stop all clients, use an empty `allowedClients` list and remove the legacy country fields. Invalid settings leave the last working configuration active when one is available.
 
-**Rules** block or allow requests by client, site, path or server after the address and country checks. They are checked from top to bottom, and the first match decides. Whatever no rule matches is allowed. Enter one rule path per line. Commas and semicolons belong to the path. Import and restore previews quote each rule entry so you can distinguish a single path containing a comma from two separate entries.
+**Rules** block or allow requests by client, site, path or server after the address and country checks. They are checked from top to bottom, and the first match decides. Requests that match no rule are allowed. If changing a rule’s *On* setting fails, the dashboard returns to the last confirmed state and checks for a saved change when the response is uncertain. Enter one rule path per line. Commas and semicolons belong to the path. Import and restore previews quote each rule entry so you can distinguish a single path containing a comma from two separate entries.
 
 When editing shared servers, review the listed changes to rule coverage before saving. A rule can still cover one site while losing another that moved to a new server. Cancel and adjust your rules first if the proposed coverage is wrong. If another administrator changes the same settings, reopen the editor to review the latest values.
 

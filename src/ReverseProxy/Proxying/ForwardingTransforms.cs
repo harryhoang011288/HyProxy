@@ -69,7 +69,7 @@ internal static class ForwardingTransforms
                 log.LogWarning(AppEvents.WindowsSignIn, "Site {Site} asks for Windows sign-in (NTLM or Kerberos), which can't pass through the proxy.", note.Site);
             }
 
-            var others = WindowsSignIn.WithoutWindowsSchemes(http.Response.Headers.WWWAuthenticate);
+            var others = WindowsSignIn.WithoutWindowsSchemes(response.Headers);
             http.Response.Headers.WWWAuthenticate = others;
             if (others.Count > 0)
             {

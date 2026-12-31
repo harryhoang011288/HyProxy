@@ -37,6 +37,62 @@ def check_busy_port(page, public):
         expect(ports).to_contain_text(f"Configured {public} · Active {public}")
 
 
+def check_server_tests(page):
+    page.get_by_role("link", name="Sites", exact=True).click()
+    page.get_by_role("button", name="Edit Intranet").click()
+    editor = page.get_by_role("dialog", name="Edit Intranet")
+    editor.get_by_text("More settings", exact=True).click()
+    editor.get_by_role("button", name="Add server").click()
+    rows = editor.locator(".server-row")
+    first, second = rows.nth(0), rows.nth(1)
+    second.get_by_label("Address of the server").fill("http://127.0.0.1:3")
+
+    def start(row):
+        pending = []
+        page.route("**/api/test-server", pending.append, times=1)
+        test = row.get_by_role("button", name="Test", exact=True)
+        with page.expect_request("**/api/test-server"):
+            test.click()
+        expect(test).to_be_disabled()
+        expect(row.get_by_role("status")).to_contain_text("Asking the server")
+        return pending[0]
+
+    def succeed(row):
+        start(row).fulfill(json={"ok": True, "message": "Current result"})
+        expect(row.get_by_role("status")).to_have_text("Current result")
+
+    # An address edit invalidates only that row, including a reply still in flight.
+    succeed(second)
+    pending = start(first)
+    assert pending.request.post_data_json["address"] == "http://127.0.0.1:1"
+    first.get_by_label("Address of the server").fill("http://127.0.0.1:2")
+    expect(first.get_by_role("status", include_hidden=True)).to_be_empty()
+    pending.fulfill(json={"ok": True, "message": "Stale success"})
+    expect(first.get_by_role("button", name="Test", exact=True)).to_be_enabled()
+    expect(first.get_by_role("status", include_hidden=True)).to_be_empty()
+    expect(second.get_by_role("status")).to_have_text("Current result")
+
+    # Shared probe fields invalidate completed results and pending failures on every row.
+    pending = start(first)
+    editor.get_by_label("Page to check").fill("/new-check")
+    expect(rows.get_by_role("status", include_hidden=True)).to_have_text(["", ""])
+    pending.fulfill(status=503, json={"message": "Stale error"})
+    expect(first.get_by_role("button", name="Test", exact=True)).to_be_enabled()
+    expect(first.get_by_role("status", include_hidden=True)).to_be_empty()
+    for change in (
+        lambda: editor.get_by_label("Host names").fill("alias.example"),
+        lambda: editor.get_by_label("Set request headers").fill("X-Test: changed"),
+        lambda: editor.get_by_label("Tell the server which name").uncheck(),
+        lambda: editor.get_by_label("Only a success").uncheck(),
+    ):
+        succeed(second)
+        change()
+        expect(second.get_by_role("status", include_hidden=True)).to_be_empty()
+    page.once("dialog", lambda dialog: dialog.accept())
+    editor.get_by_role("button", name="Cancel", exact=True).click()
+    expect(editor).to_have_count(0)
+
+
 def check_shared_rule(page, settings):
     page.get_by_role("link", name="Sites", exact=True).click()
     page.get_by_role("button", name="Edit Intranet").click()
@@ -88,6 +144,57 @@ def check_rule_paths(page, settings):
     assert json.loads(settings.read_text(encoding="utf-8"))["rules"][1] == {**before, "name": "Shared paths"}
     page.reload()
     verify_decisions("Shared paths")
+
+
+def check_rule_toggle(page, settings):
+    rule = page.locator(".rules > li").filter(has=page.get_by_role("heading", name="Shared paths"))
+    on = rule.get_by_role("checkbox", name="On", exact=True)
+    before = json.loads(settings.read_text(encoding="utf-8"))
+
+    def disable():
+        pending = []
+        page.route("**/api/config", pending.append, times=1)
+        with page.expect_request("**/api/config"):
+            on.uncheck()
+        expect(on).to_be_disabled()
+        assert pending[0].request.method == "PUT"
+        return pending[0]
+
+    rejected = disable()
+    with page.expect_response("**/api/live?*") as poll:
+        rejected.fulfill(status=503, json={"message": "Rule save failed."})
+    assert poll.value.ok
+    expect(page.get_by_text("Rule save failed.", exact=True)).to_be_visible()
+    expect(on).to_be_enabled()
+    expect(on).to_be_checked()
+    assert json.loads(settings.read_text(encoding="utf-8")) == before
+
+    # Hold the periodic poll so only a fresh read after the lost acknowledgment can reconcile this write.
+    held = []
+
+    def hold_first_poll(route):
+        if held:
+            route.continue_()
+        else:
+            held.append(route)
+
+    # Keep interception enabled until the pending poll is released.
+    page.route("**/api/live?*", hold_first_poll)
+    page.wait_for_event("request", predicate=lambda request: "/api/live?" in request.url)
+    committed = disable()
+    assert committed.fetch().ok
+    with page.expect_response(lambda reply: reply.request.method == "GET" and reply.url.endswith("/api/config")):
+        committed.fulfill(status=200, content_type="application/json", body='{"config":')
+    expect(on).to_be_enabled()
+    expect(on).not_to_be_checked()
+    assert not json.loads(settings.read_text(encoding="utf-8"))["rules"][1]["enabled"]
+    with page.expect_response("**/api/live?*"):
+        held[0].continue_()
+    page.unroute("**/api/live?*", hold_first_poll)
+    with page.expect_response(lambda reply: reply.request.method == "PUT" and reply.url.endswith("/api/config")):
+        on.check()
+    expect(on).to_be_enabled()
+    assert json.loads(settings.read_text(encoding="utf-8")) == before
 
 
 def check_country_blocks(page, settings):
@@ -1055,8 +1162,10 @@ def exercise(folder, chromium=None):
                 page.get_by_role("button", name="Replace settings").click()
             assert json.loads(settings.read_text(encoding="utf-8")) == saved
             check_busy_port(page, public)
+            check_server_tests(page)
             check_shared_rule(page, settings)
             check_rule_paths(page, settings)
+            check_rule_toggle(page, settings)
             check_country_blocks(page, settings)
             check_site_countries(page, settings)
             check_waf(page, settings)

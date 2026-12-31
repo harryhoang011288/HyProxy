@@ -210,6 +210,11 @@ function edit(index) {
     const interval = number(site.healthCheck.intervalSeconds, 2, 3600);
     const strict = form.check('healthCheck.requireSuccess', 'Only a success (status 200 to 299) counts as up', site.healthCheck.requireSuccess, 'Otherwise a sign-in page or a redirect is fine too, and only errors of the server (500 and above) count as down.');
 
+    // These probe inputs are shared by every server in the editor.
+    for (const control of [hosts, originalHost.control, healthPath, strict.control, requestHeaders]) {
+      control.addEventListener('input', servers.clearTests);
+    }
+
     read = () => ({
       ...site,
       ...countries,
@@ -305,12 +310,14 @@ function serverRows(form, servers, testOptions, onchange) {
     const enabled = h('input', { type: 'checkbox', checked: server.enabled });
     const answer = h('div', { class: 'answer', role: 'status' });
     const test = h('button', { type: 'button', onclick: () => busy(test, async () => {
-      fill(answer, h('span', { class: 'quiet-text' }, 'Asking the server…'));
+      // Editing any submitted input removes this marker, invalidating both kinds of reply.
+      const pending = h('span', { class: 'quiet-text' }, 'Asking the server…');
+      fill(answer, pending);
       try {
         const { ok, message } = await call('POST', '/api/test-server', { address: address.value, ...testOptions() });
-        fill(answer, icon(ok ? 'ok' : 'error'), h('span', {}, message));
+        if (pending.isConnected) fill(answer, icon(ok ? 'ok' : 'error'), h('span', {}, message));
       } catch (error) {
-        fill(answer, icon('error'), h('span', {}, error.message));
+        if (pending.isConnected) fill(answer, icon('error'), h('span', {}, error.message));
       }
     }) }, 'Test');
     const row = h('div', { class: 'server-row' }, address, h('label', { class: 'check' }, enabled, 'In use'), test,
@@ -320,6 +327,8 @@ function serverRows(form, servers, testOptions, onchange) {
       }), answer);
     row.originalAddress = server.address;
     row.read = () => ({ address: address.value, enabled: enabled.checked });
+    row.clearTest = () => fill(answer);
+    address.addEventListener('input', row.clearTest);
     form.watch(() => `servers[${[...rows.children].indexOf(row)}]`, address, row);
     rows.append(row);
     onchange(rows.children.length);
@@ -332,5 +341,10 @@ function serverRows(form, servers, testOptions, onchange) {
     h('span', { class: 'quiet-text' }, 'HyProxy shares requests between available servers. Each HTTPS server needs a valid certificate trusted by this computer.'),
     rows, h('div', { class: 'buttons' }, addButton));
   form.watch('servers', addButton, element);
-  return { element, originals: () => [...rows.children].map(row => row.originalAddress), read: () => [...rows.children].map(row => row.read()) };
+  return {
+    element,
+    originals: () => [...rows.children].map(row => row.originalAddress),
+    read: () => [...rows.children].map(row => row.read()),
+    clearTests: () => [...rows.children].forEach(row => row.clearTest()),
+  };
 }

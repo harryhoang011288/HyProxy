@@ -27,10 +27,12 @@ public class WindowsSignInTests
     private static Task<TestProxy> StartProxyAsync(TestBackend backend) => TestProxy.StartAsync(TestProxy.Config(
         TestProxy.Site("intranet", backend.Address) with { HealthCheck = new() { Enabled = false } }));
 
-    [Fact]
-    public async Task A_site_with_windows_sign_in_gets_an_explanation_and_is_pointed_out_to_the_administrator()
+    [Theory]
+    [InlineData("Negotiate", "NTLM")]
+    [InlineData("Negotiate, NTLM")]
+    public async Task A_site_with_windows_sign_in_gets_an_explanation_and_is_pointed_out_to_the_administrator(params string[] challenges)
     {
-        await using var backend = await StartAsync("Negotiate", "NTLM");
+        await using var backend = await StartAsync(challenges);
         await using var proxy = await StartProxyAsync(backend);
         using var client = proxy.Client();
         for (var i = 0; i < 2; i++)
@@ -64,6 +66,33 @@ public class WindowsSignInTests
         using var request = new HttpRequestMessage(HttpMethod.Get, proxy.Url(Host)) { Headers = { Authorization = new AuthenticationHeaderValue("Basic", "dTpw") } };
         await client.SendAsync(request, Token);
         Assert.Equal("Basic dTpw", backend.Requests.Last().Headers["Authorization"]);
+    }
+
+    [Theory]
+    [InlineData("Negotiate, Basic realm=\"intranet\"")]
+    [InlineData("Basic realm=\"intranet\", Negotiate")]
+    [InlineData("ntlm, Basic realm=\"intranet\", NEGOTIATE")]
+    public async Task Combined_challenges_keep_basic_regardless_of_order(string challenges)
+    {
+        await using var backend = await StartAsync(challenges);
+        await using var proxy = await StartProxyAsync(backend);
+        using var client = proxy.Client();
+        using var response = await client.GetAsync(proxy.Url(Host), Token);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal("Basic realm=\"intranet\"", Assert.Single(response.Headers.WwwAuthenticate).ToString());
+        Assert.Equal("IIS says no", await response.Content.ReadAsStringAsync(Token));
+    }
+
+    [Fact]
+    public async Task Quoted_commas_and_distinct_schemes_survive_filtering_across_lines()
+    {
+        await using var backend = await StartAsync("Basic realm=\"staff, guests\", NTLM", "Negotiate, Bearer", "NegotiateOther");
+        await using var proxy = await StartProxyAsync(backend);
+        using var client = proxy.Client();
+        using var response = await client.GetAsync(proxy.Url(Host), Token);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal(["Basic realm=\"staff, guests\"", "Bearer", "NegotiateOther"],
+            response.Headers.WwwAuthenticate.Select(challenge => challenge.ToString()));
     }
 
     [Theory]
