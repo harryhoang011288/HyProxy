@@ -59,22 +59,33 @@ internal static partial class BodyInspector
         using var idle = CancellationTokenSource.CreateLinkedTokenSource(aborted);
         try
         {
+            int pending = 0;
             while (true)
             {
                 idle.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
-                var size = Math.Min(buffer.Length, limit + 1 - (int)body.Length);
-                var read = await request.Body.ReadAsync(buffer.AsMemory(0, size), idle.Token);
-                if (read == 0)
-                {
-                    break;
-                }
-
-                if (CheckSize(body.Length + read, budget, maxBody) is { } exceeded)
+                var size = Math.Min(buffer.Length, limit + 1 - (int)body.Length) - pending;
+                var read = await request.Body.ReadAsync(buffer.AsMemory(pending, size), idle.Token);
+                pending += read;
+                if (CheckSize(body.Length + pending, budget, maxBody) is { } exceeded)
                 {
                     return exceeded;
                 }
 
-                Append(body, buffer.AsSpan(0, read), limit, declared);
+                // Combine short initial reads before growing the replay stream. Once it has
+                // storage, give each read the full scratch space again. Flush short bodies at EOF.
+                if (read != 0 && body.Length == 0 && pending < chunk)
+                {
+                    continue;
+                }
+                if (pending > 0)
+                {
+                    Append(body, buffer.AsSpan(0, pending), limit, declared);
+                    pending = 0;
+                }
+                if (read == 0)
+                {
+                    break;
+                }
             }
         }
         finally
