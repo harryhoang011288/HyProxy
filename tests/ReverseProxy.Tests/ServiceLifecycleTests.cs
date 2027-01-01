@@ -114,17 +114,26 @@ public sealed class ServiceLifecycleTests
         Assert.Equal(2, changes);
     }
 
-    private sealed class EventObserver(EventId observed) : ILoggerProvider, ILogger
+    [Fact]
+    public async Task A_failing_event_provider_cannot_interrupt_service_shutdown()
     {
-        public Action? OnEvent { get; set; }
-        public ILogger CreateLogger(string categoryName) => this;
-        public void Dispose() { }
-        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-        public bool IsEnabled(LogLevel logLevel) => true;
-        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? error, Func<TState, Exception?, string> formatter)
-        {
-            if (id == observed) OnEvent?.Invoke();
-        }
+        using var folder = new TestFolder();
+        await File.WriteAllBytesAsync(folder.Paths.Config, ConfigJson.Write(TestProxy.LoopbackConfig()), Token);
+        File.WriteAllText(folder.Paths.TrafficLogs, "temporarily unavailable");
+        using var events = new EventBuffer(TimeProvider.System);
+        var dropped = EventObserver.Failing(AppEvents.TrafficDropped);
+        var stopped = EventObserver.Failing(AppEvents.Stopped);
+        using var loggers = LoggerFactory.Create(logging => logging.AddProvider(events).AddProvider(dropped).AddProvider(stopped));
+        await using var server = new ProxyServer(folder.Paths, events, loggers, TimeProvider.System, StoreLocation.CurrentUser);
+        await server.StartAsync(Token);
+        var row = new TrafficRecord { Time = DateTimeOffset.UtcNow, Client = "127.0.0.1", Result = TrafficResult.Forwarded };
+        for (var i = 0; i < 51_000; i++) server.TrafficLog.Add(row);
+
+        await server.StopAsync(Token).WaitAsync(TimeSpan.FromSeconds(10), Token);
+        Assert.Equal(1, dropped.Count);
+        Assert.Equal(1, stopped.Count);
+        Assert.All(server.Ports, port => Assert.Null(port.Open));
+        Assert.Equal(51_000, server.TrafficLog.Dropped + server.TrafficLog.WriteFailures + server.TrafficLog.Discarded);
     }
 
     [Fact]

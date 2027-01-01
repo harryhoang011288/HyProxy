@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using Microsoft.AspNetCore.Connections;
+using Microsoft.Extensions.Logging;
 using ReverseProxy.Hosting;
 
 namespace ReverseProxy.Tests;
@@ -11,6 +12,33 @@ public class PortListenerTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
     private static readonly IPEndPoint Wildcard = new(IPAddress.Any, 8400);
+
+    [Fact]
+    public async Task A_failing_event_provider_cannot_prevent_a_same_port_rollback_or_the_next_move()
+    {
+        var original = new IPEndPoint(IPAddress.Loopback, 8400);
+        var next = new IPEndPoint(IPAddress.Parse("127.0.0.2"), original.Port);
+        var port = new Port("HTTP");
+        var sockets = new Transport { Busy = next };
+        var unavailable = EventObserver.Failing(AppEvents.PortUnavailable);
+        using var loggers = LoggerFactory.Create(logging => logging.AddProvider(unavailable));
+        await using var listener = new PortListener(port, sockets, loggers.CreateLogger<Port>());
+        port.Set(original);
+        await listener.StartAsync();
+        port.Set(next);
+        await Eventually.TrueAsync(() => unavailable.Count == 1 && port.Problem is not null && Equals(port.Open, original), 3);
+        Assert.Equal(2, sockets.Opened.Count);
+        Assert.True(sockets.Opened[0].Disposed);
+
+        port.Set(original);
+        await Eventually.TrueAsync(() => port.Problem is null, 3);
+        sockets.Busy = null;
+        port.Set(next);
+        await Eventually.TrueAsync(() => Equals(port.Open, next), 3);
+        await listener.UnbindAsync(Token).AsTask().WaitAsync(Timeout, Token);
+        Assert.Equal(3, sockets.Opened.Count);
+        Assert.All(sockets.Opened, socket => Assert.True(socket.Disposed));
+    }
 
     [Fact]
     public async Task A_failed_poll_cannot_stop_listener_moves_or_prevent_cleanup()

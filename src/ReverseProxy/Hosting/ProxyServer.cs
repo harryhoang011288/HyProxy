@@ -110,11 +110,13 @@ public sealed class ProxyServer : IAsyncDisposable
             CheckCancellation();
             _background = Task.WhenAll(Store.WatchAsync(), Certificates.WatchAsync(), RemindOfExpiryAsync(), ReportTrafficLossAsync());
 
-            _log.LogInformation(AppEvents.Started, "ReverseProxy {Version} started. Admin page: http://localhost:{Port}",
-                Version, _admin.Open?.Port ?? Store.Current.Config.Listen.AdminPort);
+            AppEvents.TryWrite(() => _log.LogInformation(AppEvents.Started,
+                "ReverseProxy {Version} started. Admin page: http://localhost:{Port}",
+                Version, _admin.Open?.Port ?? Store.Current.Config.Listen.AdminPort));
             if (!_password.IsSet)
             {
-                _log.LogWarning("The admin page has no password yet. Run \"ReverseProxy.exe set-password\" as an administrator.");
+                AppEvents.TryWrite(() =>
+                    _log.LogWarning("The admin page has no password yet. Run \"ReverseProxy.exe set-password\" as an administrator."));
             }
             running = true;
         }
@@ -159,7 +161,7 @@ public sealed class ProxyServer : IAsyncDisposable
             await Task.WhenAll(_preparation, _background, TrafficLog.StopAsync(cancellationToken));
         }
 
-        _log.LogInformation(AppEvents.Stopped, "ReverseProxy stopped.");
+        AppEvents.TryWrite(() => _log.LogInformation(AppEvents.Stopped, "ReverseProxy stopped."));
     }
 
     public ValueTask DisposeAsync()
@@ -214,7 +216,8 @@ public sealed class ProxyServer : IAsyncDisposable
             var total = TrafficLog.Dropped;
             if (total > reported)
             {
-                _log.LogWarning(AppEvents.TrafficDropped, "The traffic log queue filled. {Count} more records were dropped.", total - reported);
+                AppEvents.TryWrite(() => _log.LogWarning(AppEvents.TrafficDropped,
+                    "The traffic log queue filled. {Count} more records were dropped.", total - reported));
                 reported = total;
             }
         }
@@ -232,7 +235,8 @@ public sealed class ProxyServer : IAsyncDisposable
                 {
                     if (certificate is not null && CertificateExpiry.ExpiresSoon(certificate, _time.GetUtcNow()))
                     {
-                        _log.LogWarning(AppEvents.CertificateExpiring, "The certificate for {Host} expires on {Date:yyyy-MM-dd}.", host, certificate.Certificate.NotAfter);
+                        AppEvents.TryWrite(() => _log.LogWarning(AppEvents.CertificateExpiring,
+                            "The certificate for {Host} expires on {Date:yyyy-MM-dd}.", host, certificate.Certificate.NotAfter));
                     }
                 }
 

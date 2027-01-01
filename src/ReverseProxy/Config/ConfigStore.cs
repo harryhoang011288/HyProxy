@@ -66,7 +66,7 @@ public sealed class ConfigStore : IDisposable
         var lastGood = _file.LastGood();
         MissingFollowerSettings = _sync.IsFollower && lastGood is null;
         _current = lastGood ?? ConfigSnapshot.Create(new ProxyConfig());
-        ConfigLog.TryWrite(() => _log.LogError(AppEvents.ConfigInvalid, "{File} can't be used: {Problem} Running with {Fallback}.", paths.Config, error,
+        AppEvents.TryWrite(() => _log.LogError(AppEvents.ConfigInvalid, "{File} can't be used: {Problem} Running with {Fallback}.", paths.Config, error,
             lastGood is null ? "empty settings" : "the last settings that worked"));
     }
 
@@ -317,7 +317,7 @@ public sealed class ConfigStore : IDisposable
         if (_fileError != error)
         {
             _fileError = error;
-            ConfigLog.TryWrite(() => _log.LogError(AppEvents.ConfigInvalid, "The change to config.json was not applied: {Problem}", error));
+            AppEvents.TryWrite(() => _log.LogError(AppEvents.ConfigInvalid, "The change to config.json was not applied: {Problem}", error));
         }
     }
 

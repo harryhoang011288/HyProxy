@@ -277,7 +277,8 @@ internal sealed class PortListener(Port port, IConnectionListenerFactory sockets
             if (binding.CheckFailure is null)
             {
                 var failure = $"Could not check whether another program shares port {number}. HyProxy will check again.";
-                log.LogWarning(AppEvents.PortCheckFailed, "{Port}: {Problem} {Reason}", port.Name, failure, ex.Message);
+                AppEvents.TryWrite(() => log.LogWarning(AppEvents.PortCheckFailed,
+                    "{Port}: {Problem} {Reason}", port.Name, failure, ex.Message));
                 return binding with { CheckFailure = failure };
             }
             return binding;
@@ -289,11 +290,12 @@ internal sealed class PortListener(Port port, IConnectionListenerFactory sockets
             $"Another program listens on port {number} of {string.Join(" and ", addresses.AsEnumerable())}. Visitors who use that address reach it instead of the proxy.";
         if (binding.CheckFailure is not null)
         {
-            log.LogInformation(AppEvents.PortCheckRecovered, "{Port}: The sharing check for port {Number} is working again.", port.Name, number);
+            AppEvents.TryWrite(() => log.LogInformation(AppEvents.PortCheckRecovered,
+                "{Port}: The sharing check for port {Number} is working again.", port.Name, number));
         }
         if (warning is not null && binding.SharedWarning != warning)
         {
-            log.LogWarning(AppEvents.PortShared, "{Port}: {Problem}", port.Name, warning);
+            AppEvents.TryWrite(() => log.LogWarning(AppEvents.PortShared, "{Port}: {Problem}", port.Name, warning));
         }
         return new(binding.Endpoint, addresses, warning);
 
@@ -315,7 +317,7 @@ internal sealed class PortListener(Port port, IConnectionListenerFactory sockets
         {
             await ReplaceAsync(null);
             port.Problem = null;
-            log.LogInformation(AppEvents.PortOpen, "{Port} is turned off.", port.Name);
+            AppEvents.TryWrite(() => log.LogInformation(AppEvents.PortOpen, "{Port} is turned off.", port.Name));
             return false;
         }
 
@@ -334,18 +336,20 @@ internal sealed class PortListener(Port port, IConnectionListenerFactory sockets
         {
             await OpenAsync(wanted);
             port.Problem = null;
-            log.LogInformation(AppEvents.PortOpen, "{Port} is listening on port {Number}.", port.Name, port.Open!.Port);
+            AppEvents.TryWrite(() => log.LogInformation(AppEvents.PortOpen,
+                "{Port} is listening on port {Number}.", port.Name, port.Open!.Port));
             return false;
         }
         catch (Exception ex) when (ex is IOException or SocketException or AddressInUseException)
         {
             var problem = Explain(ex, wanted);
-            if (port.Problem != problem)
+            var changed = port.Problem != problem;
+            port.Problem = problem;
+            if (changed)
             {
-                log.LogError(AppEvents.PortUnavailable, "{Port}: {Problem}", port.Name, problem);
+                AppEvents.TryWrite(() => log.LogError(AppEvents.PortUnavailable, "{Port}: {Problem}", port.Name, problem));
             }
 
-            port.Problem = problem;
             if (_current.Listener is null)
             {
                 await ReopenAsync(old);

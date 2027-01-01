@@ -54,7 +54,7 @@ internal sealed class AccountApi(AdminPassword password, AdminSessions sessions,
         var summary = SettingsAudit.Describe(action, before, after, changes.Length, waf.Length);
         var name = Name(context);
         audit.Record(name, summary, changes.Length > 0 ? changes : null, waf.Length > 0 ? waf : null);
-        ConfigLog.TryWrite(() => log.LogInformation(AppEvents.SettingsCommitted,
+        AppEvents.TryWrite(() => log.LogInformation(AppEvents.SettingsCommitted,
             "Administrator {Name} completed an action. {Action}.", name, summary));
     }
 
@@ -62,7 +62,7 @@ internal sealed class AccountApi(AdminPassword password, AdminSessions sessions,
     {
         var name = Name(context);
         audit.Record(name, SettingsAudit.Prepared(version));
-        ConfigLog.TryWrite(() => log.LogInformation(AppEvents.SettingsExportPrepared,
+        AppEvents.TryWrite(() => log.LogInformation(AppEvents.SettingsExportPrepared,
             "Administrator {Name} prepared a settings export for version {Version}.", name, version));
     }
 
