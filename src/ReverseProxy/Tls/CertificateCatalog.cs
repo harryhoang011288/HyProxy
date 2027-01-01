@@ -15,7 +15,7 @@ public sealed class CertificateCatalog : IDisposable
     public static readonly TimeSpan RefreshInterval = TimeSpan.FromMinutes(1);
     private const string ServerAuthentication = "1.3.6.1.5.5.7.3.1";
 
-    private readonly StoreLocation _location;
+    private readonly Func<X509Store> _openStore;
     private readonly TimeProvider _time;
     private readonly ILogger _log;
     private readonly Lock _refreshing = new();
@@ -24,8 +24,13 @@ public sealed class CertificateCatalog : IDisposable
     private volatile Snapshot _snapshot = Snapshot.Empty;
 
     public CertificateCatalog(StoreLocation location, TimeProvider time, ILogger<CertificateCatalog> log)
+        : this(() => new X509Store(StoreName.My, location, OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly), time, log)
     {
-        (_location, _time, _log) = (location, time, log);
+    }
+
+    internal CertificateCatalog(Func<X509Store> openStore, TimeProvider time, ILogger<CertificateCatalog> log)
+    {
+        (_openStore, _time, _log) = (openStore, time, log);
         Refresh();
     }
 
@@ -67,13 +72,13 @@ public sealed class CertificateCatalog : IDisposable
             _reportedMissing[host] = now;
         }
 
-        _log.LogWarning(AppEvents.CertificateMissing,
-            "A visitor asked for https://{Host}, but the Windows certificate store has no valid certificate for that name.", host);
+        AppEvents.TryWrite(() => _log.LogWarning(AppEvents.CertificateMissing,
+            "A visitor asked for https://{Host}, but the Windows certificate store has no valid certificate for that name.", host));
     }
 
     public async Task WatchAsync()
     {
-        using var timer = new PeriodicTimer(RefreshInterval);
+        using var timer = new PeriodicTimer(RefreshInterval, _time);
         try
         {
             while (await timer.WaitForNextTickAsync(_stopping.Token))
@@ -96,7 +101,7 @@ public sealed class CertificateCatalog : IDisposable
             var entries = new List<CertificateEntry>();
             try
             {
-                using var store = new X509Store(StoreName.My, _location, OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
+                using var store = _openStore();
                 foreach (var certificate in store.Certificates)
                 {
                     if (known.TryGetValue(certificate.Thumbprint, out var entry))
@@ -119,12 +124,14 @@ public sealed class CertificateCatalog : IDisposable
             catch (CryptographicException ex)
             {
                 // Keep using the certificates that are already loaded.
-                if (StoreError is null)
+                var wasAvailable = StoreError is null;
+                StoreError = ex.Message;
+                if (wasAvailable)
                 {
-                    _log.LogError(AppEvents.CertificateUnusable, "The Windows certificate store can't be read: {Problem}", ex.Message);
+                    AppEvents.TryWrite(() => _log.LogError(AppEvents.CertificateUnusable,
+                        "The Windows certificate store can't be read: {Problem}", StoreError));
                 }
 
-                StoreError = ex.Message;
                 return;
             }
 
@@ -159,7 +166,9 @@ public sealed class CertificateCatalog : IDisposable
         var entry = new CertificateEntry(certificate, NamesOf(certificate), IsTrusted(certificate), context, problem);
         if (problem is not null)
         {
-            _log.LogWarning(AppEvents.CertificateUnusable, "The certificate {Subject} can't be used. {Problem}", certificate.Subject, problem);
+            var subject = certificate.Subject;
+            AppEvents.TryWrite(() => _log.LogWarning(AppEvents.CertificateUnusable,
+                "The certificate {Subject} can't be used. {Problem}", subject, problem));
         }
 
         return entry;

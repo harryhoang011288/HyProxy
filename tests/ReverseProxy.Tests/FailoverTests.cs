@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Net.Sockets;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 using ReverseProxy.Config;
 using ReverseProxy.Hosting;
 using ReverseProxy.Proxying;
@@ -45,11 +46,34 @@ public class FailoverTests
     }
 
     [Fact]
+    public async Task Throwing_health_and_retry_loggers_cannot_prevent_the_first_failover()
+    {
+        await using var backup = await TestBackend.StartAsync("backup");
+        var offline = $"http://127.0.0.1:{TestPorts.Next()}";
+        var site = TestProxy.Site("intranet", offline, backup.Address) with { LoadBalancing = LoadBalancing.FirstAvailable, HealthCheck = NoChecks };
+        var down = EventObserver.Failing(AppEvents.ServerDown);
+        var retry = EventObserver.Failing(default);
+        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig(site), configureLogging: logging => logging
+            .AddProvider(down).AddProvider(retry)
+            .AddFilter<EventObserver>(null, LogLevel.None)
+            .AddFilter<EventObserver>(typeof(ServerHealth).FullName, LogLevel.Information)
+            .AddFilter<EventObserver>(typeof(ServerRetry).FullName, LogLevel.Debug));
+        using var client = proxy.Client();
+
+        Assert.Equal("backup", await client.GetStringAsync(proxy.Url(Host), Token));
+        Assert.Single(backup.Requests);
+        Assert.Equal("down", Servers.StateOf(proxy, offline));
+        Assert.Equal(1, down.Count);
+        Assert.Equal(1, retry.Count);
+    }
+
+    [Fact]
     public async Task The_first_successful_fallback_restores_server_health_once_without_active_checks()
     {
         await using var backend = await TestBackend.StartAsync();
         var site = TestProxy.Site("intranet", backend.Address) with { HealthCheck = NoChecks };
-        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig(site));
+        var up = EventObserver.Failing(AppEvents.ServerUp);
+        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig(site), configureLogging: logging => logging.AddProvider(up));
         using var client = proxy.Client();
         ServerState State() => proxy.Server.Proxy.ServersOf(site.Name)[backend.Address];
 
@@ -77,6 +101,7 @@ public class FailoverTests
             var recovery = Assert.Single(proxy.Server.Events.Latest, item => item.Id == AppEvents.ServerUp.Id);
             Assert.Contains(backend.Address, recovery.Message);
         }
+        Assert.Equal(1, up.Count);
         Assert.Empty(backend.Probes);
     }
 

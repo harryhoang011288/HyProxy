@@ -583,13 +583,13 @@ The proxy writes important events to the Windows *Application* log under the sou
 | 122, 123 | Publisher heartbeat unhealthy, fresh matching heartbeat restored |
 | 124, 125 | Settings synchronization failed, synchronization recovered |
 | 126, 127 | Local recovery copy write failed, latest validated copy written again |
-| 200, 201 | **A server is down**, a server is up again |
+| 200, 201 | **A server is down** or back up. If logging fails, health changes and safe retries continue. Check *Sites* and *Traffic* for the result. |
 | 210 | A site asks for Windows sign-in |
 | 211 | A server address leads back to the proxy itself |
 | 212 | WAF detection or block, limited to 60 events per UTC minute |
 | 300 | A visitor asked for a name without a valid certificate |
 | 301 | **A certificate expires soon** |
-| 302 | A certificate can't be used, for example because its key can't be read |
+| 302 | A certificate can't be used or the Windows certificate store can't be read. If the store is unavailable, HyProxy keeps using valid certificates from the last successful read and checks again every minute, even if logging fails. Check *Certificates* for the store error. |
 | 400, 401, 402 | Sign-in to the admin page, wrong password, password changed |
 | 403 | Named administrator created or removed |
 | 404 | Local administrator audit history cannot be read or written |
