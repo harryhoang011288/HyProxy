@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.Extensions.Logging;
 using ReverseProxy.Hosting;
@@ -86,6 +87,79 @@ public sealed class CertificateTests : IDisposable
         var certificate = _store.Add([], subject: _domain);
         using var catalog = Open();
         Assert.Equal(certificate.Thumbprint, catalog.Find(_domain)?.Certificate.Thumbprint);
+    }
+
+    [Fact]
+    public void A_throwing_provider_cannot_interrupt_startup_or_missing_name_checks()
+    {
+        var unavailable = EventObserver.Failing(AppEvents.CertificateUnusable);
+        var missing = EventObserver.Failing(AppEvents.CertificateMissing);
+        using var loggers = LoggerFactory.Create(logging => logging.AddProvider(unavailable).AddProvider(missing));
+        using var catalog = new CertificateCatalog(() => throw new CryptographicException("unavailable"),
+            TimeProvider.System, loggers.CreateLogger<CertificateCatalog>());
+
+        catalog.Refresh();
+        Assert.Equal("unavailable", catalog.StoreError);
+        Assert.Null(catalog.Find(_domain));
+        catalog.ReportMissing(_domain);
+        catalog.ReportMissing(_domain);
+        Assert.Equal(1, unavailable.Count);
+        Assert.Equal(1, missing.Count);
+    }
+
+    [Fact]
+    public async Task A_throwing_provider_cannot_stop_certificate_refresh_after_a_store_failure()
+    {
+        var clock = new RefreshClock();
+        var failure = new EventObserver(AppEvents.CertificateUnusable);
+        using var loggers = LoggerFactory.Create(logging => logging.AddProvider(failure));
+        var original = _store.Add([_domain], daysAgo: 30);
+        Exception? error = null;
+        X509Store OpenStore() => error is null ? new(StoreName.My, StoreLocation.CurrentUser, OpenFlags.ReadOnly) : throw error;
+        using var catalog = new CertificateCatalog(OpenStore, clock, loggers.CreateLogger<CertificateCatalog>());
+        var first = catalog.Find(_domain);
+        Assert.Equal(original.Thumbprint, first?.Certificate.Thumbprint);
+        var reported = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        failure.OnEvent = () =>
+        {
+            reported.SetResult(catalog.StoreError);
+            throw new InvalidOperationException("Test provider failed.");
+        };
+
+        var watching = catalog.WatchAsync();
+        try
+        {
+            error = new CryptographicException("store offline");
+            clock.Tick();
+            Assert.Equal("store offline", await reported.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+            Assert.Same(first, catalog.Find(_domain));
+            Assert.Equal(1, failure.Count);
+
+            var renewed = _store.Add([_domain]);
+            error = null;
+            clock.Tick();
+            await Eventually.TrueAsync(() => catalog.Find(_domain)?.Certificate.Thumbprint == renewed.Thumbprint);
+            Assert.Null(catalog.StoreError);
+
+            error = new InvalidOperationException("unexpected store error");
+            Assert.Same(error, Assert.Throws<InvalidOperationException>(catalog.Refresh));
+        }
+        finally
+        {
+            catalog.Dispose();
+            await watching.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        }
+    }
+
+    private sealed class RefreshClock : TimeProvider
+    {
+        public Action Tick { get; private set; } = null!;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Tick = () => callback(state);
+            return base.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
     }
 
     [Fact]

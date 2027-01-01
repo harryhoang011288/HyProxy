@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Logging;
+using ReverseProxy.Hosting;
 using Yarp.ReverseProxy.Forwarder;
 using Yarp.ReverseProxy.Model;
 
@@ -65,7 +66,7 @@ internal sealed class ServerRetry(ILogger<ServerRetry> log, ServerHealth health)
                 return;
             }
 
-            log.LogDebug("{Server} failed; trying another server.", server.DestinationId);
+            LogRetry(server.DestinationId);
 
             // Start over with a clean response. YARP also notes the sticky session in Items; forget
             // that too, so the visitor gets a cookie for the server that answers now.
@@ -80,6 +81,9 @@ internal sealed class ServerRetry(ILogger<ServerRetry> log, ServerHealth health)
             proxy.AvailableDestinations = OrAll([.. available.Except(tried)], untried);
         }
     }
+
+    private void LogRetry(string server) =>
+        AppEvents.TryWrite(() => log.LogDebug("{Server} failed; trying another server.", server));
 
     private static IReadOnlyList<DestinationState> OrAll(DestinationState[] preferred, IReadOnlyList<DestinationState> all) =>
         preferred.Length > 0 ? preferred : all;

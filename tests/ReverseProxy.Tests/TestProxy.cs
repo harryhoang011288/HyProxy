@@ -17,11 +17,15 @@ internal sealed class TestProxy : IAsyncDisposable
     private readonly DirectoryInfo _folder;
     private bool _stopped;
 
-    private TestProxy(DirectoryInfo folder, TimeProvider time)
+    private TestProxy(DirectoryInfo folder, TimeProvider time, Action<ILoggingBuilder>? configureLogging)
     {
         _folder = folder;
         var events = new EventBuffer(time);
-        _loggers = LoggerFactory.Create(logging => logging.AddProvider(events).SetMinimumLevel(LogLevel.Warning).AddFilter("ReverseProxy", LogLevel.Information));
+        _loggers = LoggerFactory.Create(logging =>
+        {
+            logging.AddProvider(events).SetMinimumLevel(LogLevel.Warning).AddFilter("ReverseProxy", LogLevel.Information);
+            configureLogging?.Invoke(logging);
+        });
         Server = new ProxyServer(new AppPaths(folder.FullName), events, _loggers, time, StoreLocation.CurrentUser);
     }
 
@@ -53,13 +57,14 @@ internal sealed class TestProxy : IAsyncDisposable
         HealthCheck = new HealthCheckSettings { IntervalSeconds = 2 },
     };
 
-    public static async Task<TestProxy> StartAsync(ProxyConfig config, TimeProvider? time = null, Action<DirectoryInfo>? prepare = null)
+    public static async Task<TestProxy> StartAsync(ProxyConfig config, TimeProvider? time = null, Action<DirectoryInfo>? prepare = null,
+        Action<ILoggingBuilder>? configureLogging = null)
     {
         var folder = Directory.CreateTempSubdirectory("proxytest-");
         await File.WriteAllBytesAsync(Path.Combine(folder.FullName, "config.json"), ConfigJson.Write(config));
         new AdminPassword(new AppPaths(folder.FullName)).Set(Password);
         prepare?.Invoke(folder);
-        var proxy = new TestProxy(folder, time ?? TimeProvider.System);
+        var proxy = new TestProxy(folder, time ?? TimeProvider.System, configureLogging);
         await proxy.Server.StartAsync(CancellationToken.None);
         return proxy;
     }

@@ -166,19 +166,23 @@ internal sealed class ServerHealth(IDestinationHealthUpdater updater, ILogger<Se
             record.LastRecovery = Interlocked.Increment(ref _version);
         }
         record.Problem = problem;
-        if (wasDown == (problem is not null))
+        if (wasDown != (problem is not null))
         {
-            return;
+            LogTransition(cluster.ClusterId, server.DestinationId, problem);
         }
+    }
 
+    private void LogTransition(string site, string server, string? problem)
+    {
         if (problem is not null)
         {
-            log.LogWarning(AppEvents.ServerDown, "Server {Server} of site {Site} is down. {Problem}.",
-                server.DestinationId, cluster.ClusterId, problem);
+            AppEvents.TryWrite(() => log.LogWarning(AppEvents.ServerDown,
+                "Server {Server} of site {Site} is down. {Problem}.", server, site, problem));
         }
         else
         {
-            log.LogInformation(AppEvents.ServerUp, "Server {Server} of site {Site} is up again.", server.DestinationId, cluster.ClusterId);
+            AppEvents.TryWrite(() => log.LogInformation(AppEvents.ServerUp,
+                "Server {Server} of site {Site} is up again.", server, site));
         }
     }
 
