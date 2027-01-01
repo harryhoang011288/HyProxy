@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Http.Extensions;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Logging;
 using Pondhawk.Waf;
+using Pondhawk.Waf.Collections;
 using Pondhawk.Waf.CoreRuleSet;
 using Pondhawk.Waf.Rules;
 using Pondhawk.Waf.Text;
@@ -46,7 +47,39 @@ internal static class CoreRules
             SecResponseBodyAccess Off
             SecArgumentsLimit {MaxFields}
             """);
-        return builder.Build();
+        var engine = builder.Build();
+        PrepareLookups(engine.Rules);
+        return engine;
+    }
+
+    // Pondhawk's MapCollection folds literal lookup keys on every FindString and emits the
+    // original stored key. Fold only these fixed selectors before sharing the engine. Counts
+    // can emit the selector itself as the match name, so their spelling must stay intact.
+    internal static void PrepareLookups(IReadOnlyList<Rule> rules)
+    {
+        foreach (var root in rules)
+        {
+            for (var rule = root; rule is not null; rule = rule.Chain)
+            {
+                var variables = rule.Variables;
+                for (var i = 0; i < variables.Count; i++)
+                {
+                    var selector = variables[i];
+                    if (selector.Variable is not (Variable.Tx or Variable.RequestHeaders)
+                        || selector.IsCount || selector.KeyRegex is not null)
+                    {
+                        continue;
+                    }
+
+                    var key = ByteString.ToLowerAscii(selector.KeyString);
+                    if (key == selector.KeyString) continue;
+
+                    var lookup = new RuleVariable(selector.Variable, key, null, false);
+                    lookup.Exceptions.AddRange(selector.Exceptions);
+                    variables[i] = lookup;
+                }
+            }
+        }
     }
 
     internal static bool Required(ProxyConfig config) => config.Sites.Any(site =>

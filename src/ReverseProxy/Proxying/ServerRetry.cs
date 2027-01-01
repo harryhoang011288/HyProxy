@@ -15,12 +15,12 @@ internal sealed class ServerRetry(ILogger<ServerRetry> log, ServerHealth health)
     /// <summary>
     /// If a server can't be reached, sends the request to another one. The visitor only notices a short delay.
     /// </summary>
-    public async Task TryServersAsync(HttpContext context, RequestDelegate next)
+    public Task TryServersAsync(HttpContext context, RequestDelegate next)
     {
         if (WindowsSignIn.IsScheme(context.Request.Headers.Authorization))
         {
             WindowsSignIn.Refuse(context);
-            return;
+            return Task.CompletedTask;
         }
 
         if (!ChangesNothing(context.Request.Method) && !HasBody(context))
@@ -31,15 +31,19 @@ internal sealed class ServerRetry(ILogger<ServerRetry> log, ServerHealth health)
         }
 
         var note = RequestNote.Of(context);
-        var candidates = note.Candidates;
-        if (candidates.Count <= 1)
+        if (note.Candidates.Count <= 1)
         {
             // No second choice. Skip the collections needed to reset affinity and exclude previous attempts.
             note.HealthVersion = health.Version;
-            await next(context);
-            return;
+            return next(context);
         }
 
+        return TryAlternativesAsync(context, next, note);
+    }
+
+    private async Task TryAlternativesAsync(HttpContext context, RequestDelegate next, RequestNote note)
+    {
+        var candidates = note.Candidates;
         var proxy = context.GetReverseProxyFeature();
         var available = proxy.AvailableDestinations;
         var itemsBefore = context.Items.Keys.ToArray();

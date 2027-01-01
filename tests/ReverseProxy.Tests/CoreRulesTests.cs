@@ -1,6 +1,7 @@
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Pondhawk.Waf;
 using ReverseProxy.Waf;
 
 namespace ReverseProxy.Tests;
@@ -27,6 +28,46 @@ public class CoreRulesTests
         var scores = new Dictionary<string, int>();
         await CoreRules.EvaluateAsync(context, fields, scores.Add);
         return scores;
+    }
+
+    [Fact]
+    public void Prepared_lookups_preserve_original_names_order_chain_and_exceptions()
+    {
+        const string rules = """
+            SecRule REQUEST_HEADERS:X-Tag "@streq blue" "id:1,phase:1,pass,chain"
+            SecRule TX:FiXeD "@streq yes" "t:none"
+            SecRule REQUEST_HEADERS:X-Tag|!REQUEST_HEADERS:x-tag "@streq blue" "id:2,phase:1,pass"
+            SecRule &REQUEST_HEADERS:X-Tag "@eq 2" "id:3,phase:1,pass"
+            SecRule REQUEST_HEADERS:/^X-Tag$/ "@streq blue" "id:4,phase:1,pass"
+            SecRule ARGS:Tag "@streq blue" "id:5,phase:1,pass"
+            """;
+        var original = WafEngine.FromDirectives(rules);
+        var prepared = WafEngine.FromDirectives(rules);
+        var untouched = prepared.Rules.Skip(2).Select(rule => rule.Variables.Single()).ToArray();
+        CoreRules.PrepareLookups(prepared.Rules);
+
+        Assert.Equal("x-tag", prepared.Rules[0].Variables.Single().KeyString);
+        Assert.Equal("fixed", prepared.Rules[0].Chain!.Variables.Single().KeyString);
+        Assert.Equal(untouched, prepared.Rules.Skip(2).Select(rule => rule.Variables.Single()));
+        var matches = Inspect(prepared);
+        Assert.Equal(Inspect(original), matches);
+        Assert.Contains((1, "x-TaG", "blue"), matches);
+        Assert.Contains((1, "X-tAG", "blue"), matches);
+        Assert.Contains((1, "FiXed", "yes"), matches);
+        Assert.DoesNotContain(matches, m => m.Id == 2);
+        Assert.Contains((3, "X-Tag", "2"), matches);
+
+        static (int Id, string Key, string Value)[] Inspect(WafEngine engine)
+        {
+            using var tx = engine.NewTransaction();
+            tx.ProcessUri("/books?Tag=blue", "GET", "HTTP/1.1");
+            tx.AddRequestHeader("x-TaG", "blue");
+            tx.AddRequestHeader("X-tAG", "blue");
+            tx.Variables.Tx.Set("FiXed", "yes");
+            tx.ProcessRequestHeaders();
+            return tx.MatchedRules.SelectMany(rule => rule.Matches.Select(m =>
+                (rule.Rule.Id, m.Match.Key, m.Match.Value))).ToArray();
+        }
     }
 
     [Theory]

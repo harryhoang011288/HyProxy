@@ -1,4 +1,5 @@
 using System.Buffers.Text;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
@@ -13,6 +14,12 @@ internal static partial class BodyInspector
     private const int MaxName = 256;
     private const int MaxDepth = 32;
     private static readonly UTF8Encoding Utf8 = new(false, true);
+
+    [InlineArray(MaxDepth)]
+    private struct JsonNames
+    {
+        private string _first;
+    }
 
     private static async ValueTask<BodyInspection> ParseAsync(HttpRequest request, MemoryStream body, CancellationToken aborted)
     {
@@ -82,7 +89,7 @@ internal static partial class BodyInspector
 
         var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { MaxDepth = MaxDepth + 1 });
         var fields = new List<KeyValuePair<string, string>>();
-        var names = new string[MaxDepth];
+        JsonNames names = default;
         var name = "";
         var properties = 0;
         while (reader.Read())
