@@ -91,7 +91,7 @@ export function remember(part) {
 }
 
 /**
- * Changes the settings. They take effect at once.
+ * Saves settings. Live status confirms when the corresponding routes are ready.
  * @param change Gets a copy of the settings and edits it.
  * @param isSame From remember(). If somebody else has changed the same part in the meantime, nothing is saved.
  */

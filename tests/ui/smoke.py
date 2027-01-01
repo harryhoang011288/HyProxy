@@ -13,6 +13,8 @@ from urllib.request import urlopen, Request
 
 from playwright.sync_api import sync_playwright, expect
 
+from events_check import check_events
+
 
 def ports():
     with socket.socket() as first, socket.socket() as second:
@@ -909,6 +911,38 @@ def check_country_groups(page, settings):
     assert saved() == {**copied, "rules": [{**office, "sites": ["Intranet", "Other"]}, shared]}
 
 
+def check_route_save(page):
+    """Save a real edit while controlling only the reported publication progress."""
+    mode = "retrying"
+    endpoint = "**/api/live?*"
+
+    def live(route):
+        response = route.fetch()
+        data = response.json()
+        if mode != "ready":
+            data["routes"].update(state=mode, appliedRevision="previous", pendingMilliseconds=2100)
+            data["notices"].append(dict(level="warning", text="Routes unavailable.", page="settings", section="routes"))
+        route.fulfill(response=response, json=data)
+
+    page.route(endpoint, live)
+    try:
+        page.get_by_role("button", name="Save", exact=True).click()
+        expect(page.get_by_role("dialog")).to_have_count(0)
+        toast = page.locator(".toast")
+        expect(toast).to_have_text("Settings saved. Retrying route update.")
+        page.get_by_role("link", name="View route status").click()
+        expect(page.get_by_role("heading", name="Route status")).to_be_focused()
+        for mode, message in [("pending", "Applying routes…"), ("failed", "Route update failed. Check Settings."),
+                              ("ready", "Routes ready.")]:
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+            expect(toast).to_have_text("Settings saved. " + message)
+        expect(page.get_by_role("link", name="View route status")).to_have_count(0)
+    finally:
+        page.unroute(endpoint, live)
+    page.get_by_role("navigation").get_by_role("link", name="Sites").click()
+    expect(page.get_by_role("button", name="Edit Intranet")).to_be_visible()
+
+
 def check_dashboard(page):
     period = page.get_by_role("group", name="Chart period")
     expect(period.get_by_role("radio", name="10 minutes")).to_be_checked()
@@ -1101,8 +1135,8 @@ def exercise(folder, chromium=None):
                 "address": "http://127.0.0.1:1", "hosts": ["intranet.example"], "sendOriginalHost": True,
                 "path": "/status", "requireSuccess": True, "requestHeaders": {"X-Region": "East"},
             }
-            page.get_by_role("button", name="Save", exact=True).click()
-            expect(page.get_by_role("dialog")).to_have_count(0)
+            check_route_save(page)
+            check_events(page)
             page.reload()
             expect(page.get_by_text("60 requests per minute", exact=False)).to_be_visible()
             expect(legacy_warning).to_have_count(0)

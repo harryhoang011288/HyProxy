@@ -115,7 +115,6 @@ function addressForm() {
       form.clear();
       saving(button, () => save(config => config.allowedClients.push(input.value))).then(() => {
         input.value = '';
-        toast('Saved. The change is already in effect.');
       }, error => form.showError(error));
     },
   },

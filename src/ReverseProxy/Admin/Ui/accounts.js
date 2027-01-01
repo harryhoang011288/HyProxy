@@ -49,6 +49,7 @@ function add(refresh) {
     }
     await call('POST', '/api/accounts', { name: name.value, password: password.value });
     await refresh();
+    toast('Administrator added.');
   }, () => '');
 }
 
