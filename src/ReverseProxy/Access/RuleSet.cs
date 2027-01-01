@@ -7,43 +7,72 @@ namespace ReverseProxy.Access;
 public sealed class RuleSet
 {
     private readonly Rule[] _rules;
+    private readonly HashSet<string>? _serverSites;
+    private readonly bool _serverRulesForAllSites;
 
     public RuleSet(IEnumerable<RuleConfig> rules)
     {
         _rules = [.. rules.Where(rule => rule.Enabled).Select(rule => new Rule(rule))];
-        DependsOnServer = _rules.Any(rule => rule.Servers is not null);
+        // Scope only the decision to enumerate servers. Always evaluate the original ordered rules.
+        foreach (var rule in _rules)
+        {
+            if (rule.Servers is null) continue;
+            if (rule.Sites is null)
+            {
+                _serverRulesForAllSites = true;
+                _serverSites = null;
+                break;
+            }
+            _serverSites ??= new(StringComparer.OrdinalIgnoreCase);
+            _serverSites.UnionWith(rule.Sites);
+        }
     }
 
     /// <summary>False when no rule mentions a server, so one check covers all servers of a site.</summary>
-    public bool DependsOnServer { get; }
+    public bool DependsOnServer => _serverRulesForAllSites || _serverSites is not null;
 
     /// <summary>Filter eligible servers before health and balancing. The preview uses addresses in place of YARP objects.</summary>
     internal (RuleResult Result, IReadOnlyList<T> Allowed) CheckServers<T>(
         IPAddress client, string site, RequestPath path, IReadOnlyList<T> servers, Func<T, string> address)
     {
-        if (!DependsOnServer || servers.Count == 0)
+        if ((!_serverRulesForAllSites && _serverSites?.Contains(site) != true) || servers.Count == 0)
         {
             return (Check(client, site, path, ""), servers);
         }
 
-        var allowed = new List<T>();
+        // Only mixed decisions need a new list. Preserve the original order for retries.
+        List<T>? allowed = null;
         RuleResult? firstAllowed = null;
         RuleResult? firstBlocked = null;
-        foreach (var server in servers)
+        for (var i = 0; i < servers.Count; i++)
         {
+            var server = servers[i];
             var result = Check(client, site, path, address(server));
             if (result.Allowed)
             {
                 firstAllowed ??= result;
-                allowed.Add(server);
+                if (firstBlocked.HasValue)
+                {
+                    (allowed ??= new List<T>()).Add(server);
+                }
             }
-            else
+            else if (!firstBlocked.HasValue)
             {
-                firstBlocked ??= result;
+                firstBlocked = result;
+                if (i > 0)
+                {
+                    allowed = new List<T>(servers.Count - 1);
+                    for (var previous = 0; previous < i; previous++)
+                    {
+                        allowed.Add(servers[previous]);
+                    }
+                }
             }
         }
 
-        return (firstAllowed ?? firstBlocked!.Value, allowed);
+        return firstAllowed is { } decision
+            ? (decision, allowed ?? servers)
+            : (firstBlocked!.Value, Array.Empty<T>());
     }
 
     /// <summary>May this client reach this path of the site on this particular server?</summary>
@@ -63,16 +92,16 @@ public sealed class RuleSet
     private sealed class Rule(RuleConfig config)
     {
         private readonly AddressList? _clients = config.Clients.Count > 0 ? AddressList.Parse(config.Clients) : null;
-        private readonly HashSet<string>? _sites = SetOrNull(config.Sites);
         private readonly PathPattern[]? _paths = config.Paths.Count > 0 ? [.. config.Paths.Select(path => new PathPattern(path))] : null;
 
         public string Name { get; } = config.Name;
         public RuleAction Action { get; } = config.Action;
+        public HashSet<string>? Sites { get; } = SetOrNull(config.Sites);
         public HashSet<string>? Servers { get; } = SetOrNull(config.Servers);
 
         public bool Matches(IPAddress client, string site, RequestPath path, string server) =>
             _clients?.Contains(client) != false
-            && _sites?.Contains(site) != false
+            && Sites?.Contains(site) != false
             && Servers?.Contains(server) != false
             && (_paths is null || MatchesPath(path));
 

@@ -303,8 +303,17 @@ internal sealed partial class ProxyPipeline(ConfigStore store, TrafficMonitor mo
         note.Candidates = allowed;
         if (allowed.Count != proxy.AllDestinations.Count)
         {
-            DestinationState[] healthy = [.. proxy.AvailableDestinations.Where(allowed.Contains)];
-            proxy.AvailableDestinations = healthy.Length > 0 ? healthy : allowed;
+            // When health checks kept the original sequence, the rule filter already did the intersection.
+            var available = proxy.AvailableDestinations;
+            if (ReferenceEquals(available, proxy.AllDestinations) || available.SequenceEqual(proxy.AllDestinations))
+            {
+                proxy.AvailableDestinations = allowed;
+            }
+            else
+            {
+                DestinationState[] healthy = [.. available.Where(allowed.Contains)];
+                proxy.AvailableDestinations = healthy.Length > 0 ? healthy : allowed;
+            }
         }
 
         return next(context);

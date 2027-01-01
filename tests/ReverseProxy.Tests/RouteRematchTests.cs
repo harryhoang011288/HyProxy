@@ -163,6 +163,49 @@ public sealed class RouteRematchTests : IAsyncDisposable
         }
     }
 
+    [Fact]
+    public async Task A_partial_rule_keeps_healthy_order_and_only_allowed_retry_candidates()
+    {
+        var site = TestProxy.Site("portal", "http://127.0.0.1:8080", "http://127.0.0.1:8081", "http://127.0.0.1:8082");
+        var first = new DestinationState(site.Servers[0].Address);
+        var blocked = new DestinationState(site.Servers[1].Address);
+        var last = new DestinationState(site.Servers[2].Address);
+        var snapshot = _store.Current;
+        var config = snapshot.Config with
+        {
+            Sites = [site],
+            Rules = [new() { Name = "Maintenance", Servers = [blocked.DestinationId] }],
+        };
+        Assert.Empty(_store.Save(config, snapshot.Version).Problems);
+
+        await CheckAsync([first, blocked, last], [first, last], reuseCandidates: true);
+        await CheckAsync([last, blocked, first], [last, first]);
+        await CheckAsync([blocked, last], [last]);
+        await CheckAsync([blocked], [first, last]); // No eligible healthy server, fall back within the rule.
+
+        async Task CheckAsync(DestinationState[] available, DestinationState[] expected, bool reuseCandidates = false)
+        {
+            var note = new RequestNote(_store.Current) { Site = site.Name, Settings = site, Path = new("/submit", "/submit") };
+            var proxy = new ReverseProxyFeature { AllDestinations = [first, blocked, last], AvailableDestinations = available };
+            _context.Features.Set(note);
+            _context.Features.Set<IReverseProxyFeature>(proxy);
+            var dispatched = false;
+            await _pipeline.CheckRulesAsync(_context, _ =>
+            {
+                dispatched = true;
+                return Task.CompletedTask;
+            });
+            Assert.True(dispatched);
+            Assert.Collection(note.Candidates, item => Assert.Same(first, item), item => Assert.Same(last, item));
+            Assert.Equal(expected.Length, proxy.AvailableDestinations.Count);
+            for (var i = 0; i < expected.Length; i++)
+            {
+                Assert.Same(expected[i], proxy.AvailableDestinations[i]);
+            }
+            if (reuseCandidates) Assert.Same(note.Candidates, proxy.AvailableDestinations);
+        }
+    }
+
     private Task ApplyAddressCheckAsync() => _pipeline.RecordAsync(_context, request =>
         _pipeline.CheckAddressAsync(request, _ => throw new InvalidOperationException("Unpublished route used.")));
 
