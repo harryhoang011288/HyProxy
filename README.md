@@ -257,7 +257,7 @@ If visitors reach the proxy through a firewall or router that replaces their add
 **Trusted countries** can apply to one site or to every site. Both checks are off by default.
 
 - For one website, open *Sites → Edit → Trusted countries*. This list applies to all host names and paths that route to that site.
-- For every website, open *Access → Advanced settings*. With both checks enabled, a country must appear on both lists. For example, if the global list contains Canada and the US and the payroll site allows only Canada, US visitors cannot reach payroll.
+- For every website, open *Access → Trusted countries*. With both checks enabled, a country must appear on both lists. For example, if the global list contains Canada and the US and the payroll site allows only Canada, US visitors cannot reach payroll.
 
 Turn on *Only allow trusted countries*, search by name or two-letter code, select at least one country and choose *Save*. Turning a check off keeps its selection. For independent lists on different websites, leave the global check off and set each site's list separately.
 
@@ -450,7 +450,7 @@ With approval, run the second command elevated without `-WhatIf`. Confirm each c
 
 ## Managing the proxy
 
-The HyProxy dashboard follows your system's light or dark appearance. On narrow screens, use the menu button beside the HyProxy icon to open the page list.
+The HyProxy dashboard follows your system's light or dark appearance. On narrow screens, use the menu button beside the HyProxy icon to open the page list. Press Escape inside the list to return to the menu button. Choosing a page moves keyboard focus to its heading. In *Settings*, choose a section under *Jump to* and select *Go*. Browser Back moves between sections without clearing drafts on that page.
 
 Sign-out clears this tab immediately. If the server is unreachable, server-side revocation may have to wait for expiry. Sessions expire after one hour without operator activity and after 12 hours in all cases. Automatic refreshes alone do not extend a session. Five consecutive failed sign-in or current-password checks for one account trigger a one-minute wait for that account. A successful check or 15 minutes without a failure clears its count. Each proxy also limits total password checks across all accounts to 30 in a rolling minute.
 
@@ -633,7 +633,7 @@ A successful comparison returns JSON and exits 0. Exit 1 indicates drift, an exc
 
 ## Verify and update the country database
 
-*Settings → Country database* shows the running source, build date, age and SHA-256. *Access → Advanced settings* shows the date, age and a short fingerprint. To update without rebuilding the executable, obtain the combined IPv4 and IPv6 `user-country.mmdb` from [ip-location-db](https://github.com/sapics/ip-location-db#country) and the [expected SHA-256](https://github.com/sapics/ip-location-db/releases/download/checksum/user-country.mmdb.sha256) from a trusted source. Use the expected digest supplied for this release. Computing a hash from the downloaded file alone cannot establish its origin.
+*Settings → Country database* shows the running source, build date, age and SHA-256. *Access → Trusted countries* shows the date, age and a short fingerprint. To update without rebuilding the executable, obtain the combined IPv4 and IPv6 `user-country.mmdb` from [ip-location-db](https://github.com/sapics/ip-location-db#country) and the [expected SHA-256](https://github.com/sapics/ip-location-db/releases/download/checksum/user-country.mmdb.sha256) from a trusted source. Use the expected digest supplied for this release. Computing a hash from the downloaded file alone cannot establish its origin.
 
 From an administrator console in the installation folder, run the following commands. If the service uses a custom data folder, supply the same `--data <folder>` on every command.
 

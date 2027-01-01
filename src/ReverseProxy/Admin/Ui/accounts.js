@@ -78,7 +78,7 @@ function history({ items, problem }) {
   return h('section', {}, h('h2', {}, 'Audit history'),
     h('p', { class: 'quiet-text' }, 'The last 200 actions on the admin page, including earlier sessions.'),
     problem && h('p', { role: 'alert' }, problem),
-    h('div', { class: 'table' }, h('table', {},
+    h('div', { class: 'table audit-log' }, h('table', {},
       h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, 'Account'), h('th', {}, 'Action'))),
       h('tbody', {}, items.map(item => h('tr', {},
         h('td', {}, formatTime(new Date(item.time))),

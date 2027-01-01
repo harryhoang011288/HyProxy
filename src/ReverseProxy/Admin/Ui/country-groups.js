@@ -33,7 +33,7 @@ export function countryGroupsPanel() {
     fill(element,
       h('header', {}, h('h2', {}, 'Country groups'),
         !follower && h('button', { type: 'button', onclick: event => edit(event.currentTarget) }, 'Add country group')),
-      h('p', { class: 'quiet-text' }, 'Reuse a list of countries in Advanced settings or on individual sites. Editing a group updates every list that uses it.'),
+      h('p', { class: 'quiet-text' }, 'Reuse a list of countries in Trusted countries or on individual sites. Editing a group updates every list that uses it.'),
       groups.length > 0 && h('div', { class: 'country-groups' }, groups.map(group => {
         const usedBy = usage.get(group);
         return h('div', {},

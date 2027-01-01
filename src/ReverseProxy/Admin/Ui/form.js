@@ -4,6 +4,22 @@ import { state } from './state.js';
 
 let ids = 0;
 
+// A field can have a hint, page-specific guidance and several errors at once.
+function describe(control, id, present) {
+  const references = new Set(control.getAttribute('aria-describedby')?.match(/\S+/g));
+  if (present) references.add(id);
+  else references.delete(id);
+  if (references.size) control.setAttribute('aria-describedby', [...references].join(' '));
+  else control.removeAttribute('aria-describedby');
+}
+
+function fieldHint(control, hint) {
+  if (!hint) return null;
+  const id = `${control.id}-hint`;
+  describe(control, id, true);
+  return h('span', { class: 'hint', id }, hint);
+}
+
 /** Keeps track of fields, so that each problem the proxy reports can be shown where it belongs. */
 export class Form {
   #fields = [];
@@ -32,22 +48,25 @@ export class Form {
 
   /** @param name The field's name in the settings, such as "hosts", or a function for names that change. */
   field(name, label, control, hint) {
-    control.id = `field-${++ids}`;
-    const field = h('div', { class: 'field' }, h('label', { for: control.id }, label), control, hint && h('span', { class: 'hint' }, hint));
+    control.id ||= `field-${++ids}`;
+    const field = h('div', { class: 'field' }, h('label', { for: control.id }, label), control, fieldHint(control, hint));
     this.watch(name, control, field);
     return field;
   }
 
   check(name, label, checked, hint) {
-    const control = h('input', { type: 'checkbox', checked });
-    const field = h('label', { class: 'check' }, control, h('span', {}, label, hint && h('span', { class: 'hint' }, hint)));
+    const id = `field-${++ids}`;
+    const control = h('input', { type: 'checkbox', id, checked, 'aria-labelledby': id + '-label' });
+    const field = h('label', { class: 'check' }, control,
+      h('span', {}, h('span', { id: id + '-label' }, label), fieldHint(control, hint)));
     this.watch(name, control, field);
     return { field, control };
   }
 
   /** Shows problems with this control inside the given element, until something is typed or chosen there. */
   watch(name, control, place) {
-    const field = { name: typeof name === 'function' ? name : () => name, control, place };
+    control.id ||= `field-${++ids}`;
+    const field = { name: typeof name === 'function' ? name : () => name, control, place, errors: [] };
     this.#fields.push(field);
     control.addEventListener('input', () => clearField(field));
   }
@@ -69,8 +88,14 @@ export class Form {
       }
 
       target.control.setAttribute('aria-invalid', 'true');
-      target.place.append(problem(message));
-      target.control.closest('details')?.setAttribute('open', '');
+      const error = problem(message);
+      error.id = `${target.control.id}-error-${target.errors.length}`;
+      target.errors.push(error);
+      target.place.append(error);
+      describe(target.control, error.id, true);
+      for (let group = target.control.closest('details'); group; group = group.parentElement?.closest('details')) {
+        group.open = true;
+      }
       first ??= target.control;
     }
 
@@ -88,9 +113,13 @@ export class Form {
   }
 }
 
-function clearField({ control, place }) {
+function clearField({ control, errors }) {
   control.removeAttribute('aria-invalid');
-  place.querySelectorAll(':scope > .problem').forEach(old => old.remove());
+  for (const error of errors) {
+    describe(control, error.id, false);
+    error.remove();
+  }
+  errors.length = 0;
 }
 
 function problem(message) {
