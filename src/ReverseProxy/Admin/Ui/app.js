@@ -1,7 +1,7 @@
 // The frame around all pages: signing in, the menu, notices, and asking the proxy for news every two seconds.
-import { h, fill, icon, drawWhenChanged } from './dom.js';
+import { h, fill, icon, drawWhenChanged, formatTime } from './dom.js';
 import { ask as confirmChange, busy, Form, toast, updateEditorRole } from './form.js';
-import { ApiError, call, currentName, isSignedIn, noteActivity, onSignedOut, revokeSession, sessionSignal, useKey } from './api.js';
+import { ApiError, call, currentName, isSignedIn, noteActivity, onSignedOut, readTimeout, revokeSession, sessionSignal, useKey } from './api.js';
 import { forget, onSaved, refresh, state } from './state.js';
 import * as access from './access.js';
 import * as accounts from './accounts.js';
@@ -16,6 +16,7 @@ const system = { settings, accounts, events };
 const pages = { ...proxy, ...system };
 const interval = 2000;
 
+const freshness = h('div', { class: 'freshness', role: 'status', 'aria-atomic': 'true' });
 const main = h('main');
 const notices = h('ul', { class: 'notices' });
 const follower = h('div', { class: 'follower', hidden: true, role: 'status' },
@@ -37,6 +38,44 @@ const menu = h('nav', { id: 'pages', 'aria-label': 'Pages', onclick: event => {
 } });
 const version = h('span');
 let updatePage = () => {};
+let page;
+let lastUpdate;
+let stale = false;
+let expiry;
+let clearRecovery;
+
+function resetUpdates() {
+  page?.abort();
+  clearTimeout(expiry);
+  clearTimeout(clearRecovery);
+  lastUpdate = undefined;
+  stale = false;
+  freshness.textContent = '';
+}
+
+function warnStale(message = 'Live updates are delayed.') {
+  if (stale) return;
+  stale = true;
+  clearTimeout(clearRecovery);
+  const when = lastUpdate ? ' Last updated ' + formatTime(lastUpdate) + '.' : '';
+  fill(freshness, icon('warning'), h('span', {}, message + when + ' Trying again…'));
+}
+
+function checkAge() {
+  if (!document.hidden && lastUpdate && Date.now() - lastUpdate >= readTimeout) warnStale();
+}
+
+function markCurrent() {
+  lastUpdate = new Date();
+  clearTimeout(expiry);
+  expiry = setTimeout(checkAge, readTimeout);
+  if (stale) {
+    stale = false;
+    freshness.textContent = 'Live updates resumed.';
+    clearRecovery = setTimeout(() => { freshness.textContent = ''; }, 4000);
+  }
+}
+
 let timer;
 let asking = false;
 let askAgain = false;
@@ -102,8 +141,13 @@ function showPage(navigated = false) {
     return;
   }
   const content = h('div', { class: 'page' });
-  updatePage = pages[name].open(content);
-  fill(main, follower, notices, content);
+  page?.abort();
+  page = new AbortController();
+  updatePage = pages[name].open(content, page.signal);
+  // Keep the live region mounted. Page navigation cannot confirm a fresh reading.
+  const previous = main.querySelector('.page');
+  if (previous) previous.replaceWith(content);
+  else fill(main, freshness, follower, notices, content);
   drawNotices([]);
   update();
   if (name === 'settings' && settings.focusSection(section)) return;
@@ -122,6 +166,7 @@ const adminPort = () => state.live.ports.find(port => port.name === 'Admin page'
 
 /** The browser keeps the sign-in for each port separately, so it can't simply go there. */
 function showNewPort(port) {
+  resetUpdates();
   forget();
   const address = `${location.protocol}//${location.hostname}:${port}/`;
   document.body.replaceChildren(h('div', { class: 'sign-in' }, h('section', {},
@@ -166,15 +211,16 @@ async function ask() {
       // The old port was closed before this page could ask where the new one is.
       showNewPort(state.config.listen.adminPort);
     } else if (isSignedIn()) {
-      drawNotices([{ level: 'error', text: `${error.message} Trying again…`, page: '' }]);
-      if (first) {
-        fill(document.body, h('div', { class: 'sign-in' }, notices));
+      if (first && !freshness.isConnected) {
+        fill(document.body, h('div', { class: 'sign-in' }, freshness));
       }
+      warnStale(error.message);
     }
 
     return;
   }
 
+  markCurrent();
   if (first) {
     ownPort = adminPort();
     document.body.replaceChildren(frame());
@@ -211,6 +257,8 @@ function signOut() {
 
 async function showSignIn(message) {
   savedVersion = null;
+  resetUpdates();
+  main.replaceChildren();
   forget();
   const session = sessionSignal();
   document.title = 'Sign in – HyProxy';
@@ -272,7 +320,11 @@ window.addEventListener('hashchange', () => showPage(true));
 for (const event of ['pointerdown', 'keydown', 'input', 'wheel']) {
   document.addEventListener(event, noteActivity, { capture: true, passive: true });
 }
-document.addEventListener('visibilitychange', () => document.hidden || poll());
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  checkAge();
+  poll();
+});
 
 if (isSignedIn()) {
   call('GET', '/api/hello').then(hello => { version.textContent = `Version ${hello.version}`; }, () => {});

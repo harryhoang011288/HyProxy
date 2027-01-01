@@ -29,7 +29,14 @@ def check_events(page):
         with page.expect_request(endpoint):
             navigation.get_by_role("link", name="Events", exact=True).click()
         expect(status).to_have_text("Loading events…")
-        pending[-1].abort()
+        # Live polls continue while the first Events request is still pending.
+        for _ in range(3):
+            with page.expect_response("**/api/live?*") as live:
+                refresh()
+            assert live.value.ok
+            live.value.finished()
+        assert len(pending) == 1, "Automatic Events requests overlapped"
+        pending[0].abort()
         expect(alert).to_have_text("Events could not be loaded.")
         expect(panel.get_by_role("table")).to_have_count(0)
 
@@ -64,6 +71,12 @@ def check_events(page):
         expect(retry).to_be_enabled()
         expect(rows).to_contain_text(["New event"])
         expect(retry).to_be_hidden()
+
+        # Leaving the page cancels the request before the normal read deadline.
+        response = pending.append
+        with page.expect_request(endpoint):
+            refresh()
+        with page.expect_event("requestfailed", lambda request: request.url.endswith("/api/events"), timeout=3000):
+            navigation.get_by_role("link", name=previous, exact=True).click()
     finally:
         page.unroute(endpoint, intercept)
-        navigation.get_by_role("link", name=previous, exact=True).click()
