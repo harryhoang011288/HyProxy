@@ -139,7 +139,6 @@ export function openEditor(title, build, onsave, prefix) {
         form.clear();
         saving(saveButton, onsave).then(() => {
           dialog.close();
-          toast('Saved. The change is already in effect.');
         }, error => {
           if (dialog.isConnected) form.showError(error, prefix());
         });

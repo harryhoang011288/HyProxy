@@ -8,6 +8,12 @@ import { globalWaf } from './waf-editor.js';
 
 export const title = 'Settings';
 
+export function focusRoutes() {
+  const heading = document.getElementById('route-title');
+  heading.focus({ preventScroll: true });
+  heading.scrollIntoView({ block: 'center' });
+}
+
 export function open(page) {
   const ports = h('div', { class: 'stack' });
   const routes = h('div', { class: 'stack wrap', role: 'status', 'aria-label': 'Route status' });
@@ -15,13 +21,17 @@ export function open(page) {
   const sync = h('p', { role: 'status' });
   const firewall = globalWaf();
   fill(page, h('header', {}, h('h1', {}, title)), portForm(ports),
-    h('section', {}, h('h2', {}, 'Route status'), routes),
+    h('section', {}, h('h2', { id: 'route-title', tabindex: -1 }, 'Route status'), routes),
     firewall.element,
     h('section', { 'aria-labelledby': 'inspection-title' }, h('h2', { id: 'inspection-title' }, 'WAF inspection health'), inspection),
     logForm(), passwordForm(), countryDatabase(), about(), configHistory(sync));
 
   const drawInspection = drawWhenChanged(health => showInspection(inspection, health));
   const drawRoutes = drawWhenChanged(route => {
+    if (!route) {
+      fill(routes, h('p', {}, 'Checking route status…'));
+      return;
+    }
     const labels = { ready: 'Routes ready', pending: 'Applying routes', retrying: 'Retrying route update', failed: 'Route update failed' };
     fill(routes,
       h('p', { class: route.state === 'failed' ? 'problem' : 'answer' },
@@ -37,7 +47,8 @@ export function open(page) {
       port.problem && `. ${port.problem} The proxy keeps trying.`, port.warning && `. ${port.warning}`)))));
   return () => {
     drawPorts(state.live.ports);
-    drawRoutes(state.live.routes);
+    if (state.live.version === state.version) drawRoutes(state.live.routes);
+    else drawRoutes(null);
     drawInspection(state.live.inspection);
     firewall.update();
     const { role, problem, countryDatabaseVerified, publisherProblem, publisherHeartbeatUtc } = state.live.sync;
@@ -88,7 +99,7 @@ function section(part, heading, build, read) {
       const edited = read();
       saving(button, () => save(config => { config[part] = edited; }, isSame)).then(() => {
         isSame = remember(config => config[part]);
-        toast(part === 'listen' ? 'Saved. Check the active ports above.' : 'Saved. The change is already in effect.');
+        if (part === 'listen') toast('Saved. Check the active ports above.');
       }, error => form.showError(error));
     },
   }, build(form), h('div', { class: 'buttons' }, button), form.general));

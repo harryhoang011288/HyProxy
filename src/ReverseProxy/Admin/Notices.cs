@@ -8,7 +8,10 @@ namespace ReverseProxy.Admin;
 
 /// <param name="Level">"error": something doesn't work. "warning": it will, or it might. "info": good to know.</param>
 /// <param name="Page">The page of the admin site where it can be fixed, or empty.</param>
-public sealed record Notice(string Level, string Text, string Page);
+public sealed record Notice(string Level, string Text, string Page)
+{
+    public string? Section { get; init; }
+}
 
 /// <summary>Everything that needs the administrator's attention, worst first.</summary>
 internal static class Notices
@@ -24,11 +27,11 @@ internal static class Notices
         var config = snapshot.Config;
         if (routes.State == "failed")
         {
-            errors.Add(new Notice("error", "Route updates failed and automatic retries have stopped. Visitors may receive HTTP 503. Check the route status in Settings.", "settings"));
+            errors.Add(new Notice("error", "Route updates failed and automatic retries have stopped. Visitors may receive HTTP 503. Check the route status in Settings.", "settings") { Section = "routes" });
         }
         else if (routes.State == "retrying" || routes is { State: "pending", PendingMilliseconds: >= 1000 })
         {
-            warnings.Add(new Notice("warning", "The new routes are still pending. Visitors may receive HTTP 503 until the routes are ready.", "settings"));
+            warnings.Add(new Notice("warning", "The new routes are still pending. Visitors may receive HTTP 503 until the routes are ready.", "settings") { Section = "routes" });
         }
 
         if (CountryDatabase.Version.Problem is { } databaseError)

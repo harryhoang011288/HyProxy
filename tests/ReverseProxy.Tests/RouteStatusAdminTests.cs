@@ -25,6 +25,8 @@ public class RouteStatusAdminTests
         var failed = RouteNotice("failed", 1500);
         Assert.Equal("error", failed?.Level);
         Assert.Equal("settings", failed?.Page);
+        Assert.Equal("routes", failed?.Section);
+        Assert.Equal("routes", RouteNotice("retrying", 50)?.Section);
         Assert.Null(RouteNotice("ready", 0));
     }
 }

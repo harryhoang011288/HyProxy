@@ -1,6 +1,6 @@
 // The frame around all pages: signing in, the menu, notices, and asking the proxy for news every two seconds.
 import { h, fill, icon, drawWhenChanged } from './dom.js';
-import { ask as confirmChange, busy, Form } from './form.js';
+import { ask as confirmChange, busy, Form, toast } from './form.js';
 import { ApiError, call, currentName, isSignedIn, noteActivity, onSignedOut, revokeSession, sessionSignal, useKey } from './api.js';
 import { forget, onSaved, refresh, state } from './state.js';
 import * as access from './access.js';
@@ -34,10 +34,40 @@ let askAgain = false;
 let ownPort = null;
 
 /** Says what needs attention, on every page. */
-const drawNotices = drawWhenChanged(items => fill(notices, items.map(({ level, text, page }) => h('li', { class: level },
-  icon(level), h('span', {}, text), page !== '' && page !== currentPage() && h('a', { href: `#${page}` }, `Go to ${pages[page].title}`)))));
+const drawNotices = drawWhenChanged(items => fill(notices, items.map(({ level, text, page, section }) => h('li', { class: level },
+  icon(level), h('span', {}, text),
+  page === 'settings' && section === 'routes'
+    ? h('a', { href: '#settings/routes', onclick: event => {
+      if (currentPage() === 'settings') {
+        event.preventDefault();
+        settings.focusRoutes(); // Keep any in-progress edits on the page.
+      }
+    } }, 'View route status')
+    : page !== '' && page !== currentPage() && h('a', { href: `#${page}` }, `Go to ${pages[page].title}`)))));
 
-const currentPage = () => pages[location.hash.slice(1)] === undefined ? 'traffic' : location.hash.slice(1);
+function currentPage() {
+  const name = location.hash.slice(1).split('/')[0];
+  return Object.hasOwn(pages, name) ? name : 'traffic';
+}
+
+// Only a fresh status response for the saved version can confirm route activation.
+let savedVersion;
+let previousStatus;
+function checkPublication() {
+  if (!savedVersion) return;
+  const { version, routes } = state.live;
+  if (version !== savedVersion) {
+    savedVersion = null;
+    toast('Settings changed again. Review the latest settings.');
+    return;
+  }
+  const ready = routes.state === 'ready' && routes.committedRevision && routes.appliedRevision === routes.committedRevision;
+  const status = ready ? 'Routes ready.' : routes.state === 'failed' ? 'Route update failed. Check Settings.'
+    : routes.state === 'retrying' ? 'Retrying route update.' : 'Applying routes…';
+  if (status !== previousStatus) toast('Settings saved. ' + status);
+  previousStatus = status;
+  if (ready) savedVersion = null;
+}
 
 function showPage() {
   if (state.live === null) {
@@ -56,7 +86,8 @@ function showPage() {
   fill(main, notices, content);
   drawNotices([]);
   update();
-  window.scrollTo(0, 0);
+  if (location.hash === '#settings/routes') settings.focusRoutes();
+  else window.scrollTo(0, 0);
 }
 
 function update() {
@@ -128,6 +159,7 @@ async function ask() {
   } else if (adminPort() !== ownPort) {
     showNewPort(adminPort());
   } else {
+    checkPublication();
     update();
   }
 }
@@ -155,6 +187,7 @@ function signOut() {
 }
 
 async function showSignIn(message) {
+  savedVersion = null;
   forget();
   const session = sessionSignal();
   document.title = 'Sign in – HyProxy';
@@ -203,6 +236,9 @@ async function showSignIn(message) {
 
 onSignedOut(() => showSignIn('You have been signed out. This happens after an hour without use, after 12 hours in any case, and when the service restarts.'));
 onSaved(() => {
+  savedVersion = state.version;
+  previousStatus = null;
+  toast('Settings saved. Checking routes…');
   // A status poll can fail or be delayed. Use the settings returned by the write immediately.
   if (['access', 'sites', 'settings'].includes(currentPage())) updatePage();
   poll();
