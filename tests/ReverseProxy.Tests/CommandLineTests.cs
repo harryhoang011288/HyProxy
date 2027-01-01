@@ -32,8 +32,9 @@ public sealed class CommandLineTests : IDisposable
         return (process.ExitCode, await output, await error);
     }
 
-    [Fact]
-    public async Task Operations_review_enforces_local_roster_quotas_and_reload_budgets_across_csv_parts()
+    private static string Part(TrafficRecord record) => TrafficLog.Format(record);
+
+    private (string Command, string File, string First, string Second, ProxyConfig Settings, TrafficRecord Reload) WriteOperationsSample()
     {
         var owner = new AdminPassword(_folder.Paths);
         owner.Set(TestProxy.Password);
@@ -70,13 +71,23 @@ public sealed class CommandLineTests : IDisposable
             Client = "127.0.0.2", Site = "portal", Time = time, Method = "GET", Path = "/private,example",
             Result = TrafficResult.Reloading, Status = 503,
         };
-        string Part(TrafficRecord record) => TrafficLog.Format(record);
         File.WriteAllLines(first, [TrafficLog.Header, Part(reload),
             Part(reload with { Site = "mail", Result = TrafficResult.Forwarded, Server = server }),
             Part(reload with { Result = TrafficResult.Blocked, Status = 429, DenialReason = TrafficDenial.RateLimit })]);
         var later = reload with { Time = time.AddMinutes(1) };
         File.WriteAllLines(second, [TrafficLog.Header, Part(later)]);
         var command = $"review-operations --plan \"{file}\" --traffic \"{logs}\"";
+        return (command, file, first, second, settings, reload);
+    }
+
+    [Fact]
+    public async Task Operations_review_enforces_local_roster_quotas_and_reload_budgets_across_csv_parts()
+    {
+        var (command, file, _, second, settings, reload) = WriteOperationsSample();
+        var original = File.ReadAllText(file);
+        var time = reload.Time;
+        var later = reload with { Time = time.AddMinutes(1) };
+        var server = settings.Sites[0].Servers[0].Address;
         async Task<JsonNode> ReviewAsync(bool success)
         {
             var result = await RunAsync(command);
@@ -124,6 +135,7 @@ public sealed class CommandLineTests : IDisposable
         Assert.False((bool)drift["sites"]![0]!["capacityOk"]!);
         Assert.False((bool)drift["countryMatches"]!);
         Assert.False((bool)drift["administratorsMatch"]!);
+        Assert.Equal("rosterMismatch", (string?)drift["administratorProblem"]);
 
         changed["sites"]![1]!.AsObject().Remove("exception");
         File.WriteAllText(file, changed.ToJsonString());
@@ -141,6 +153,127 @@ public sealed class CommandLineTests : IDisposable
         Assert.False((bool)different["sites"]![0]!["quotaMatches"]!);
         Assert.False((bool)different["administratorsMatch"]!);
         Assert.Equal(2, (await RunAsync("review-operations")).Code);
+    }
+
+    [Fact]
+    public async Task Operations_review_checks_both_credential_files_offline_and_reports_no_private_fields()
+    {
+        var (command, _, _, _, _, _) = WriteOperationsSample();
+        var named = Path.Combine(_folder.Path, "admin-accounts.json");
+        var owner = _folder.Paths.Password;
+        var original = File.ReadAllText(owner);
+        var previous = JsonNode.Parse(original)!;
+        // Review accepts a historical work factor without deriving a key or attempting a sign-in.
+        previous["iterations"] = 100_000;
+        File.WriteAllText(owner, previous.ToJsonString());
+        Assert.Equal(0, (await RunAsync(command)).Code);
+
+        async Task CheckFailure(string reason)
+        {
+            var result = await RunAsync(command);
+            Assert.Equal((1, ""), (result.Code, result.Error));
+            var report = JsonNode.Parse(result.Output)!;
+            Assert.False((bool)report["administratorsMatch"]!);
+            Assert.Equal(reason, (string?)report["administratorProblem"]);
+            Assert.DoesNotContain("private", result.Output);
+            Assert.DoesNotContain("operator-test", result.Output);
+            Assert.DoesNotContain(_folder.Path, result.Output);
+        }
+
+        previous["iterations"] = 0;
+        File.WriteAllText(owner, previous.ToJsonString());
+        await CheckFailure("ownerRecord");
+        previous["iterations"] = 100_000;
+        previous["hash"] = Convert.ToBase64String(new byte[31]);
+        File.WriteAllText(owner, previous.ToJsonString());
+        await CheckFailure("ownerRecord");
+        File.WriteAllText(owner, original);
+        var namedData = JsonNode.Parse(File.ReadAllText(named))!;
+        namedData["operator-test"]!["salt"] = Convert.ToBase64String(new byte[15]);
+        File.WriteAllText(named, namedData.ToJsonString());
+        await CheckFailure("namedRecord");
+        namedData["operator-test"]!["salt"] = "private-value";
+        File.WriteAllText(named, namedData.ToJsonString());
+        await CheckFailure("namedRecord");
+        File.WriteAllText(named, """{"operator-test":{"private-field":"private-value"}}""");
+        await CheckFailure("namedRecord");
+        Assert.Contains("private-field", File.ReadAllText(named));
+        Assert.False(File.Exists(Path.Combine(_folder.Path, "admin-audit.json")));
+    }
+
+    [Fact]
+    public async Task Strict_operations_review_counts_repeated_requests_and_legacy_reloads_in_utc_minutes()
+    {
+        var (command, _, first, second, _, reload) = WriteOperationsSample();
+        var last = reload with { Time = reload.Time.AddSeconds(58).AddMilliseconds(999) };
+        var next = last with { Time = last.Time.AddMilliseconds(1).ToOffset(TimeSpan.FromHours(-4)),
+            Result = TrafficResult.ServerError, Detail = "Site settings changed during routing" };
+        var forwarded = reload with { Site = "mail", Result = TrafficResult.Forwarded, Server = "http://127.0.0.1:8123" };
+        File.WriteAllLines(first, [TrafficLog.Header, Part(last), Part(forwarded), Part(forwarded),
+            Part(reload with { Site = "", Result = TrafficResult.Refused, Status = 0 })]);
+        File.WriteAllLines(second, [TrafficLog.Header, Part(next), Part(forwarded)]);
+        File.Move(first, Path.Combine(_folder.Paths.TrafficLogs, "traffic-2026-12-29-10.csv"));
+        var result = await RunAsync(command + " --strict-sample");
+        Assert.Equal((0, ""), (result.Code, result.Error));
+        var sites = JsonNode.Parse(result.Output)!["sites"]!;
+        Assert.Equal(2, (int)sites[0]!["reload503s"]!);
+        Assert.Equal(1, (int)sites[0]!["peakReload503sPerMinute"]!);
+        Assert.Equal(3, (int)sites[1]!["backend503s"]!);
+        Assert.Equal(2, (await RunAsync(command + " --strict-sample --strict-sample")).Code);
+    }
+
+    [Fact]
+    public async Task Strict_operations_review_reports_ambiguous_parts_archives_and_unknown_sites_without_echoing_them()
+    {
+        var (command, _, first, second, _, reload) = WriteOperationsSample();
+        async Task Rejected(string reason)
+        {
+            var result = await RunAsync(command + " --strict-sample");
+            Assert.Equal((1, ""), (result.Code, result.Output));
+            Assert.Contains(reason, result.Error);
+            Assert.DoesNotContain("private", result.Error);
+            Assert.DoesNotContain(_folder.Path, result.Error);
+        }
+
+        File.Copy(first, second, overwrite: true);
+        await Rejected("ambiguous");
+        File.Move(second, Path.Combine(_folder.Paths.TrafficLogs, "traffic-private-archive.csv"));
+        await Rejected("noncanonical");
+        Assert.Equal(1, (await RunAsync(command)).Code);
+        File.Delete(first);
+        Assert.Equal(0, (await RunAsync(command)).Code);
+        File.Move(Path.Combine(_folder.Paths.TrafficLogs, "traffic-private-archive.csv"), first);
+        File.WriteAllLines(second, [TrafficLog.Header, Part(reload with
+        {
+            Site = "private-name", Result = TrafficResult.Forwarded, Status = 200, Server = "http://127.0.0.1:8123",
+        })]);
+        await Rejected("unexpected site");
+        Assert.Equal(0, (await RunAsync(command)).Code);
+    }
+
+    [Fact]
+    public async Task Strict_operations_review_rejects_linked_sample_directories_and_parts()
+    {
+        var (command, _, _, second, _, _) = WriteOperationsSample();
+        var linked = Path.Combine(_folder.Path, "private-alias");
+        try
+        {
+            Directory.CreateSymbolicLink(linked, _folder.Paths.TrafficLogs);
+            var directory = await RunAsync(command.Replace(_folder.Paths.TrafficLogs, linked) + " --strict-sample");
+            Assert.Equal(1, directory.Code);
+            Assert.Contains("unlinked traffic directory", directory.Error);
+            Assert.DoesNotContain("private", directory.Error);
+            File.Delete(second);
+            File.CreateSymbolicLink(second, Path.Combine(_folder.Path, "private-missing.csv"));
+            var part = await RunAsync(command + " --strict-sample");
+            Assert.Equal(1, part.Code);
+            Assert.Contains("linked entry", part.Error);
+            Assert.DoesNotContain("private", part.Error);
+        }
+        catch (Exception ex) when (OperatingSystem.IsWindows() && ex.HResult == unchecked((int)0x80070522))
+        {
+            Assert.Skip("Creating symbolic links requires Windows Developer Mode or the symbolic link privilege.");
+        }
     }
 
     [Fact]

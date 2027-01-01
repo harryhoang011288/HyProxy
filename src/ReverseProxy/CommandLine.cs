@@ -26,7 +26,7 @@ internal static class CommandLine
           ReverseProxy.exe show            Shows the settings the way the proxy understands them
           ReverseProxy.exe verify-access --cases <json> --traffic <csv> --data <folder>
                                            Checks staged allow and deny results offline for each active site
-          ReverseProxy.exe review-operations --plan <json> --traffic <folder> --data <folder>
+          ReverseProxy.exe review-operations --plan <json> --traffic <folder> --data <folder> [--strict-sample]
                                            Reviews local settings, administrators, quotas and reload 503s
           ReverseProxy.exe country-db      Shows the country database for the next start
               --file <mmdb> --sha256 <hex> Verifies and installs a local update for the next start
@@ -96,7 +96,7 @@ internal static class CommandLine
                         return 2;
                     }
 
-                    return OperationsReview.Run(paths, plan, logs);
+                    return OperationsReview.Run(paths, plan, logs, options.ContainsKey("strict-sample"));
                 case "country-db":
                     return CountryData(paths, options.GetValueOrDefault("file"), options.GetValueOrDefault("sha256"));
                 case "country-db-reset":
@@ -143,6 +143,17 @@ internal static class CommandLine
             if (args[i].StartsWith("--", StringComparison.Ordinal))
             {
                 var name = args[i][2..];
+                if (command == "review-operations" && name == "strict-sample")
+                {
+                    if (!options.TryAdd(name, "true"))
+                    {
+                        error = "Specify --strict-sample only once.";
+                        return false;
+                    }
+
+                    continue;
+                }
+
                 var known = command switch
                 {
                     "verify-access" => name is "data" or "cases" or "traffic",

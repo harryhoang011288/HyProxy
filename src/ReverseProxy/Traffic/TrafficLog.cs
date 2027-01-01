@@ -499,7 +499,7 @@ public sealed class TrafficLog : IAsyncDisposable
     }
 
     // Keep the same selection as scripts/review-traffic-logs.ps1, including on case-insensitive filesystems.
-    private static bool TryGetPart(string name, out int part)
+    internal static bool TryGetPart(string name, out int part)
     {
         part = 1;
         const string prefix = "traffic-", extension = ".csv", date = "yyyy-MM-dd";

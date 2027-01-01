@@ -49,7 +49,7 @@ internal static class OperationsReview
         public readonly Dictionary<long, long> ReloadsByMinute = [];
     }
 
-    public static int Run(AppPaths paths, string planFile, string trafficDirectory)
+    public static int Run(AppPaths paths, string planFile, string trafficDirectory, bool strictSample = false)
     {
         try
         {
@@ -76,10 +76,15 @@ internal static class OperationsReview
             var configMatches = Convert.ToHexString(SHA256.HashData(bytes)).Equals(plan.ConfigSha256, StringComparison.OrdinalIgnoreCase);
             var countryMatches = country.Version.Problem is null &&
                 plan.CountrySha256.Equals(country.Version.Sha256, StringComparison.OrdinalIgnoreCase);
-            var administratorsMatch = new AdminAccounts(new AdminPassword(paths)).MatchesRoster(plan.Administrators);
+            var administratorProblem = new AdminAccounts(new AdminPassword(paths)).RosterProblem(plan.Administrators);
+            var administratorsMatch = administratorProblem is null;
 
             var samples = sites.Keys.ToDictionary(name => name, _ => new Sample(), StringComparer.OrdinalIgnoreCase);
-            var unmatched = ReadTraffic(trafficDirectory, samples);
+            if (ReadTraffic(trafficDirectory, samples, strictSample, out var unmatched) is { } problem)
+            {
+                return Fail(problem);
+            }
+
             var results = plan.Sites.Select((approval, index) =>
             {
                 var site = sites[approval.Name];
@@ -100,10 +105,12 @@ internal static class OperationsReview
                 };
             }).ToArray();
             var passed = configMatches && countryMatches && administratorsMatch && unmatched == 0 && results.All(result => result.passed);
-            Console.WriteLine(JsonSerializer.Serialize(new
+            var report = JsonSerializer.SerializeToNode(new
             {
                 passed, configMatches, countryMatches, administratorsMatch, unattributedReload503s = unmatched, sites = results,
-            }));
+            })!;
+            if (administratorProblem is not null) { report["administratorProblem"] = administratorProblem; }
+            Console.WriteLine(report.ToJsonString());
             return passed ? 0 : 1;
         }
         catch (Exception ex) when (ex is JsonException or IOException or InvalidDataException or UnauthorizedAccessException
@@ -116,7 +123,7 @@ internal static class OperationsReview
 
     private static bool IsHash(string value) => value.Length == 64 && value.All(char.IsAsciiHexDigit);
 
-    private static long ReadTraffic(string folder, Dictionary<string, Sample> sites)
+    private static string? ReadTraffic(string folder, Dictionary<string, Sample> sites, bool strict, out long unmatched)
     {
         var header = TrafficLog.Header.Split(',');
         int Column(string name) => Array.IndexOf(header, name);
@@ -129,11 +136,31 @@ internal static class OperationsReview
         var reason = Column("denial_reason");
         var detail = Column("detail");
         var results = Enum.GetNames<TrafficResult>().Select(JsonNamingPolicy.CamelCase.ConvertName).ToHashSet();
-        long unmatched = 0;
+        unmatched = 0;
         long rows = 0;
-        foreach (var file in Directory.EnumerateFiles(folder, "traffic-*.csv"))
+        var directory = new DirectoryInfo(folder);
+        if (strict && (directory.Attributes & FileAttributes.ReparsePoint) != 0)
         {
-            using var input = File.OpenText(file);
+            return "Strict sample requires an unlinked traffic directory.";
+        }
+
+        var entries = strict ? directory.EnumerateFileSystemInfos() : directory.EnumerateFiles("traffic-*.csv");
+        var fingerprints = strict ? new HashSet<string>(StringComparer.Ordinal) : null;
+        foreach (var entry in entries)
+        {
+            if (strict && (entry.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                return "Strict sample contains a linked entry.";
+            }
+            if (strict && (entry is not FileInfo || !TrafficLog.TryGetPart(entry.Name, out _)))
+            {
+                return "Strict sample contains a noncanonical traffic file or directory.";
+            }
+
+            // In strict mode, fingerprint the exact bytes consumed by the parser in one pass.
+            using var file = File.OpenRead(entry.FullName);
+            using var hash = strict ? SHA256.Create() : null;
+            using var input = new StreamReader(hash is null ? file : new CryptoStream(file, hash, CryptoStreamMode.Read));
             if (input.ReadLine() != TrafficLog.Header) { throw new InvalidDataException(); }
             using var parser = new TextFieldParser(input) { TrimWhiteSpace = false };
             parser.SetDelimiters(",");
@@ -151,6 +178,11 @@ internal static class OperationsReview
 
                 rows++;
                 sites.TryGetValue(row[site], out var sample);
+                if (strict && sample is null && row[site].Length > 0)
+                {
+                    return "Strict sample contains an unexpected site. Check the node and settings revision.";
+                }
+
                 if (sample is not null)
                 {
                     sample.Rows++;
@@ -171,13 +203,19 @@ internal static class OperationsReview
                 }
 
                 // Completion order can differ from request order. Combine all parts before comparing a minute's budget.
-                var minute = started.ToUnixTimeSeconds() / 60;
+                var minute = started.UtcTicks / TimeSpan.TicksPerMinute;
                 sample.Reloads++;
                 sample.ReloadsByMinute[minute] = sample.ReloadsByMinute.GetValueOrDefault(minute) + 1;
             }
+
+            // Identical files are ambiguous. Never merge or deduplicate individual requests.
+            if (fingerprints is not null && !fingerprints.Add(Convert.ToHexString(hash!.Hash!)))
+            {
+                return "Strict sample is ambiguous. Two complete traffic files have identical contents.";
+            }
         }
         if (rows == 0) { throw new InvalidDataException(); }
-        return unmatched;
+        return null;
     }
 
     private static int Fail(string message)

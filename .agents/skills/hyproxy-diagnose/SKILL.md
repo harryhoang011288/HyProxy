@@ -19,6 +19,8 @@ The backup summary counts names recognized by `ConfigHistory`. The [traffic log]
 
 For a local [monitoring check](../../../README.md#collect-events-and-test-the-alert-route), use `& .\scripts\check-monitoring.ps1 -LookbackMinutes 5 | ConvertTo-Json -Depth 4`. A failed or truncated query requires investigation. Use `-TestAlert` only for a synthetic collector report. For [plan comparisons](../../../README.md#review-each-node-against-an-approved-plan) use a trusted matching executable, approved per-node plan and closed CSV parts. Keep credential files on the node.
 
+For `review-operations`, add `--strict-sample` to inspect a dedicated directory of daily files and numbered parts. Check for reparse points, renamed archives, byte-identical files or sites from a different settings revision. Keep repeated requests. Verify coverage across part gaps using the source logs. If `administratorsMatch` is false, distinguish `ownerRecord` and `namedRecord` format or access failures from `rosterMismatch`. Record structure cannot prove a successful sign-in. Report only the category.
+
 ## Trace public requests
 
 Compare the **Traffic** result, denial reason and destination with the time of the incident. A forwarded response can carry the same status as a proxy failure. Use the directly connected client address observed by HyProxy. Forwarded headers do not identify the peer for access checks.

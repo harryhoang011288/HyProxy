@@ -13,6 +13,7 @@ public sealed class AdminPassword(AppPaths paths)
 {
     public const int MinLength = 12;
     private const int Iterations = 600_000;
+    private const int SaltBytes = 16;
     private const int HashBytes = 32;
     internal AppPaths Paths => paths;
 
@@ -29,7 +30,7 @@ public sealed class AdminPassword(AppPaths paths)
 
     internal static Stored Create(string password)
     {
-        var salt = RandomNumberGenerator.GetBytes(16);
+        var salt = RandomNumberGenerator.GetBytes(SaltBytes);
         return new Stored(Iterations, Convert.ToBase64String(salt), Convert.ToBase64String(Hash(password, salt, Iterations)));
     }
 
@@ -40,6 +41,15 @@ public sealed class AdminPassword(AppPaths paths)
     }
 
     public bool Verify(string password) => Read() is { } stored && Verify(password, stored);
+
+    // Offline review checks the file format only. Older records carry their own positive iteration count.
+    internal static bool HasValidShape(Stored? stored)
+    {
+        Span<byte> buffer = stackalloc byte[HashBytes];
+        return stored is { Iterations: > 0, Salt: not null, Hash: not null }
+            && Convert.TryFromBase64String(stored.Salt, buffer, out var salt) && salt == SaltBytes
+            && Convert.TryFromBase64String(stored.Hash, buffer, out var hash) && hash == HashBytes;
+    }
 
     internal static bool Verify(string password, Stored stored)
     {

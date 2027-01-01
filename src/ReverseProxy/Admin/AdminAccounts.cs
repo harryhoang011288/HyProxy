@@ -19,13 +19,29 @@ internal sealed class AdminAccounts(AdminPassword owner)
 
     public string[] Names() => [Owner, .. Read().Keys.Order(StringComparer.Ordinal)];
 
-    // Check local enrollment without testing passwords or returning credential records to the caller.
-    internal bool MatchesRoster(string[] expected)
+    // Keep the offline result free of account names, credential data and file error text.
+    internal string? RosterProblem(string[] expected)
     {
-        static bool Present(Stored? item) => item is { Iterations: > 0, Salt.Length: > 0, Hash.Length: > 0 };
-        var named = Read();
-        return Present(owner.Read()) && named.Count == expected.Length &&
-            expected.All(name => Present(named.GetValueOrDefault(Normalize(name))));
+        if (!AdminPassword.HasValidShape(owner.Read()))
+        {
+            return "ownerRecord";
+        }
+
+        try
+        {
+            var named = Read();
+            if (named.Values.Any(record => !AdminPassword.HasValidShape(record)))
+            {
+                return "namedRecord";
+            }
+
+            return named.Count == expected.Length && expected.All(name => named.ContainsKey(Normalize(name)))
+                ? null : "rosterMismatch";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return "namedRecord";
+        }
     }
 
     public Stored? Find(string name)
