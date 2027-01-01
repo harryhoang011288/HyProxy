@@ -12,27 +12,32 @@ namespace ReverseProxy.Admin;
 /// <summary>Admin authentication and account management. The original password-only API signs in as admin.</summary>
 internal sealed class AccountApi(AdminPassword password, AdminSessions sessions, AdminAudit audit, ILogger<AccountApi> log)
 {
-    public void Map(IEndpointRouteBuilder routes)
+    private const string Hello = "/hello";
+    private const string SignIn = "/sign-in";
+
+    public void Map(RouteGroupBuilder routes)
     {
-        routes.MapGet("/api/hello", () => new { passwordSet = password.IsSet, version = ProxyServer.Version });
-        routes.MapPost("/api/sign-in", SignInAsync);
-        routes.MapPost("/api/sign-out", SignOut);
-        routes.MapPost("/api/password", ChangePasswordAsync);
-        routes.MapGet("/api/accounts", (HttpContext context) => WithAccountFile(() =>
+        routes.MapGet(Hello, () => new { passwordSet = password.IsSet, version = ProxyServer.Version });
+        routes.MapPost(SignIn, SignInAsync);
+        routes.MapPost("/sign-out", SignOut);
+        routes.MapPost("/password", ChangePasswordAsync);
+        routes.MapGet("/accounts", (HttpContext context) => WithAccountFile(() =>
             Results.Ok(new { Current = Name(context), Names = sessions.Accounts.Names(), Audit = audit.History() }), reading: true));
-        routes.MapPost("/api/accounts", Add);
-        routes.MapDelete("/api/accounts/{name}", Remove);
+        routes.MapPost("/accounts", Add);
+        routes.MapDelete("/accounts/{name}", Remove);
     }
 
     public bool IsAuthorized(HttpContext context)
     {
-        if (context.Request.Path.Value is "/api/hello" or "/api/sign-in")
+        var request = context.Request;
+        if ((request.Method == HttpMethods.Get && request.Path.Value == AdminApi.Prefix + Hello) ||
+            (request.Method == HttpMethods.Post && request.Path.Value == AdminApi.Prefix + SignIn))
         {
             return true;
         }
 
         // Background reads validate the session without extending an unattended sign-in.
-        var renew = context.Request.Method is "POST" or "PUT" or "DELETE" || context.Request.Headers["X-HyProxy-Activity"] == "1";
+        var renew = request.Method is "POST" or "PUT" or "DELETE" || request.Headers["X-HyProxy-Activity"] == "1";
         if (sessions.NameOf(KeyOf(context), renew) is not { } name)
         {
             return false;

@@ -9,18 +9,18 @@ namespace ReverseProxy.Admin;
 
 internal sealed class ConfigApi(ConfigStore store, AccountApi accounts)
 {
-    public void Map(IEndpointRouteBuilder routes)
+    public void Map(RouteGroupBuilder routes)
     {
-        routes.MapGet("/api/config", () => Response(store.Current));
-        routes.MapPut("/api/config", (HttpContext context, SaveRequest request) => Change(context, "Saved settings", () =>
+        routes.MapGet("/config", () => Response(store.Current));
+        routes.MapPut("/config", (HttpContext context, SaveRequest request) => Change(context, "Saved settings", () =>
             store.Save(request.Config, request.BasedOn, new ChangeReview(false, request.ReviewedVersion, false))));
-        routes.MapPost("/api/waf/protection/preview", PreviewProtection);
-        routes.MapGet("/api/config/history", () => store.History());
-        routes.MapGet("/api/config/export", (HttpContext context) => Export(context));
-        routes.MapPost("/api/config/import/preview", (HttpContext context, ImportRequest request) => Import(context, request, true));
-        routes.MapPost("/api/config/restore/preview", (HttpContext context, RestoreRequest request) => Restore(context, request, true));
-        routes.MapPost("/api/config/import", (HttpContext context, ImportRequest request) => Import(context, request, false));
-        routes.MapPost("/api/config/restore", (HttpContext context, RestoreRequest request) => Restore(context, request, false));
+        routes.MapPost("/waf/protection/preview", PreviewProtection);
+        routes.MapGet("/config/history", () => store.History());
+        routes.MapGet("/config/export", (HttpContext context) => Export(context));
+        routes.MapPost("/config/import/preview", (HttpContext context, ImportRequest request) => Import(context, request, true));
+        routes.MapPost("/config/restore/preview", (HttpContext context, RestoreRequest request) => Restore(context, request, true));
+        routes.MapPost("/config/import", (HttpContext context, ImportRequest request) => Import(context, request, false));
+        routes.MapPost("/config/restore", (HttpContext context, RestoreRequest request) => Restore(context, request, false));
     }
 
     private IResult Export(HttpContext context)

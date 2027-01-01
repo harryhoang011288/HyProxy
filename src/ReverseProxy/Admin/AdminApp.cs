@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Json;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ReverseProxy.Config;
@@ -57,7 +58,8 @@ internal sealed class AdminApp : IAsyncDisposable
             headers.ContentSecurityPolicy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
             headers.XContentTypeOptions = "nosniff";
             headers["Referrer-Policy"] = "no-referrer";
-            if (context.Request.Path.StartsWithSegments("/api"))
+            // Challenge even unknown API paths before routing or binding request bodies.
+            if (context.Request.Path.StartsWithSegments(AdminApi.Prefix))
             {
                 headers.CacheControl = "no-store";
                 if (!accounts.IsAuthorized(context))
@@ -70,13 +72,14 @@ internal sealed class AdminApp : IAsyncDisposable
             await next(context);
         });
         _app.UseRouting();
-        accounts.Map(_app);
-        new AdminApi(server, time, accounts).Map(_app);
+        new AdminApi(server, time, accounts).Map(_app.MapGroup(AdminApi.Prefix));
         foreach (var (path, file) in LoadFiles())
         {
             _app.MapGet(path, (HttpContext context) => file.SendAsync(context));
         }
     }
+
+    internal IEnumerable<Endpoint> Endpoints => ((IEndpointRouteBuilder)_app).DataSources.SelectMany(source => source.Endpoints);
 
     public Task StartAsync(CancellationToken cancellationToken) => _app.StartAsync(cancellationToken);
 

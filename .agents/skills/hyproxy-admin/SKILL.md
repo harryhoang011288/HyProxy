@@ -9,7 +9,7 @@ Map the user action to its page module in `src/ReverseProxy/Admin/Ui`, the reque
 
 ## Choose the owning component
 
-- `AdminApp.cs` hosts the loopback-only app and enforces Host, content policy and API session checks. `AccountApi.cs` restricts account creation and removal to the built-in owner. Keep authorization on the server.
+- `AdminApp.cs` hosts the loopback-only app and enforces Host, content policy and API session checks. `AccountApi.cs` restricts account creation and removal to the built-in owner. Register relative paths on the shared `/api` route group and update the method and path inventory in `AdminPageTests`. Only `GET /api/hello` and `POST /api/sign-in` are anonymous. Keep authorization on the server.
 - `AdminApi.cs` connects settings, status and diagnostics handlers. Reuse one configuration snapshot for live status and limit the size of polling responses. Display both `wanted` and `open` for listeners.
 - Register a page under `proxy` or `system` in `Ui/app.js` and add the matching `shapes` key in `dom.js`. A missing icon breaks menu rendering. Export `title` and `open(page)` and return an update callback that preserves focus and active controls during polling. Use text nodes and local ES modules. Check the embedded resource glob and MIME type when adding assets.
 
