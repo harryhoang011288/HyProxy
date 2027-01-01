@@ -39,6 +39,9 @@ const menu = h('nav', { id: 'pages', 'aria-label': 'Pages', onclick: event => {
 const version = h('span');
 let updatePage = () => {};
 let page;
+let renderedHash;
+let entryKey;
+let deciding = false;
 let lastUpdate;
 let stale = false;
 let expiry;
@@ -46,6 +49,10 @@ let clearRecovery;
 
 function resetUpdates() {
   page?.abort();
+  deciding = false;
+  for (const input of main.querySelectorAll('input[type="password"]')) input.value = '';
+  updatePage = () => {};
+  main.replaceChildren();
   clearTimeout(expiry);
   clearTimeout(clearRecovery);
   lastUpdate = undefined;
@@ -91,8 +98,8 @@ const drawNotices = drawWhenChanged(items => fill(notices, items.map(({ level, t
     } }, 'View route status')
     : page !== '' && page !== currentPage() && h('a', { href: `#${page}` }, `Go to ${pages[page].title}`)))));
 
-function currentPage() {
-  const name = location.hash.slice(1).split('/')[0];
+function currentPage(hash = renderedHash) {
+  const name = hash.slice(1).split('/')[0];
   return Object.hasOwn(pages, name) ? name : 'traffic';
 }
 
@@ -123,11 +130,48 @@ function focusPage() {
   heading.scrollIntoView({ block: 'nearest' });
 }
 
+// Intercept dashboard links before they create history entries. Back and Forward
+// have already moved by the time hashchange fires, so remember the original entry.
+function followLink(event) {
+  if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const link = event.target.closest('a[href^="#"]');
+  if (!link || currentPage(link.hash) === 'settings' || !updatePage.hasDraft?.()) return;
+  event.preventDefault();
+  navigate(link.hash);
+}
+
+async function navigate(target) {
+  if (!state.live || deciding) return;
+  if (currentPage(target ?? location.hash) !== 'settings' && updatePage.hasDraft?.()) {
+    const { signal } = page;
+    deciding = true;
+    const discard = await confirmChange('Discard unsaved changes?',
+      'Leaving Settings will discard your changes to Ports or Traffic log.', 'Discard', 'Stay');
+    if (signal.aborted) return;
+    if (!discard) {
+      if (location.hash !== renderedHash) {
+        // Restore the history position as well as the hash when supported.
+        if (entryKey) await window.navigation.traverseTo(entryKey).committed.catch(() => {});
+        if (signal.aborted) return;
+        if (location.hash !== renderedHash) history.replaceState(null, '', renderedHash);
+      }
+      deciding = false;
+      if (!updatePage.focusDraft()) focusPage();
+      return;
+    }
+    deciding = false;
+    if (target && location.hash === renderedHash) history.pushState(null, '', target);
+  }
+  if (location.hash !== renderedHash) showPage(true);
+}
+
 function showPage(navigated = false) {
   if (state.live === null) {
     return;
   }
 
+  renderedHash = location.hash;
+  entryKey = window.navigation?.currentEntry?.key;
   const name = currentPage();
   document.title = `${pages[name].title} – HyProxy`;
   toggle.setAttribute('aria-expanded', 'false');
@@ -144,6 +188,11 @@ function showPage(navigated = false) {
   page?.abort();
   page = new AbortController();
   updatePage = pages[name].open(content, page.signal);
+  if (updatePage.hasDraft) {
+    window.addEventListener('beforeunload', event => {
+      if (updatePage.hasDraft()) event.preventDefault();
+    }, { signal: page.signal });
+  }
   // Keep the live region mounted. Page navigation cannot confirm a fresh reading.
   const previous = main.querySelector('.page');
   if (previous) previous.replaceWith(content);
@@ -238,7 +287,7 @@ function frame() {
   const group = (label, items) => h('div', { class: 'nav-group' }, h('h2', {}, label),
     Object.entries(items).map(([key, { title }]) => h('a', { href: `#${key}` }, icon(key), title)));
   fill(menu, group('Proxy', proxy), group('System', system));
-  return h('div', { class: 'frame' },
+  return h('div', { class: 'frame', onclick: followLink },
     h('aside', { class: 'menu' },
       toggle,
       h('div', { class: 'brand' }, h('img', { src: 'icon.svg', alt: '' }), 'HyProxy'),
@@ -258,7 +307,6 @@ function signOut() {
 async function showSignIn(message) {
   savedVersion = null;
   resetUpdates();
-  main.replaceChildren();
   forget();
   const session = sessionSignal();
   document.title = 'Sign in – HyProxy';
@@ -316,7 +364,7 @@ onSaved(() => {
 }, review => confirmChange('Make sites inaccessible?',
   `No country will pass both trusted lists for ${review.unavailable.join(', ')}. All visitors to these sites will be denied access.`,
   'Save anyway'));
-window.addEventListener('hashchange', () => showPage(true));
+window.addEventListener('hashchange', () => navigate());
 for (const event of ['pointerdown', 'keydown', 'input', 'wheel']) {
   document.addEventListener(event, noteActivity, { capture: true, passive: true });
 }

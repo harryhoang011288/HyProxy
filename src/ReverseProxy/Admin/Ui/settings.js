@@ -75,7 +75,7 @@ export function open(page) {
     icon(port.problem !== null ? 'error' : port.warning !== null || port.wanted !== port.open ? 'warning' : port.open === null ? 'off' : 'ok'),
     h('span', {}, h('strong', {}, port.name), ` · Configured ${port.wanted ?? 'off'} · Active ${port.open ?? 'none'}`,
       port.problem && `. ${port.problem} The proxy keeps trying.`, port.warning && `. ${port.warning}`)))));
-  return () => {
+  function update() {
     drawPorts(state.live.ports);
     if (state.live.version === state.version) drawRoutes(state.live.routes);
     else drawRoutes(null);
@@ -97,7 +97,29 @@ export function open(page) {
     const heartbeat = publisherHeartbeatUtc && 'Last publisher heartbeat ' + new Date(publisherHeartbeatUtc).toLocaleString() + '.';
     sync.textContent = [labels[role], problem, check, heartbeat, publisherProblem].filter(Boolean).join(' ');
     sync.className = problem || publisherProblem || (follower && !countryDatabaseVerified) ? 'problem' : 'quiet-text';
+  }
+
+  // Only the two inline settings forms participate. Remember edit order, never password fields.
+  const edited = new Set();
+  for (const editor of [listeners, logging]) {
+    editor.element.addEventListener('input', ({ target }) => {
+      edited.delete(target);
+      edited.add(target);
+    });
+  }
+  const drafts = () => state.config ? [...listeners.dirty(), ...logging.dirty()] : [];
+  update.hasDraft = () => drafts().length > 0;
+  update.focusDraft = () => {
+    const dirty = drafts();
+    const target = [...edited].reverse().find(input => dirty.includes(input)) ?? dirty[0];
+    if (!target) return false;
+    if (target.matches(':disabled') || target.form.inert) {
+      return focusSection(listeners.element.contains(target) ? 'ports' : 'log');
+    }
+    target.focus();
+    return true;
   };
+  return update;
 }
 
 function showInspection(panel, health) {
@@ -120,7 +142,7 @@ function showInspection(panel, health) {
 }
 
 /** Refresh untouched controls in place. A changed draft needs a decision before it can be saved. */
-function section(part, heading, build, read, write, labels) {
+function section(part, heading, build, read, write, describe) {
   const form = new Form();
   const button = h('button', { class: 'primary' }, 'Save');
   const help = h('p', { class: 'quiet-text', hidden: true }, part === 'listen'
@@ -132,6 +154,7 @@ function section(part, heading, build, read, write, labels) {
       h('button', { type: 'button', onclick: () => resolve(true) }, 'Use latest values'),
       h('button', { type: 'button', onclick: () => resolve(false) }, 'Keep my draft')));
   const fields = h('fieldset', { class: 'fields' }, build(form), conflict, h('div', { class: 'buttons' }, button));
+  const controls = describe();
   let base = state.config[part];
   let isSame = remember(config => config[part]);
   let reviewed;
@@ -149,33 +172,44 @@ function section(part, heading, build, read, write, labels) {
   function adopt(reload) {
     base = state.config[part];
     isSame = remember(config => config[part]);
+    reviewed = undefined;
     if (reload) write(base);
     form.clear();
     conflict.hidden = true;
     button.disabled = false;
   }
 
+  // A partial number can read as an empty optional port. Unlike :invalid, validity
+  // still reports the unfinished input when a follower disables the fieldset.
+  const changes = (saved, draft) => controls.filter(({ key, control }) => !control.validity.valid || draft[key] !== saved[key]);
+  const dirty = () => changes(state.config[part], read()).map(item => item.control);
   const value = item => item === true ? 'On' : item === false ? 'Off' : item ?? 'Off';
-  const compare = drawWhenChanged(([current, draft]) => {
+  const compare = drawWhenChanged(items => {
     fill(comparison, h('strong', {}, 'Changed elsewhere. Your draft is still here.'),
-      Object.entries(labels).filter(([key]) => current[key] !== draft[key]).map(([key, label]) =>
-        h('p', {}, label, ' · Saved ', h('strong', {}, value(current[key])), ' · Draft ', h('strong', {}, value(draft[key])))));
+      items.map(([label, saved, draft]) =>
+        h('p', {}, label, ' · Saved ', h('strong', {}, saved), ' · Draft ', h('strong', {}, draft))));
   });
+  function showChanges(draft) {
+    compare(changes(reviewed, draft).map(({ key, control, label }) =>
+      [label, value(reviewed[key]), control.validity.badInput ? 'Incomplete' : value(draft[key])]));
+  }
   function update() {
     const follower = state.live.sync.role === 'follower';
     fields.disabled = follower;
     help.hidden = !follower;
     if (fields.form.inert) return; // Wait for this submission to finish.
     const draft = read();
-    const equal = saved => !fields.querySelector('input:invalid') && Object.keys(labels).every(key => draft[key] === saved[key]);
+    const equal = saved => changes(saved, draft).length === 0;
     if (isSame()) {
+      reviewed = undefined;
       conflict.hidden = true;
       button.disabled = false;
-    } else if ((conflict.hidden && equal(base)) || equal(state.config[part])) {
+    } else if ((!reviewed && equal(base)) || equal(state.config[part])) {
       adopt(true);
     } else {
+      // A follower hides the choices without resolving the conflict.
       reviewed = state.config[part];
-      compare([reviewed, draft]);
+      showChanges(draft);
       conflict.hidden = follower;
       button.disabled = true;
     }
@@ -183,7 +217,7 @@ function section(part, heading, build, read, write, labels) {
 
   const element = h('section', {}, h('h2', {}, heading), help, h('form', {
     class: 'fields',
-    oninput: () => { if (!conflict.hidden) compare([reviewed, read()]); },
+    oninput: () => { if (!conflict.hidden) showChanges(read()); },
     onsubmit: event => {
       event.preventDefault();
       if (fields.disabled || button.disabled) return;
@@ -198,7 +232,7 @@ function section(part, heading, build, read, write, labels) {
       });
     },
   }, fields, form.general));
-  return { element, update };
+  return { element, update, dirty };
 }
 
 function portForm(status) {
@@ -222,7 +256,12 @@ function portForm(status) {
     http.value = current.httpPort ?? '';
     https.value = current.httpsPort ?? '';
     admin.value = current.adminPort;
-  }, { address: 'IP address', httpPort: 'HTTP port', httpsPort: 'HTTPS port', adminPort: 'Admin port' });
+  }, () => [
+    { key: 'address', control: address, label: 'IP address' },
+    { key: 'httpPort', control: http, label: 'HTTP port' },
+    { key: 'httpsPort', control: https, label: 'HTTPS port' },
+    { key: 'adminPort', control: admin, label: 'Admin port' },
+  ]);
 }
 
 function logForm() {
@@ -250,7 +289,12 @@ function logForm() {
     keep.value = current.keepDays;
     size.value = current.maxTotalMegabytes;
     updateQueries();
-  }, { enabled: 'Logging', queryStrings: 'Query names', keepDays: 'Retention (days)', maxTotalMegabytes: 'Limit (MB)' });
+  }, () => [
+    { key: 'enabled', control: enabled.control, label: 'Logging' },
+    { key: 'queryStrings', control: queries.control, label: 'Query names' },
+    { key: 'keepDays', control: keep, label: 'Retention (days)' },
+    { key: 'maxTotalMegabytes', control: size, label: 'Limit (MB)' },
+  ]);
 }
 
 function passwordForm() {

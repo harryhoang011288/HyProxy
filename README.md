@@ -452,7 +452,7 @@ With approval, run the second command elevated without `-WhatIf`. Confirm each c
 
 ## Managing the proxy
 
-The HyProxy dashboard follows your system's light or dark appearance. On narrow screens, use the menu button beside the HyProxy icon to open the page list. Press Escape inside the list to return to the menu button. Choosing a page moves keyboard focus to its heading. In *Settings*, choose a section under *Jump to* and select *Go*. Browser Back moves between sections without clearing drafts on that page.
+The HyProxy dashboard follows your system's light or dark appearance. On narrow screens, use the menu button beside the HyProxy icon to open the page list. Press Escape inside the list to return to the menu button. Choosing a page moves keyboard focus to its heading. In *Settings*, choose a section under *Jump to* and select *Go*. Browser Back moves between sections without clearing drafts on that page. If you leave *Settings* with unsaved *Ports* or *Traffic log* changes, choose *Stay* to return to the draft or *Discard* to leave without saving. Signing out or losing your session clears the form.
 
 Sign-out clears this tab immediately. If the server is unreachable, server-side revocation may have to wait for expiry. Sessions expire after one hour without operator activity and after 12 hours in all cases. Automatic refreshes alone do not extend a session. Five consecutive failed sign-in or current-password checks for one account trigger a one-minute wait for that account. A successful check or 15 minutes without a failure clears its count. Each proxy also limits total password checks across all accounts to 30 in a rolling minute.
 
