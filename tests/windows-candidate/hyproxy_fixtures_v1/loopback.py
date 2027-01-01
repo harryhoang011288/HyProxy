@@ -32,7 +32,16 @@ def headers(site, media=None):
         result['Content-Type'] = media
     return result
 
+class OriginServer(ThreadingHTTPServer):
+    # The proxy stops first. On Windows that can reset pooled connections while workers
+    # report socket errors. Join the workers in server_close before Python finalizes stderr.
+    daemon_threads = False
+    block_on_close = True
+
+
 class Origin(BaseHTTPRequestHandler):
+    # Bound even a stray loopback connection that never sends a request.
+    timeout = 65
     protocol_version = 'HTTP/1.1'
     disable_nagle_algorithm = True
     def handle_visitor(self):
@@ -64,7 +73,7 @@ class Pilot:
         with contextlib.ExitStack() as stack:
             self.work = Path(stack.enter_context(tempfile.TemporaryDirectory(
                 prefix='hyproxy-pilot-', dir=os.environ.get('HYPROXY_PILOT_TEMP'))))
-            self.origin = stack.enter_context(ThreadingHTTPServer((LOOP,0),Origin))
+            self.origin = stack.enter_context(OriginServer((LOOP,0),Origin))
             self.origin.count = 0
             self.origin.last = None
             self.origin.capture = self.capture

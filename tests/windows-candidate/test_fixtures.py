@@ -3,18 +3,39 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import threading
 import unittest
 from unittest.mock import Mock, call, patch
 
 from hyproxy_fixtures_v1.cases import cases, controls
-from hyproxy_fixtures_v1.loopback import Pilot, policy
+from hyproxy_fixtures_v1.loopback import LOOP, Origin, OriginServer, Pilot, policy
 from hyproxy_fixtures_v1.performance import BODY, MODES
 
 
 class FixtureTests(unittest.TestCase):
+    def test_closing_the_origin_joins_the_keep_alive_worker(self):
+        workers = []
+        started = threading.Event()
+
+        class Handler(Origin):
+            def handle(self):
+                workers.append(threading.current_thread())
+                started.set()
+                super().handle()
+
+        with OriginServer((LOOP, 0), Handler) as server:
+            server.timeout = 5
+            with socket.create_connection(server.server_address, timeout=5):
+                server.handle_request()
+                self.assertTrue(started.wait(5))
+                self.assertTrue(workers[0].is_alive())
+                self.assertFalse(workers[0].daemon)
+        self.assertFalse(workers[0].is_alive())
+
     def test_v1_inputs_match_the_original_workload(self):
         # Hash generated payloads, including body bytes, independently of checkout line endings.
         def digest(value):
