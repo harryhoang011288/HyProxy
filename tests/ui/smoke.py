@@ -13,6 +13,8 @@ from urllib.request import urlopen, Request
 
 from playwright.sync_api import sync_playwright, expect
 
+from assets_check import check_assets
+from audit_check import check_settings_audit
 from details_check import check_details
 from draft_check import check_draft
 from editing_check import check_editing
@@ -1124,27 +1126,131 @@ def check_operator_monitoring(page):
     expect(routes).to_contain_text("Routes ready")
 
 
-def check_settings_audit(page, before, current):
-    navigation = page.get_by_role("navigation")
-    navigation.get_by_role("link", name="Accounts").click()
-    rows = page.locator(".audit-log tbody tr")
-    change = rows.filter(has_text="Saved settings")
-    expect(change).to_have_count(1)
-    expect(change).to_contain_text(f"Version {before} → {current}")
-    expect(change).to_contain_text("Sites (1)")
-    expect(change).not_to_contain_text("East")
-    export = rows.filter(has_text="Prepared settings export")
-    expect(export).to_have_count(1)
-    expect(export.get_by_text(f"Version {current}", exact=True)).to_be_visible()
-    navigation.get_by_role("link", name="Settings").click()
+def check_journey(page, browser, url, password, public, settings):
+    check_dashboard(page)
+    legacy_warning = page.get_by_text("Intranet still has acceptAnyCertificate", exact=False)
+    expect(legacy_warning).to_be_visible()
+    check_freshness(page)
+    page.get_by_role("button", name="Edit Intranet").click()
+    page.get_by_text("More settings", exact=True).click()
+    expect(page.get_by_role("checkbox", name="Accept any certificate", exact=False)).to_have_count(0)
+    expect(page.get_by_role("dialog")).to_contain_text("valid certificate trusted by this computer")
+    page.get_by_label("Requests per minute per client IP").fill("60")
+    page.get_by_label("Set response headers").fill("X-Office: test")
+    page.get_by_label("Set request headers").fill("X-Region: East\nx-region: West")
+    test = page.get_by_role("button", name="Test", exact=True)
+    test.click()
+    expect(page.get_by_role("dialog")).to_contain_text("is repeated")
+    page.get_by_label("Set request headers").fill("X-Region: East")
+    page.get_by_label("Page to check").fill("/status")
+    page.get_by_label("Only a success").check()
+    with page.expect_request("**/api/test-server") as probe:
+        test.click()
+    assert probe.value.post_data_json == {
+        "address": "http://127.0.0.1:1", "hosts": ["intranet.example"], "sendOriginalHost": True,
+        "path": "/status", "requireSuccess": True, "requestHeaders": {"X-Region": "East"},
+    }
+    with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith("/api/config")) as commit:
+        check_route_save(page)
+    previous_version = commit.value.request.post_data_json["basedOn"]
+    saved_version = commit.value.json()["version"]
+    assert previous_version != saved_version
+    check_events(page)
+    check_draft(page)
+    check_validation(page)
+    check_sections(page)
+    page.reload()
+    expect(page.get_by_text("60 requests per minute", exact=False)).to_be_visible()
+    expect(legacy_warning).to_have_count(0)
+    saved = json.loads(settings.read_text(encoding="utf-8"))
+    assert saved["sites"][0]["acceptAnyCertificate"] is False
+    assert saved["rules"][0]["sites"] == ["Intranet"]
+    assert saved["sites"][0]["responseHeaders"] == {"X-Office": "test"}
+    try:
+        urlopen(Request(f"http://127.0.0.1:{public}/", headers={"Host": "intranet.example"}), timeout=5)
+    except HTTPError as failure:
+        assert failure.code == 403
+    else:
+        raise AssertionError("Request should have been blocked")
+
+    page.get_by_role("link", name="Traffic", exact=True).click()
+    page.get_by_label("Which requests").select_option("blocked")
+    request = page.get_by_role("row").filter(has_text="GET intranet.example/")
+    expect(request).to_contain_text("Blocked")
+    expect(request).to_contain_text('By the rule "Office only"')
+    page.get_by_label("Find requests").fill("absent.example")
+    expect(page.get_by_text("No matching requests")).to_be_visible()
+    page.get_by_label("Find requests").clear()
+    expect(request).to_be_visible()
+
+    check_operator_monitoring(page)
+    database = page.locator("section").filter(has=page.get_by_role("heading", name="Country database"))
+    expect(database).to_contain_text("Bundled")
+    expect(database).to_contain_text("SHA-256")
+    logging = page.get_by_label("Write every request to a file")
+    queries = page.get_by_label("Include query parameter names in CSV files")
+    logging.uncheck()
+    expect(queries).to_be_disabled()
+    logging.check()
+    expect(queries).to_be_enabled()
+    with page.expect_download() as download:
+        page.get_by_role("button", name="Export JSON").click()
+    data = json.loads(download.value.path().read_text(encoding="utf-8"))
+    assert data == saved
+    page.get_by_role("button", name="Show backups").click()
+    page.get_by_role("button", name="Restore", exact=True).first.click()
+    comparison = page.get_by_role("dialog", name="Replace active settings?")
+    expect(comparison).to_contain_text("Intranet · Requests per minute")
+    expect(comparison).to_contain_text("Current · 60")
+    expect(comparison).to_contain_text("Proposed · 0")
+    expect(comparison).to_contain_text("X-Region")
+    expect(comparison).not_to_contain_text("East")
+    comparison.get_by_role("button", name="Cancel").click()
+    assert json.loads(settings.read_text(encoding="utf-8")) == saved
+    page.get_by_role("button", name="Restore", exact=True).first.click()
+    with page.expect_event("load"):
+        page.get_by_role("button", name="Replace settings").click()
+    expect(page.get_by_role("button", name="Import JSON")).to_be_visible()
+    assert json.loads(settings.read_text(encoding="utf-8"))["sites"][0]["requestsPerMinute"] == 0
+    page.get_by_label("Configuration file").set_input_files(download.value.path())
+    page.get_by_role("button", name="Import JSON").click()
+    with page.expect_event("load"):
+        page.get_by_role("button", name="Replace settings").click()
+    assert json.loads(settings.read_text(encoding="utf-8")) == saved
+    check_busy_port(page, public)
+    check_server_tests(page)
+    check_shared_rule(page, settings)
+    check_rule_paths(page, settings)
+    check_rule_toggle(page, settings)
+    check_country_blocks(page, settings)
+    check_site_countries(page, settings)
+    check_waf(page, settings)
+    check_security_report(page)
+    check_country_groups(page, settings)
+    check_editing(page, browser, url, password, settings)
+    # Keep server revocation pending while checking that the tab signs out immediately.
+    pending = []
+    page.route("**/api/sign-out", lambda route: pending.append(route), times=1)
+    with page.expect_request("**/api/sign-out"):
+        page.get_by_role("button", name="Sign out").click()
+    expect(page.get_by_label("Password", exact=True)).to_be_visible(timeout=4000)
+    expect(page.get_by_role("navigation")).to_have_count(0)
+    assert page.evaluate("""['reverse-proxy-key', 'reverse-proxy-account']
+        .every(key => sessionStorage.getItem(key) === null)""")
+    with page.expect_response("**/api/sign-out"):
+        pending[0].continue_()
+    page.get_by_label("Password", exact=True).fill(password)
+    page.get_by_role("button", name="Sign in").click()
+    expect(page.get_by_role("button", name="Edit Intranet")).to_be_visible()
 
 
-def exercise(folder, chromium=None):
+def exercise(folder, scenario, chromium, package):
     exe = Path(__file__).resolve().parents[2] / "src/ReverseProxy/bin/Release/net10.0/ReverseProxy.dll"
-    command = ["dotnet", str(exe), "--data", str(folder)]
+    command = [str(package)] if package else ["dotnet", str(exe)]
+    data = ["--data", str(folder)]
     environment = {k: v for k, v in os.environ.items() if not k.upper().startswith("HYPROXY_SYNC_")}
     password = secrets.token_urlsafe(24)
-    subprocess.run([command[0], command[1], "set-password", *command[2:]], input=(password + "\n").encode(), env=environment, check=True)
+    subprocess.run([*command, "set-password", *data], input=(password + "\n").encode(), env=environment, check=True)
     public, admin = ports()
     config = {
         "listen": {"address": "127.0.0.1", "httpPort": public, "httpsPort": None, "adminPort": admin},
@@ -1158,7 +1264,7 @@ def exercise(folder, chromium=None):
     config["sites"][0]["acceptAnyCertificate"] = True
     settings = folder / "config.json"
     settings.write_text(json.dumps(config), encoding="utf-8")
-    process = subprocess.Popen(command, env=environment)
+    process = subprocess.Popen([*command, *data], env=environment)
     url = f"http://127.0.0.1:{admin}/"
     try:
         for _ in range(100):
@@ -1173,6 +1279,11 @@ def exercise(folder, chromium=None):
         else:
             raise TimeoutError("Admin listener did not start")
 
+        if scenario in ("journey", "assets"):
+            check_assets(url)
+        if scenario == "assets":
+            return
+
         with sync_playwright() as playwright:
             browser = (playwright.chromium.launch(executable_path=chromium) if chromium
                        else playwright.chromium.launch(channel="msedge"))
@@ -1183,122 +1294,10 @@ def exercise(folder, chromium=None):
             page.goto(url)
             page.get_by_label("Password", exact=True).fill(password)
             page.get_by_role("button", name="Sign in").click()
-            check_dashboard(page)
-            legacy_warning = page.get_by_text("Intranet still has acceptAnyCertificate", exact=False)
-            expect(legacy_warning).to_be_visible()
-            check_freshness(page)
-            page.get_by_role("button", name="Edit Intranet").click()
-            page.get_by_text("More settings", exact=True).click()
-            expect(page.get_by_role("checkbox", name="Accept any certificate", exact=False)).to_have_count(0)
-            expect(page.get_by_role("dialog")).to_contain_text("valid certificate trusted by this computer")
-            page.get_by_label("Requests per minute per client IP").fill("60")
-            page.get_by_label("Set response headers").fill("X-Office: test")
-            page.get_by_label("Set request headers").fill("X-Region: East\nx-region: West")
-            test = page.get_by_role("button", name="Test", exact=True)
-            test.click()
-            expect(page.get_by_role("dialog")).to_contain_text("is repeated")
-            page.get_by_label("Set request headers").fill("X-Region: East")
-            page.get_by_label("Page to check").fill("/status")
-            page.get_by_label("Only a success").check()
-            with page.expect_request("**/api/test-server") as probe:
-                test.click()
-            assert probe.value.post_data_json == {
-                "address": "http://127.0.0.1:1", "hosts": ["intranet.example"], "sendOriginalHost": True,
-                "path": "/status", "requireSuccess": True, "requestHeaders": {"X-Region": "East"},
-            }
-            with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith("/api/config")) as commit:
-                check_route_save(page)
-            previous_version = commit.value.request.post_data_json["basedOn"]
-            saved_version = commit.value.json()["version"]
-            assert previous_version != saved_version
-            check_events(page)
-            check_draft(page)
-            check_validation(page)
-            check_sections(page)
-            page.reload()
-            expect(page.get_by_text("60 requests per minute", exact=False)).to_be_visible()
-            expect(legacy_warning).to_have_count(0)
-            saved = json.loads(settings.read_text(encoding="utf-8"))
-            assert saved["sites"][0]["acceptAnyCertificate"] is False
-            assert saved["rules"][0]["sites"] == ["Intranet"]
-            assert saved["sites"][0]["responseHeaders"] == {"X-Office": "test"}
-            try:
-                urlopen(Request(f"http://127.0.0.1:{public}/", headers={"Host": "intranet.example"}), timeout=5)
-            except HTTPError as failure:
-                assert failure.code == 403
+            if scenario == "audit":
+                check_settings_audit(page, settings)
             else:
-                raise AssertionError("Request should have been blocked")
-
-            page.get_by_role("link", name="Traffic", exact=True).click()
-            page.get_by_label("Which requests").select_option("blocked")
-            request = page.get_by_role("row").filter(has_text="GET intranet.example/")
-            expect(request).to_contain_text("Blocked")
-            expect(request).to_contain_text('By the rule "Office only"')
-            page.get_by_label("Find requests").fill("absent.example")
-            expect(page.get_by_text("No matching requests")).to_be_visible()
-            page.get_by_label("Find requests").clear()
-            expect(request).to_be_visible()
-
-            check_operator_monitoring(page)
-            database = page.locator("section").filter(has=page.get_by_role("heading", name="Country database"))
-            expect(database).to_contain_text("Bundled")
-            expect(database).to_contain_text("SHA-256")
-            logging = page.get_by_label("Write every request to a file")
-            queries = page.get_by_label("Include query parameter names in CSV files")
-            logging.uncheck()
-            expect(queries).to_be_disabled()
-            logging.check()
-            expect(queries).to_be_enabled()
-            with page.expect_download() as download:
-                page.get_by_role("button", name="Export JSON").click()
-            data = json.loads(download.value.path().read_text(encoding="utf-8"))
-            assert data == saved
-            check_settings_audit(page, previous_version, saved_version)
-            page.get_by_role("button", name="Show backups").click()
-            page.get_by_role("button", name="Restore", exact=True).first.click()
-            comparison = page.get_by_role("dialog", name="Replace active settings?")
-            expect(comparison).to_contain_text("Intranet · Requests per minute")
-            expect(comparison).to_contain_text("Current · 60")
-            expect(comparison).to_contain_text("Proposed · 0")
-            expect(comparison).to_contain_text("X-Region")
-            expect(comparison).not_to_contain_text("East")
-            comparison.get_by_role("button", name="Cancel").click()
-            assert json.loads(settings.read_text(encoding="utf-8")) == saved
-            page.get_by_role("button", name="Restore", exact=True).first.click()
-            with page.expect_event("load"):
-                page.get_by_role("button", name="Replace settings").click()
-            expect(page.get_by_role("button", name="Import JSON")).to_be_visible()
-            assert json.loads(settings.read_text(encoding="utf-8"))["sites"][0]["requestsPerMinute"] == 0
-            page.get_by_label("Configuration file").set_input_files(download.value.path())
-            page.get_by_role("button", name="Import JSON").click()
-            with page.expect_event("load"):
-                page.get_by_role("button", name="Replace settings").click()
-            assert json.loads(settings.read_text(encoding="utf-8")) == saved
-            check_busy_port(page, public)
-            check_server_tests(page)
-            check_shared_rule(page, settings)
-            check_rule_paths(page, settings)
-            check_rule_toggle(page, settings)
-            check_country_blocks(page, settings)
-            check_site_countries(page, settings)
-            check_waf(page, settings)
-            check_security_report(page)
-            check_country_groups(page, settings)
-            check_editing(page, browser, url, password, settings)
-            # Keep server revocation pending while checking that the tab signs out immediately.
-            pending = []
-            page.route("**/api/sign-out", lambda route: pending.append(route), times=1)
-            with page.expect_request("**/api/sign-out"):
-                page.get_by_role("button", name="Sign out").click()
-            expect(page.get_by_label("Password", exact=True)).to_be_visible(timeout=4000)
-            expect(page.get_by_role("navigation")).to_have_count(0)
-            assert page.evaluate("""['reverse-proxy-key', 'reverse-proxy-account']
-                .every(key => sessionStorage.getItem(key) === null)""")
-            with page.expect_response("**/api/sign-out"):
-                pending[0].continue_()
-            page.get_by_label("Password", exact=True).fill(password)
-            page.get_by_role("button", name="Sign in").click()
-            expect(page.get_by_role("button", name="Edit Intranet")).to_be_visible()
+                check_journey(page, browser, url, password, public, settings)
             assert not errors, errors
             browser.close()
     finally:
@@ -1309,7 +1308,16 @@ def exercise(folder, chromium=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chromium", metavar="PATH", help="Use a local Chromium executable instead of Edge.")
+    parser.add_argument("--scenario", choices=("all", "journey", "audit", "assets"), default="all")
+    parser.add_argument("--package", type=Path, help="Check the dashboard served by a verified test executable.")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="hyproxy-ui-") as directory:
-        exercise(Path(directory), args.chromium)
-    print("Admin browser smoke test passed.")
+    if args.package and args.scenario != "assets":
+        parser.error("--package requires --scenario assets")
+    # Audit counts belong to a single operator session in a fresh data directory.
+    scenarios = ("journey", "audit") if args.scenario == "all" else (args.scenario,)
+    for scenario in scenarios:
+        with tempfile.TemporaryDirectory(prefix="hyproxy-ui-") as directory:
+            exercise(Path(directory), scenario, args.chromium, args.package)
+        print(f"Admin {scenario} scenario passed.")
+    if args.scenario == "all":
+        print("Admin browser smoke test passed.")

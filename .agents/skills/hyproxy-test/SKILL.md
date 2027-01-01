@@ -60,6 +60,8 @@ For a complete Windows candidate check follow [Development checks](../../../READ
 
 When another PowerShell script needs counts, use `$counts = & $verify -Suite DotNet -Filter $filter -PassThru`. The script checks the TRX for that invocation and returns one object with integer `Passed`, `Failed` and `Skipped` fields. The [original skill command](scripts/verify.ps1) forwards to the same runner.
 
+The [browser runner](../../../tests/ui/smoke.py) uses separate temporary settings for the operator journey and settings audit. After building Release, use `python -B tests/ui/smoke.py --scenario audit` or `--scenario journey` to isolate one in Edge. Supply `--chromium` with a browser path on Linux. Check the dashboard manifest in `DashboardAssetsTests` and the extracted executable in Windows verification. JavaScript test discovery includes nested `*.test.mjs` files.
+
 The script stops at the first failure. Run independent suites separately when needed. Never point a fixture at production data.
 
 ## Investigate failures

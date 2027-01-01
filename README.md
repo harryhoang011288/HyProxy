@@ -662,6 +662,8 @@ To return to the bundled data, run `.\ReverseProxy.exe country-db-reset` and res
 
 ## Build it from the source code
 
+See [Project architecture](docs/architecture.md) for the two server lifetimes, settings publication, dashboard resources and verification commands.
+
 You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). Run commands from the repository root. `global.json` selects stable 10.0.405 or a newer patch in the 10.0.4xx feature band. Check `dotnet --version` before building. To build an unsigned development copy from the folder with `ReverseProxy.slnx`, use a fresh destination. Only the synchronization guide ships in the package.
 
 ```powershell
@@ -717,6 +719,8 @@ $result | ConvertTo-Json
 The script checks the revision and clean working tree, validates project skills, runs the full Windows suite, rehearses rollback, and verifies that promotion rejects the unsigned test package. Retain the success record with the test logs. Its hashes identify the test build. For signed release approval use the separate checks in [Install](#install).
 
 Windows CI also runs a [paired startup comparison](tests/windows-candidate/README.md#comparing-cold-startup) against the Phase 25 package on the same runner. The candidate executable must be at most 100 MiB (104,857,600 bytes). After retaining the reports, CI checks [five startup budgets](tests/windows-candidate/README.md#paired-startup-limits). A regression requires the same metric to exceed its absolute and relative limits in at least three of four pairs. Review `startup.json` alongside `identity.json` for process readiness, the first 24 simultaneous GETs, the equivalent warm burst and both executable and ZIP sizes.
+
+The browser smoke test runs the main journey and a separate settings audit with fresh data. After a Release build, run `python -B tests/ui/smoke.py --scenario audit` or `--scenario journey` for one scenario. Add `--chromium /usr/bin/chromium` on Linux or supply the local browser path. The journey verifies embedded dashboard files. Windows verification also checks them in the extracted executable.
 
 For individual suites, run `pwsh -NoProfile -File tests/scripts/verify.ps1` with `-Suite JavaScript`, `-Suite Browser`, `-Suite PowerShell` or `-Suite DotNet -Filter 'FullyQualifiedName~RoutingTests'`. Edge exercises a temporary loopback service. The PowerShell tests simulate upgrade and rollback failures and certificate enrollment using isolated folders and test doubles. CI runs `-Suite LinuxTimeout` separately on Linux for the TCP backlog test that Windows skips.
 
