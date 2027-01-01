@@ -85,6 +85,8 @@ To test on isolated staging, record the matching digests and local ports. Stop o
 
 The publisher and followers check about every two seconds. Changes are eventually visible across the group. Check each follower's status after a change. If a file is unavailable or invalid, a follower continues with its last valid settings and retries. A stopped publisher leaves the latest file available. Successful reads alone do not prove that the publisher is running.
 
+Each machine retries a failed write to its own `config.last-good.json` even when the share is unavailable. A follower keeps its own ports in this copy. Check event 126 for a local recovery warning and 127 for recovery. A successful share update alone cannot confirm that the local copy is current.
+
 If the publisher's local `config.json` is missing or invalid at startup, it uses `config.last-good.json` when available and suspends publication. With no usable copy it starts with empty settings and still leaves the shared file alone. Verify the intended settings before saving them from the admin page, restoring a backup or repairing `config.json`. Publication resumes after validation. Repeated JSON properties and site prefixes with semicolons or segments ending in dots fail validation.
 
 A follower with a missing local file uses its own safety copy to recover the last working sites and listener settings. The next successful synchronization rebuilds its cache. A follower with no valid local copy keeps shared sites offline. Restore a local backup with the correct listener settings and restart that machine.

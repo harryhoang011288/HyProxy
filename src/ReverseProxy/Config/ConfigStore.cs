@@ -99,6 +99,7 @@ public sealed class ConfigStore : IDisposable
 
     public ConfigSnapshot Current => _current;
     public string? FileError => _fileError;
+    public bool RecoveryCopyPending => _file.RecoveryCopyPending;
     public ConfigSyncStatus SyncStatus => _sync.Status;
     internal bool MissingFollowerSettings { get; }
 
@@ -259,59 +260,78 @@ public sealed class ConfigStore : IDisposable
 
     internal void LookForChanges()
     {
-        if (_sync.IsFollower)
+        // Followers must be able to repair their local copy even while the share is unavailable.
+        if (_sync.IsFollower && !RecoveryCopyPending)
         {
             return;
         }
 
         lock (_lock)
         {
-            try
+            if (_stopping.IsCancellationRequested)
             {
-                Reconcile(_file.Read());
+                return;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+
+            var attemptedCopy = false;
+            if (!_sync.IsFollower)
             {
-                ReportError(ex.Message);
+                try
+                {
+                    attemptedCopy = Reconcile(_file.Read());
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    ReportError(ex.Message);
+                }
+            }
+
+            if (!attemptedCopy)
+            {
+                _file.RetryRecoveryCopy(_current.Config);
             }
         }
 
         _publisher.Deliver();
     }
 
-    private void Reconcile(byte[]? bytes)
+    /// <returns>Whether this check already attempted to refresh the recovery copy.</returns>
+    private bool Reconcile(byte[]? bytes)
     {
         if (bytes is null)
         {
             _seen = null;
             ReportError("The settings file does not exist.");
-            return;
+            return false;
         }
 
         if (_fileError is null && bytes.AsSpan().SequenceEqual(_seen))
         {
-            return;
+            return false;
         }
 
         if (!ConfigSnapshot.TryRead(bytes, out var snapshot, out var error))
         {
             _seen = bytes;
             ReportError(error);
-            return;
+            return false;
         }
 
-        if (snapshot.Version != _current.Version)
+        var changed = snapshot.Version != _current.Version;
+        var repairing = _fileError is not null;
+        if (changed)
         {
             _history.Add(ConfigJson.Write(_current.Config));
             Commit(snapshot, "in config.json");
         }
-        else if (_fileError is not null)
+        else if (repairing)
         {
             _file.RememberAsGood(snapshot.Config);
         }
 
         _seen = bytes;
         _fileError = null;
+        return changed || repairing;
     }
 
     private void ReportError(string error)
