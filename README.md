@@ -133,6 +133,8 @@ Bind local IIS backends to loopback where possible. Keep port 8080 closed to oth
 3. **Add its certificate**, for `https://`: on the server, run `certlm.msc` and import the certificate with its private key (`.pfx`) into *Personal*. The proxy finds it by the host name within a minute. Renewed certificates are detected automatically when the service already has key access. For the [virtual account pilot](#pilot-a-virtual-service-account), grant access to the new key and restart after permission changes.
 4. **Point the name to the proxy** in DNS.
 
+Give each site a unique name. Two sites can share a host if their paths differ. Names and paths ignore case, so `/Sales` and `/sales/` count as the same path. A Unicode host and its Punycode spelling count as the same host. An exact host such as `shop.example.com` can coexist with `*.example.com` on the same path.
+
 The servers see the proxy's address as the client. The visitor's real address is in the `X-Forwarded-For` header. `X-Forwarded-Proto` and `X-Forwarded-Host` hold the original `http` or `https` and host name. To see visitors' addresses in the IIS log, open *Logging*, *Select Fields* in IIS Manager and add the request header `X-Forwarded-For`.
 
 ### HTTPS connections to your servers
