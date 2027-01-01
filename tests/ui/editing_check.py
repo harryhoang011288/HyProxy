@@ -160,3 +160,49 @@ def check_editing(page, browser, url, password, settings):
     expect(page.locator(".follower")).to_be_hidden()
     navigate("Sites")
     expect(page.get_by_role("button", name="Edit Intranet")).to_be_visible()
+
+
+def check_import_selection(page, settings):
+    # Hold an actual comparison until the operator has selected a different file.
+    before = settings.read_bytes()
+    picker = page.get_by_label("Configuration file", exact=True)
+    submit = page.get_by_role("button", name="Import JSON", exact=True)
+    section = page.locator("section").filter(has=submit)
+    pending = []
+
+    def preview(route):
+        pending.append(route)
+
+    def choose(name, content):
+        picker.set_input_files({"name": name, "mimeType": "application/json", "buffer": content})
+
+    page.route("**/api/config/import/preview", preview, times=1)
+    choose("original.json", before)
+    with page.expect_request("**/api/config/import/preview"):
+        submit.click()
+    expect(submit).to_be_disabled()
+    choose("replacement.json", b'{"log":{"keepDays":17}}')
+    route = pending[0]
+    response = route.fetch()
+    assert response.ok
+    route.fulfill(response=response)
+    expect(section.get_by_role("alert")).to_contain_text("File changed")
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    choose("damaged.json", b'{"sites":[{"name":"caf\xe9"}]}')
+    submit.click()
+    expect(section.get_by_role("alert")).to_contain_text("UTF-8")
+
+    # Valid JSON below the file cap can exceed the transport limit once the newlines are escaped.
+    sent = []
+
+    def unexpected(route):
+        sent.append(route.request)
+        route.abort()
+
+    page.route("**/api/config/import/preview", unexpected)
+    choose("large.json", b"{}" + b"\n" * (3 * 1024 * 1024))
+    submit.click()
+    expect(section.get_by_role("alert")).to_contain_text("request exceeds 5 MiB")
+    assert not sent
+    page.unroute("**/api/config/import/preview", unexpected)
+    assert settings.read_bytes() == before

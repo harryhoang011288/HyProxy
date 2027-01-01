@@ -2,7 +2,7 @@
 import { h, fill, icon, drawWhenChanged, formatTime } from './dom.js';
 import { ask as confirmChange, busy, Form, toast, updateEditorRole } from './form.js';
 import { ApiError, call, currentName, isSignedIn, noteActivity, onSignedOut, readTimeout, revokeSession, sessionSignal, useKey } from './api.js';
-import { forget, onSaved, refresh, state } from './state.js';
+import { forget, onConfigChanged, onSaved, refresh, state } from './state.js';
 import * as access from './access.js';
 import * as accounts from './accounts.js';
 import * as certificates from './certificates.js';
@@ -354,12 +354,15 @@ async function showSignIn(message) {
 }
 
 onSignedOut(() => showSignIn('You have been signed out. This happens after an hour without use, after 12 hours in any case, and when the service restarts.'));
+onConfigChanged(() => {
+  // Redraw even if a conflicting save failed and the next live poll is delayed.
+  if (['access', 'sites', 'settings'].includes(currentPage())) updatePage();
+});
+
 onSaved(() => {
   savedVersion = state.version;
   previousStatus = null;
   toast('Settings saved. Checking routes…');
-  // A status poll can fail or be delayed. Use the settings returned by the write immediately.
-  if (['access', 'sites', 'settings'].includes(currentPage())) updatePage();
   poll();
 }, review => confirmChange('Make sites inaccessible?',
   `No country will pass both trusted lists for ${review.unavailable.join(', ')}. All visitors to these sites will be denied access.`,

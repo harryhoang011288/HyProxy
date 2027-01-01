@@ -152,6 +152,10 @@ async function saveOrSay(change, isSame) {
 
 function describe(rule, index, total, update, follower) {
   const isSame = remember(config => config.rules);
+  const openRule = () => {
+    if (!isSame()) return toast('Rules changed. Reopen the rule from the current list.');
+    edit(index);
+  };
   const move = to => saveOrSay(config => config.rules.splice(to, 0, ...config.rules.splice(index, 1)), isSame);
   async function toggle({ target }) {
     const session = sessionSignal();
@@ -186,12 +190,12 @@ function describe(rule, index, total, update, follower) {
     h('div', { class: 'what' }, h('h3', {}, rule.name), h('div', { class: 'quiet-text' }, conditions.length === 0 ? 'Everything' : capital(conditions.join('; ')))),
     follower ? h('div', { class: 'buttons' },
       h('span', {}, rule.enabled ? 'On' : 'Off'),
-      h('button', { type: 'button', 'aria-label': `View ${rule.name}`, onclick: () => edit(index) }, 'View'))
+      h('button', { type: 'button', 'aria-label': `View ${rule.name}`, onclick: openRule }, 'View'))
     : h('div', { class: 'buttons' },
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: rule.enabled, onchange: toggle }), 'On'),
       iconButton('up', `Move ${rule.name} up`, () => move(index - 1), index === 0),
       iconButton('down', `Move ${rule.name} down`, () => move(index + 1), index === total - 1),
-      h('button', { type: 'button', 'aria-label': `Edit ${rule.name}`, onclick: () => edit(index) }, 'Edit'),
+      h('button', { type: 'button', 'aria-label': `Edit ${rule.name}`, onclick: openRule }, 'Edit'),
       h('button', { type: 'button', class: 'quiet', 'aria-label': `Delete ${rule.name}`, onclick: () => remove(rule, index, isSame) }, 'Delete')));
 }
 

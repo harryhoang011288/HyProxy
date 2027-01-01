@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 globalThis.sessionStorage = { getItem: () => null, removeItem() {}, setItem() {} };
 const { call, isSignedIn, onSignedOut, useKey } = await import('../../src/ReverseProxy/Admin/Ui/api.js');
-const { forget, onSaved, refresh, remember, replaceConfig, save, state } = await import('../../src/ReverseProxy/Admin/Ui/state.js');
+const { forget, onConfigChanged, onSaved, refresh, remember, replaceConfig, save, state } = await import('../../src/ReverseProxy/Admin/Ui/state.js');
 
 test.beforeEach(() => {
   useKey('first');
@@ -221,4 +221,18 @@ test('the read deadline never cancels or retries a settings write', async t => {
   assert.deepEqual(await call('PUT', '/api/config', {}), { version: 'new' });
   assert.equal(send.mock.callCount(), 1);
   assert.equal(timer.mock.callCount(), 0);
+});
+
+test('a conflicting change redraws the adopted settings without reporting a successful save', async t => {
+  const seen = [];
+  const saved = t.mock.fn();
+  onSaved(saved);
+  onConfigChanged(() => seen.push([state.version, state.config.rules]));
+  t.after(() => onConfigChanged(() => {}));
+  const config = { ...state.config, rules: [{ name: 'New target' }] };
+  t.mock.method(globalThis, 'fetch', async (path, { method }) =>
+    method === 'PUT' ? Response.json({}, { status: 409 }) : Response.json({ version: 'new', config }));
+  await assert.rejects(save(draft => { draft.rules = []; }, remember(c => c.rules)), { status: 409 });
+  assert.deepEqual(seen, [['new', config.rules]]);
+  assert.equal(saved.mock.callCount(), 0);
 });
