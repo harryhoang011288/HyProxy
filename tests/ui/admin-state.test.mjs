@@ -178,3 +178,47 @@ test('becoming a follower during review blocks confirmation and replacement writ
   await assert.rejects(replaceConfig('restore', { id: 'latest' }, 'base'), /publisher/);
   assert.equal(send.mock.callCount(), 1);
 });
+
+test('a status read can time out after the headers without ending the session or publishing partial data', async t => {
+  const deadline = new AbortController();
+  const timer = t.mock.method(AbortSignal, 'timeout', () => deadline.signal);
+  const reading = Promise.withResolvers();
+  t.mock.method(globalThis, 'fetch', async (_, { signal }) => ({
+    status: 200, ok: true,
+    text() {
+      reading.resolve();
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+    },
+  }));
+  const previous = state.live;
+  const update = refresh();
+  await reading.promise;
+  assert.deepEqual(timer.mock.calls[0].arguments, [6000]);
+  deadline.abort();
+  await assert.rejects(update, { status: 408 });
+  assert.equal(isSignedIn(), true);
+  assert.equal(state.live, previous);
+});
+
+test('a late unauthorized response after a read timeout cannot sign out the current user', async t => {
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', () => deadline.signal);
+  const reply = Promise.withResolvers();
+  t.mock.method(globalThis, 'fetch', () => reply.promise);
+  const pending = call('GET', '/api/live');
+  deadline.abort();
+  reply.resolve(new Response(null, { status: 401 }));
+  await assert.rejects(pending, { status: 408 });
+  assert.equal(isSignedIn(), true);
+});
+
+test('the read deadline never cancels or retries a settings write', async t => {
+  const timer = t.mock.method(AbortSignal, 'timeout', () => AbortSignal.abort());
+  const send = t.mock.method(globalThis, 'fetch', async (_, { signal }) => {
+    assert.equal(signal.aborted, false);
+    return Response.json({ version: 'new' });
+  });
+  assert.deepEqual(await call('PUT', '/api/config', {}), { version: 'new' });
+  assert.equal(send.mock.callCount(), 1);
+  assert.equal(timer.mock.callCount(), 0);
+});

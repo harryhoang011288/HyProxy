@@ -62,9 +62,15 @@ export async function revokeSession() {
   }
 }
 
-export async function call(method, path, body) {
+// Bound reads through the end of the response body. A write may already have committed.
+export const readTimeout = 6000;
+
+export async function call(method, path, body, pageSignal) {
   const headers = {};
-  const { signal } = session;
+  const owner = session.signal;
+  const signal = method === 'GET'
+    ? AbortSignal.any([owner, AbortSignal.timeout(readTimeout), ...(pageSignal ? [pageSignal] : [])])
+    : owner;
   if (key !== null) {
     headers.Authorization = `Bearer ${key}`;
     if (performance.now() < activityUntil) headers['X-HyProxy-Activity'] = '1';
@@ -88,7 +94,9 @@ export async function call(method, path, body) {
   }
 
   // Abort also invalidates answers that were already on their way.
-  if (signal.aborted) throw new ApiError(401, { message: 'This session has ended.' });
+  if (owner.aborted) throw new ApiError(401, { message: 'This session has ended.' });
+  if (pageSignal?.aborted) throw new ApiError(0, { message: 'The page was closed.' });
+  if (signal.aborted) throw new ApiError(408, { message: 'The proxy took too long to respond.' });
   if (response.status === 401 && key !== null) {
     useKey(null);
     whenSignedOut();

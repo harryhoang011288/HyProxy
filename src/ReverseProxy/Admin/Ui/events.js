@@ -7,7 +7,7 @@ const levels = { error: 'Error', warning: 'Warning', info: 'Information' };
 
 export const title = 'Events';
 
-export function open(page) {
+export function open(page, pageSignal) {
   const list = h('div', { class: 'table event-log', hidden: true });
   const status = h('p', { role: 'status', class: 'answer' }, 'Loading events…');
   const problem = h('p', { role: 'alert', class: 'problem' });
@@ -32,9 +32,9 @@ export function open(page) {
 
   async function refresh() {
     const request = ++started;
-    const events = await call('GET', '/api/events').catch(() => null);
+    const events = await call('GET', '/api/events', undefined, pageSignal).catch(() => null);
     // The automatic poll can overtake a manual retry, or finish after leaving Events.
-    if (session.aborted || !page.isConnected || request < received) return;
+    if (session.aborted || pageSignal.aborted || !page.isConnected || request < received) return;
     received = request;
 
     if (!Array.isArray(events) || events.some(event => !Object.hasOwn(levels, event?.level)
@@ -54,5 +54,15 @@ export function open(page) {
     draw(events);
   }
 
-  return refresh;
+  // A slow Events request can span several live polls. Retry stays independent.
+  let polling = false;
+  return async () => {
+    if (polling) return;
+    polling = true;
+    try {
+      await refresh();
+    } finally {
+      polling = false;
+    }
+  };
 }

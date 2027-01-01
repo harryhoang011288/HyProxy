@@ -297,7 +297,7 @@ def check_country_blocks(page, settings):
     save.click()
     expect(unrestricted).to_be_visible()
     expect(answer).to_contain_text("Allowed.")
-    expect(page.locator(".notices")).to_contain_text("Status temporarily unavailable.")
+    expect(page.locator(".freshness")).to_contain_text("Status temporarily unavailable.")
     page.unroute("**/api/live?*", failed_poll)
     assert json.loads(settings.read_text(encoding="utf-8")) == {**enabled, "requireTrustedCountry": False}
     page.reload()
@@ -1027,6 +1027,39 @@ def check_dashboard(page):
     expect(page.get_by_role("link", name="Sites", exact=True)).to_have_attribute("aria-current", "page")
 
 
+def check_freshness(page):
+    endpoint = "**/api/live?*"
+    pending = []
+    status = page.locator('.freshness[role="status"]')
+    navigation = page.get_by_role("navigation")
+    traffic = page.get_by_role("heading", name="Traffic", exact=True)
+    notices = page.locator(".notices")
+
+    # Leave the first request unanswered. The dashboard must time it out and start a retry
+    # without operator intervention. Hold the retry too, so navigation cannot mask a failure.
+    def stall(route):
+        pending.append(route)
+
+    page.route(endpoint, stall)
+    try:
+        page.wait_for_event("request", predicate=lambda request: "/api/live?" in request.url)
+        with page.expect_request(endpoint, timeout=14000):
+            expect(status).to_contain_text("Last updated", timeout=10000)
+            expect(status).to_contain_text("Trying again…")
+            expect(notices).to_contain_text("Intranet still has acceptAnyCertificate")
+            navigation.get_by_role("link", name="Traffic", exact=True).press("Enter")
+            expect(traffic).to_be_focused()
+            expect(status).to_contain_text("Last updated")
+        expect(status).to_contain_text("Trying again…")
+        assert len(pending) == 2
+        pending[1].continue_()
+        expect(status).to_have_text("Live updates resumed.")
+        expect(traffic).to_be_focused()
+    finally:
+        page.unroute(endpoint, stall)
+        navigation.get_by_role("link", name="Sites", exact=True).click()
+
+
 def check_operator_monitoring(page):
     page.locator("nav").get_by_text("Accounts").click()
     expect(page.get_by_text("Audit history", exact=True)).to_be_visible()
@@ -1138,6 +1171,7 @@ def exercise(folder, chromium=None):
             check_dashboard(page)
             legacy_warning = page.get_by_text("Intranet still has acceptAnyCertificate", exact=False)
             expect(legacy_warning).to_be_visible()
+            check_freshness(page)
             page.get_by_role("button", name="Edit Intranet").click()
             page.get_by_text("More settings", exact=True).click()
             expect(page.get_by_role("checkbox", name="Accept any certificate", exact=False)).to_have_count(0)
