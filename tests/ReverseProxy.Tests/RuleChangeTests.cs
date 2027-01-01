@@ -1,0 +1,74 @@
+using Microsoft.Extensions.Logging;
+using ReverseProxy.Admin;
+using ReverseProxy.Config;
+using ReverseProxy.Hosting;
+
+namespace ReverseProxy.Tests;
+
+public sealed class RuleChangeTests
+{
+    private static ProxyConfig Settings(string paths) => new()
+    {
+        Rules = [.. paths.Split(' ').Select(path => new RuleConfig { Name = "X", Paths = [path] })],
+    };
+
+    [Theory]
+    [InlineData("/a /b", "/a", "rule \"X\" removed", 2)]
+    [InlineData("/a /b", "/b", "rule \"X\" removed", 1, 2)]
+    [InlineData("/a /a", "/a", "rule \"X\" removed", 2)]
+    [InlineData("/a", "/a /a", "rule \"X\" added", 2)]
+    [InlineData("/a", "/b /a", "rule \"X\" added", 1, 2)]
+    [InlineData("/a /b", "/c /b", "rule \"X\" changed", 1)]
+    [InlineData("/a /b", "/a /a", "rule \"X\" changed", 2)]
+    [InlineData("/a /b", "/b /a", "order only", 1, 2)]
+    public void Repeated_names_preserve_each_occurrence_and_the_positions_reviewed(
+        string original, string edited, string summary, params int[] positions)
+    {
+        using var folder = new TestFolder();
+        File.WriteAllBytes(folder.Paths.Config, ConfigJson.Write(Settings(original)));
+        using var events = new EventBuffer(TimeProvider.System);
+        using var factory = new LoggerFactory([events]);
+        var log = factory.CreateLogger<ConfigStore>();
+        using var sync = new ConfigSync(null, null, log);
+        using var store = new ConfigStore(folder.Paths, log, sync);
+        Assert.Null(store.FileError);
+        var before = store.Current;
+        var delivered = new List<ConfigSnapshot>();
+        store.Changed += delivered.Add;
+
+        var saved = store.Save(Settings(edited), before.Version);
+        Assert.Empty(saved.Problems);
+        Assert.Same(before, saved.Previous);
+        var after = saved.Current;
+        Assert.NotEqual(before.Version, after.Version);
+        var preview = ChangeReview.Describe(before.Config, after.Config);
+        Assert.Equal(positions.Select(i => $"Access rule {i}"), preview.Select(item => item.Name));
+        Assert.Equal($"Saved settings · Version {before.Version} → {after.Version} · Access rules ({positions.Length})",
+            SettingsAudit.Describe("Saved settings", before, after, 0, 0));
+
+        // Reading the same values into fresh lists must not produce another event or notification.
+        var repeated = store.Save(Settings(edited), after.Version);
+        Assert.Empty(repeated.Problems);
+        Assert.False(repeated.Outdated);
+        Assert.Null(repeated.Previous);
+        Assert.Same(after, repeated.Current);
+        Assert.Same(after, Assert.Single(delivered));
+        var change = Assert.Single(events.Latest, item => item.Id == AppEvents.ConfigChanged.Id);
+        Assert.Equal($"Settings changed in the admin page: {summary}.", change.Message);
+    }
+
+    [Fact]
+    public void An_unrelated_edit_does_not_announce_changes_to_same_named_rules()
+    {
+        var before = ConfigSnapshot.Create(Settings("/a /b"));
+        var after = ConfigSnapshot.Create(Settings("/a /b") with { Log = new() { KeepDays = 14 } });
+        using var events = new EventBuffer(TimeProvider.System);
+        var publisher = new ConfigPublisher(events.CreateLogger("ReverseProxy.Config"));
+        publisher.Enqueue(before, after, "on disk");
+        publisher.Deliver();
+
+        Assert.Equal("Settings changed on disk: logging.", Assert.Single(events.Latest).Message);
+        Assert.Empty(ChangeReview.Describe(before.Config, after.Config));
+        Assert.DoesNotContain("Access rules", SettingsAudit.Describe("Saved settings", before, after, 0, 0));
+    }
+}

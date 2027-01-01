@@ -74,7 +74,10 @@ internal sealed class ConfigPublisher(ILogger log)
     {
         var changes = new List<string>();
         Compare("site", before.Sites, after.Sites, site => site.Name);
-        Compare("rule", before.Rules, after.Rules, rule => rule.Name);
+        foreach (var (name, action) in RuleChanges.ByName(before.Rules, after.Rules))
+        {
+            changes.Add($"rule \"{name}\" {action}");
+        }
         Compare("country group", before.CountryGroups, after.CountryGroups, group => group.Name);
         CompareEntries("trusted country groups", before.TrustedCountryGroups, after.TrustedCountryGroups);
         CompareEntries("allowed addresses", before.AllowedClients, after.AllowedClients);

@@ -208,12 +208,6 @@ internal sealed record ChangeReview(bool Preview, string? ReviewedVersion, bool 
         static string Route(SiteConfig site) => List(site.Hosts.Select(host => host + site.Path));
         static string Servers(SiteConfig site) => List(site.Servers.Where(server => server.Enabled).Select(server => server.Address));
 
-        // A single path can itself contain a comma and space. Compare the fields before formatting.
-        static bool SameRule(RuleConfig a, RuleConfig b) =>
-            a.Name == b.Name && a.Enabled == b.Enabled && a.Action == b.Action &&
-            a.Clients.SequenceEqual(b.Clients) && a.Sites.SequenceEqual(b.Sites) &&
-            a.Paths.SequenceEqual(b.Paths) && a.Servers.SequenceEqual(b.Servers);
-
         static string Rule(RuleConfig? rule)
         {
             if (rule is null) return "No rule";
@@ -273,14 +267,9 @@ internal sealed record ChangeReview(bool Preview, string? ReviewedVersion, bool 
             yield return new($"{site.Name} · Site removed", Route(site), "Site absent");
         }
 
-        for (var i = 0; i < Math.Max(before.Rules.Count, after.Rules.Count); i++)
+        foreach (var (index, oldRule, newRule) in RuleChanges.Positions(before.Rules, after.Rules))
         {
-            var oldRule = i < before.Rules.Count ? before.Rules[i] : null;
-            var newRule = i < after.Rules.Count ? after.Rules[i] : null;
-            if (oldRule is null || newRule is null || !SameRule(oldRule, newRule))
-            {
-                yield return new($"Access rule {i + 1}", Rule(oldRule), Rule(newRule));
-            }
+            yield return new($"Access rule {index + 1}", Rule(oldRule), Rule(newRule));
         }
     }
 }
