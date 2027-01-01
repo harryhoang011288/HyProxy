@@ -245,6 +245,7 @@ tbody tr:last-child td { border-bottom: none; }
 .latest .empty .icon { width: 2.6rem; height: 2.6rem; margin-bottom: 0.4rem; color: var(--ink-quiet); opacity: 0.65; }
 .latest .empty .lines { stroke-width: 1; }
 .latest .empty h3 { color: var(--ink); }
+.latest > .table, .event-log { container-type: inline-size; }
 .requests { table-layout: fixed; min-width: 55rem; font-variant-numeric: tabular-nums; }
 .requests th.time { width: 5.4rem; }
 .requests th.client { width: 7.8rem; }
@@ -254,7 +255,11 @@ tbody tr:last-child td { border-bottom: none; }
 .requests th.took { width: 5.6rem; }
 .requests td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .requests td .detail { display: block; color: var(--ink-quiet); white-space: normal; overflow-wrap: anywhere; }
-.requests tbody tr:hover { background: var(--hover); }
+.requests summary { width: 100%; overflow: hidden; text-overflow: ellipsis; min-height: 1.5rem; }
+.requests td.address { overflow: visible; }
+.requests details[open] summary { margin-bottom: 0.4rem; }
+.requests tr:has(details[open]) td { white-space: normal; overflow-wrap: anywhere; }
+.requests tbody tr:hover, .requests tr:has(details[open]) { background: var(--hover); }
 .toolbar { display: flex; flex-wrap: wrap; gap: 0.55rem; align-items: stretch; }
 .search { position: relative; min-width: 0; }
 .search .icon { position: absolute; inset: 50% auto auto 0.65rem; transform: translateY(-50%); color: var(--ink-quiet); pointer-events: none; }
@@ -442,8 +447,10 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--
   .toolbar { flex: 1 1 100%; }
   .toolbar .search { flex: 1; }
   .search input[type="search"] { width: 100%; }
+}
 
-  /* Stack the cells in each request while keeping the column headings for screen readers. */
+/* Stack the cells when the table itself runs out of room, including beside the sidebar. */
+@container (width < 55rem) {
   .requests, .requests tbody { display: block; min-width: 0; }
   .requests thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .requests tbody tr {
@@ -454,17 +461,29 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--
     padding-block: 0.9rem;
     border-top: 1px solid var(--line);
   }
-  .requests td { padding: 0; border: 0; color: var(--ink-quiet); font-size: 0.85rem; }
+  .requests td { padding: 0; border: 0; color: var(--ink-quiet); font-size: 0.85rem; white-space: normal; overflow-wrap: anywhere; }
   .requests td.time { grid-area: time; }
   .requests td.result { grid-area: result; text-align: right; color: var(--ink); }
-  .requests td.address { grid-area: address; white-space: normal; overflow-wrap: anywhere; font-size: 0.95rem; font-weight: 600; color: var(--ink); }
+  .requests td.address { grid-area: address; }
+  .requests summary { font-size: 0.95rem; font-weight: 600; }
   .requests td .detail { font-weight: 400; font-size: 0.9rem; }
   .requests td.client { grid-area: client; }
   .requests td.client::before { content: "Client "; }
   .requests td.server { grid-area: server; }
-  .requests td.server:not(:empty)::before { content: "Server "; }
+  .requests td.server:not(:empty)::before { content: "Website "; }
+  .requests td.server .detail::before { content: "Server "; }
   .requests td.size { grid-area: size; }
   .requests td.took { grid-area: took; }
+}
+
+@container (width < 33rem) {
+  .event-log table, .event-log tbody { display: block; }
+  .event-log thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .event-log tr { display: flex; flex-wrap: wrap; gap: 0.35rem 0.75rem; padding-block: 0.9rem; border-top: 1px solid var(--line); }
+  .event-log td { padding: 0; border: 0; font-size: 0.85rem; color: var(--ink-quiet); }
+  .event-log td.number { margin-left: auto; }
+  .event-log td.number:not(:empty)::before { content: "ID "; }
+  .event-log td.wrap { order: 1; flex-basis: 100%; color: var(--ink); font-size: 0.95rem; }
 }
 
 @media (max-width: 38rem) {
@@ -551,8 +570,23 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--
 .country-choices .check:has(:disabled) { opacity: 0.6; cursor: default; }
 
 /* Traffic country totals and filters for the latest requests */
-.country-totals { display: grid; min-width: 0; gap: 0.55rem; border-top: 1px solid var(--line); padding-top: 1rem; }
-.country-totals header { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: 0.3rem 1rem; }
+.chart-details { display: flex; flex-wrap: wrap; gap: 0.75rem 2rem; }
+.chart-details > details { min-width: 0; }
+.chart-details > details[open] { flex-basis: 100%; }
+.country-totals { display: grid; gap: 0.55rem; }
+.country-totals summary .hint { display: inline; margin-left: 0.5rem; font-weight: 400; }
+.request-shortcuts, .chart-period, .request-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; }
+.request-tools { align-items: baseline; }
+.request-tools details { flex: 1 1 15rem; min-width: 0; }
+.request-tools summary { padding-block: 0.3rem; }
+.request-tools button { font-size: 0.9rem; padding-block: 0.3rem; }
+.latest h2 { scroll-margin-top: 1rem; }
+#request-coverage { max-width: none; font-variant-numeric: tabular-nums; }
+@media (max-width: 38rem) {
+  .chart-period, .request-shortcuts { width: 100%; }
+  .request-shortcuts button { flex: auto; font-size: 0.89rem; padding-inline: 0.5rem; }
+  .country-totals summary .hint { display: block; margin: 0.25rem 0 0 1rem; }
+}
 .country-totals-scroll { overflow: auto; max-height: 14rem; font-variant-numeric: tabular-nums; }
 .country-totals th { position: sticky; top: 0; background: var(--surface); }
 .country-totals :is(th, td) { padding-block: 0.46rem; }
@@ -560,10 +594,6 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--
 .country-totals td.number { width: 20%; font-weight: 600; }
 .traffic-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.55rem; }
 .traffic-filters select { min-width: 0; text-overflow: ellipsis; }
-@media (max-width: 50rem) {
-  .requests td.server:not(:empty)::before { content: "Website "; }
-  .requests td.server .detail::before { content: "Server "; }
-}
 @media (max-width: 38rem) {
   .traffic-filters { grid-template-columns: minmax(0, 1fr); }
 }
