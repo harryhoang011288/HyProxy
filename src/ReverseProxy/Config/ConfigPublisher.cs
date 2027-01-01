@@ -45,18 +45,26 @@ internal sealed class ConfigPublisher(ILogger log)
                 }
             }
 
-            log.LogInformation(AppEvents.ConfigChanged, "Settings changed {Where}: {Changes}.", next.Where, Describe(next.Before.Config, next.After.Config));
-            foreach (var handle in Delegate.EnumerateInvocationList(Changed))
+            Notify(next.Before, next.After, next.Where);
+        }
+    }
+
+    // Keep diagnostics inside the fault boundary, including the summary built before logging.
+    // Neither a failed change message nor a failed subscriber report can strand the queue.
+    private void Notify(ConfigSnapshot before, ConfigSnapshot after, string where)
+    {
+        ConfigLog.TryWrite(() => log.LogInformation(AppEvents.ConfigChanged,
+            "Settings changed {Where}: {Changes}.", where, Describe(before.Config, after.Config)));
+        foreach (var handle in Delegate.EnumerateInvocationList(Changed))
+        {
+            try
             {
-                try
-                {
-                    handle(next.After);
-                }
-                catch (Exception ex)
-                {
-                    // A failing consumer must not stop other consumers or future reloads.
-                    log.LogError(ex, "A component could not apply settings {Version}.", next.After.Version);
-                }
+                handle(after);
+            }
+            catch (Exception ex)
+            {
+                // A failing consumer must not stop other consumers or future reloads.
+                ConfigLog.TryWrite(() => log.LogError(ex, "A component could not apply settings {Version}.", after.Version));
             }
         }
     }

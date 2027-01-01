@@ -105,7 +105,7 @@ internal sealed class ConfigHistory(AppPaths paths, ILogger log)
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Never mask a failed save or report that an already committed replacement failed.
-            log.LogWarning("Could not remove settings backup {Backup}: {Problem}", id, ex.Message);
+            ConfigLog.TryWrite(() => log.LogWarning("Could not remove settings backup {Backup}: {Problem}", id, ex.Message));
             return false;
         }
     }

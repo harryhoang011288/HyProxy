@@ -471,7 +471,7 @@ Before upgrading, keep a copy of your old settings and `admin-audit.json` with t
 
 ### Upgrade and recovery
 
-A warning about the local recovery copy means `config.last-good.json` may be missing or older than the running settings. Check free space and the service account’s write access to the data folder. HyProxy retries automatically, with delays up to about 32 seconds. Verify the primary settings and wait for event 127 before relying on the recovery copy. A failed safety copy alone leaves the running configuration in force.
+A warning about the local recovery copy means `config.last-good.json` may be missing or older than the running settings. Check free space and the service account’s write access to the data folder. HyProxy retries automatically, with delays up to about 32 seconds. Verify the primary settings and wait for event 127 before relying on the recovery copy. If the service restarted, check the copy directly. A successful initial write starts with a clean status. A failed safety copy alone leaves the running configuration in force.
 
 **Before upgrading**, check sites using `acceptAnyCertificate`. Replace invalid backend certificates or configure trust first. Otherwise those HTTPS connections will fail after the upgrade. Review older traffic logs separately if query logging was enabled, since those files may contain sensitive values.
 
@@ -552,7 +552,7 @@ The proxy writes important events to the Windows *Application* log under the sou
 | 112 | Another program uses the same port on one of the server's addresses |
 | 113 | The port sharing check failed. HyProxy warns once per outage on each wildcard endpoint. |
 | 114 | The port sharing check succeeded again. Check for shared addresses even after recovery. |
-| 120 | The settings were changed |
+| 120 | Settings changed. If a logging provider fails, HyProxy still notifies the listeners and updates routes. Check active ports and route status in *Settings* if the event is missing. |
 | 121 | The settings file has a mistake; the last good settings stay in use |
 | 122, 123 | Publisher heartbeat unhealthy, fresh matching heartbeat restored |
 | 124, 125 | Settings synchronization failed, synchronization recovered |

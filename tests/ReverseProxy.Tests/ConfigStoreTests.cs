@@ -729,6 +729,82 @@ public sealed class ConfigStoreTests : IDisposable
         Assert.Equal([11, 12], observed);
     }
 
+    [Theory]
+    [InlineData(LogLevel.Information)]
+    [InlineData(LogLevel.Error)]
+    public async Task A_logging_failure_cannot_interrupt_current_queued_or_future_changes(LogLevel failure)
+    {
+        using var resume = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var token = TestContext.Current.CancellationToken;
+        var logger = new ThrowOnceLogger(failure, () =>
+        {
+            entered.SetResult();
+            resume.Wait(TimeSpan.FromSeconds(10), token);
+        });
+        using var store = new ConfigStore(_folder.Paths, logger);
+        SaveResult Change(int days) => store.Save(store.Current.Config with { Log = new() { KeepDays = days } }, store.Current.Version);
+        var before = new List<int>();
+        var after = new List<int>();
+        store.Changed += snapshot =>
+        {
+            before.Add(snapshot.Config.Log.KeepDays);
+            if (snapshot.Config.Log.KeepDays == 15) Change(17); // Reentrant save must queue behind this delivery.
+        };
+        store.Changed += _ => throw new InvalidOperationException("Test subscriber failed.");
+        store.Changed += snapshot => after.Add(snapshot.Config.Log.KeepDays);
+
+        var first = Task.Run(() => Change(12), token);
+        try
+        {
+            // Commit another version while the logger is still handling the first one.
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+            var queued = await Task.Run(() => Change(15), token).WaitAsync(TimeSpan.FromSeconds(5), token);
+            Assert.False(queued.Outdated);
+            Assert.NotNull(queued.Previous);
+        }
+        finally
+        {
+            resume.Set();
+            await first;
+        }
+
+        Assert.Equal([12, 15, 17], after);
+        Assert.NotNull(Change(19).Previous);
+        Assert.Equal([12, 15, 17, 19], before);
+        Assert.Equal(before, after);
+    }
+
+    [Fact]
+    public void A_diagnostic_failure_during_a_bad_edit_does_not_stop_recovery()
+    {
+        var failed = false;
+        using var store = new ConfigStore(_folder.Paths, new ThrowOnceLogger(LogLevel.Error, () => failed = true));
+        Edit("{invalid");
+        store.LookForChanges();
+        Assert.True(failed);
+        Assert.NotNull(store.FileError);
+        Edit("""{ "log": { "keepDays": 21 } }""");
+        store.LookForChanges();
+        Assert.Null(store.FileError);
+        Assert.Equal(21, store.Current.Config.Log.KeepDays);
+    }
+
+    private sealed class ThrowOnceLogger(LogLevel failure, Action beforeThrow) : ILogger<ConfigStore>
+    {
+        private int _failed;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? error, Func<TState, Exception?, string> formatter)
+        {
+            if (level != failure) return;
+            if (Interlocked.Exchange(ref _failed, 1) != 0) return;
+            beforeThrow();
+            throw new InvalidOperationException("Test logger failed.");
+        }
+    }
+
     [Fact]
     public void Import_and_rollback_use_validation_history_and_conflict_checks()
     {
