@@ -18,7 +18,7 @@ public sealed record Notice(string Level, string Text, string Page)
 internal static class Notices
 {
     public static IReadOnlyList<Notice> Find(ProxyServer server, DateTimeOffset now, ConfigSnapshot? snapshot = null,
-        RouteStatus? routes = null)
+        RouteStatus? routes = null, SiteHealth[]? health = null)
     {
         var errors = new List<Notice>();
         var warnings = new List<Notice>();
@@ -80,7 +80,7 @@ internal static class Notices
             errors.Add(new Notice("error", $"The Windows certificate store can't be read: {storeError}", "certificates"));
         }
 
-        foreach (var site in config.Sites)
+        foreach (var (site, states) in health ?? SiteHealth.Capture(server, config))
         {
             if (site.AcceptAnyCertificate)
             {
@@ -88,8 +88,14 @@ internal static class Notices
                     $"{site.Name} still has acceptAnyCertificate enabled. HyProxy now verifies every HTTPS backend certificate. Check the servers and save this site to clear the old setting.", "sites"));
             }
 
-            var states = server.Proxy.ServersOf(site.Name);
-            var down = states.Values.Count(state => state.State == "down");
+            var down = 0;
+            var windowsSignIn = false;
+            foreach (var state in states.Values)
+            {
+                if (state.State == "down") down++;
+                windowsSignIn |= state.AsksForWindowsSignIn;
+            }
+
             if (down > 0 && down == states.Count)
             {
                 errors.Add(new Notice("error", $"{site.Name}: {(down == 1 ? "its server is down" : "all servers are down")}.", "sites"));
@@ -99,7 +105,7 @@ internal static class Notices
                 warnings.Add(new Notice("warning", $"{site.Name}: {down} of {states.Count} servers {(down == 1 ? "is" : "are")} down. The others are taking over.", "sites"));
             }
 
-            if (states.Values.Any(state => state.AsksForWindowsSignIn))
+            if (windowsSignIn)
             {
                 warnings.Add(new Notice("warning", $"{site.Name} asks for Windows sign-in (NTLM or Kerberos), which can't pass through this proxy.", "sites"));
             }
