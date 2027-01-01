@@ -23,16 +23,21 @@ internal sealed class AdminAudit(AppPaths paths, TimeProvider time, ILogger<Admi
         }
     }
 
-    public void Record(string name, string action, AccessChange[]? countryChanges = null, AccessChange[]? wafChanges = null)
+    public void Record(string name, string action, AccessChange[]? countryChanges = null, AccessChange[]? wafChanges = null,
+        ActionStamp? committed = null)
     {
         lock (_lock)
         {
-            Entry[] items = [new Entry(time.GetUtcNow(), name, action, countryChanges, wafChanges), .. Load().Take(Limit - 1)];
+            var stamp = committed ?? ActionStamp.Capture(time);
+            var history = Load();
             if (_latest is null)
             {
                 return; // Do not replace an unreadable file with an empty history.
             }
 
+            var entry = new Entry(stamp.Time, name, action, countryChanges, wafChanges) { Sequence = stamp.Sequence };
+            // Stable ordering preserves the original order of records from prior runs (all sequence zero).
+            var items = history.Prepend(entry).OrderByDescending(item => item.Sequence).Take(Limit).ToArray();
             _latest = items;
             try
             {
@@ -56,7 +61,16 @@ internal sealed class AdminAudit(AppPaths paths, TimeProvider time, ILogger<Admi
         try
         {
             var bytes = ConfigStore.WhenFree(() => File.ReadAllBytes(_file));
-            return _latest = JsonSerializer.Deserialize<Entry[]>(bytes, ConfigJson.Options) ?? throw new JsonException();
+            var items = JsonSerializer.Deserialize<Entry[]>(bytes, ConfigJson.Options) ?? throw new JsonException();
+            // Deserialization permits null array elements and absent constructor arguments.
+            // Check the whole file before caching anything a later action could reserialize.
+            if (items.Any(item => item is null || item.Time == default || string.IsNullOrWhiteSpace(item.Name)
+                || string.IsNullOrWhiteSpace(item.Action) || Invalid(item.CountryChanges) || Invalid(item.WafChanges)))
+            {
+                throw new JsonException();
+            }
+
+            return _latest = items;
         }
         catch (FileNotFoundException)
         {
@@ -68,6 +82,10 @@ internal sealed class AdminAudit(AppPaths paths, TimeProvider time, ILogger<Admi
             return [];
         }
     }
+
+    private static bool Invalid(AccessChange[]? changes) =>
+        changes?.Any(change => change is null || string.IsNullOrWhiteSpace(change.Name) ||
+            change.Before is null || change.After is null) == true;
 
     private void Report(Exception ex)
     {
@@ -82,7 +100,11 @@ internal sealed class AdminAudit(AppPaths paths, TimeProvider time, ILogger<Admi
 
     internal sealed record Entry(DateTimeOffset Time, string Name, string Action, AccessChange[]? CountryChanges = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        AccessChange[]? WafChanges = null);
+        AccessChange[]? WafChanges = null)
+    {
+        // Only array order persists. Older readers reject unknown JSON properties.
+        internal long Sequence { get; init; }
+    }
 
     private static DisplayEntry Display(Entry item)
     {

@@ -44,7 +44,7 @@ public sealed class ProxyServer : IAsyncDisposable
         }
         Paths = paths;
         Events = events;
-        Store = new ConfigStore(paths, loggerFactory.CreateLogger<ConfigStore>());
+        Store = new ConfigStore(paths, loggerFactory.CreateLogger<ConfigStore>(), time);
         // Build the private rule engine while the two web hosts are constructed. Neither
         // listener can start until preparation finishes, even if construction is faster.
         _preparation = CoreRules.PrepareForStartupAsync(Store.Current.Config, _log);

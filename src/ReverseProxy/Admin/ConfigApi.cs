@@ -111,7 +111,7 @@ internal sealed class ConfigApi(ConfigStore store, AccountApi accounts)
 
         if (result.Previous is { } previous)
         {
-            accounts.RecordSettingsChange(context, action, previous, result.Current);
+            accounts.RecordSettingsChange(context, action, previous, result.Current, result.Committed);
         }
 
         return Response(result.Current);
