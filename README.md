@@ -718,7 +718,9 @@ The script checks the revision and clean working tree, validates project skills,
 
 Windows CI also runs a [paired startup comparison](tests/windows-candidate/README.md#comparing-cold-startup) against the Phase 25 package on the same runner. The candidate executable must be at most 100 MiB (104,857,600 bytes). After retaining the reports, CI checks [five startup budgets](tests/windows-candidate/README.md#paired-startup-limits). A regression requires the same metric to exceed its absolute and relative limits in at least three of four pairs. Review `startup.json` alongside `identity.json` for process readiness, the first 24 simultaneous GETs, the equivalent warm burst and both executable and ZIP sizes.
 
-For individual suites, run `pwsh -NoProfile -File .agents/skills/hyproxy-test/scripts/verify.ps1` with `-Suite JavaScript`, `-Suite Browser`, `-Suite PowerShell` or `-Suite DotNet -Filter 'FullyQualifiedName~RoutingTests'`. Edge exercises a temporary loopback service. The PowerShell tests simulate upgrade and rollback failures and certificate enrollment using isolated folders and test doubles. CI runs `-Suite LinuxTimeout` separately on Linux for the TCP backlog test that Windows skips.
+For individual suites, run `pwsh -NoProfile -File tests/scripts/verify.ps1` with `-Suite JavaScript`, `-Suite Browser`, `-Suite PowerShell` or `-Suite DotNet -Filter 'FullyQualifiedName~RoutingTests'`. Edge exercises a temporary loopback service. The PowerShell tests simulate upgrade and rollback failures and certificate enrollment using isolated folders and test doubles. CI runs `-Suite LinuxTimeout` separately on Linux for the TCP backlog test that Windows skips.
+
+PowerShell callers can use `$counts = & ./tests/scripts/verify.ps1 -Suite DotNet -PassThru` to get validated `Passed`, `Failed` and `Skipped` counts from the current TRX file. An empty filter result fails verification. Existing test and package commands under `.agents/skills` still forward to the repository scripts.
 
 Use `-Suite Installer` on Windows or Linux (PowerShell 7.3+) for offline package, permission, installation, IIS rule, share, enrollment, recovery, historical log, event collector, virtual account, key permission, signing and independent assessment checks. The fixtures leave host services, firewalls, shares and machine certificates untouched.
 
@@ -747,7 +749,7 @@ The script starts two temporary IIS Express processes with separate loopback HTT
 To build a checked ZIP and SHA-256 file in `dist`, run the following from the source checkout on Windows. The script derives the version from `Directory.Build.props` and runs `version`, `init`, `check`, `show` and `country-db` on the packaged executable with isolated settings. It rehearses validation of the executable and settings in a private recovery folder. It checks that the bundled database opens and matches the SHA-256 of the repository's `user-country.mmdb`, verifies each ZIP entry and preserves existing packages.
 
 ```powershell
-pwsh -NoProfile -File .agents/skills/hyproxy-release/scripts/package.ps1
+pwsh -NoProfile -File scripts/package.ps1
 ```
 
 ### Project skills

@@ -22,7 +22,7 @@ Use the [Windows verification entry point](../../../tests/scripts/verify-windows
 
 Check `Get-HyProxySdk` from `scripts/build-sdk.ps1` before the current build and the CI recovery build. Verify the candidate runtime separately in `identity.json`. Supply the previous build’s own `CountrySha256` to the recovery rehearsal. Verify per-build bundled data and the separate local override across both transitions.
 
-Before signing, [package.ps1](scripts/package.ps1) checks the single-file bundle inputs and dependency manifest with [verify-bundle.ps1](../../../scripts/verify-bundle.ps1). If a dependency needs an omitted assembly, restore it in `OmitUnusedFrameworkFeatures` and rerun the packaged tests. Static references do not cover dynamic loading.
+Before signing, [package.ps1](../../../scripts/package.ps1) checks the single-file bundle inputs and dependency manifest with [verify-bundle.ps1](../../../scripts/verify-bundle.ps1). If a dependency needs an omitted assembly, restore it in `OmitUnusedFrameworkFeatures` and rerun the packaged tests. Static references do not cover dynamic loading.
 
 For unsigned Windows CI, verify the [startup comparison](../../../tests/windows-candidate/README.md#comparing-cold-startup) against the independent Phase 25 `StartupBaseline` identity and the same SDK. Confirm the verified candidate executable is at most 100 MiB (104,857,600 bytes) and record both ZIP sizes. Inspect the [paired startup limits](../../../tests/windows-candidate/README.md#paired-startup-limits) after the evidence upload. When changing the CLI version or SDK, review the startup and size baseline for compatibility. Keep the recovery pin independent.
 
@@ -31,8 +31,10 @@ Use the development checks in `README.md` when preparing a release. Verify the f
 From the repository root on Windows with PowerShell 7.2+ and the stable SDK selected by `global.json`, run
 
 ```powershell
-pwsh -NoProfile -File .agents/skills/hyproxy-release/scripts/package.ps1
+pwsh -NoProfile -File scripts/package.ps1
 ```
+
+The [original skill command](scripts/package.ps1) forwards the same parameters and returns the same package record. Use the packaging command from each pinned checkout when building historical fixtures.
 
 Pass `-ExpectedVersion X.Y.Z` to check a requested version. Use `-OutputDirectory` to select a destination relative to the current directory or an absolute path. The default is the repository's `dist` directory. If an archive or checksum already exists, use the paths printed by this run. Existing files are preserved.
 

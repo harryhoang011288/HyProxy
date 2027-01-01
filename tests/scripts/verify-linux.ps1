@@ -31,7 +31,7 @@ try {
 
     # DotNet builds the Release app and includes the Linux TCP backlog test.
     foreach ($suite in 'DotNet', 'JavaScript', 'Installer') {
-        pwsh -NoProfile -File .agents/skills/hyproxy-test/scripts/verify.ps1 -Suite $suite
+        pwsh -NoProfile -File tests/scripts/verify.ps1 -Suite $suite
     }
 
     # The diagnostic helper expects this exact filename. Exercise the Linux apphost in a private directory.

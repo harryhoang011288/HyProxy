@@ -5,10 +5,10 @@ description: Run HyProxy's targeted tests or full verification, diagnose failure
 
 # Verify HyProxy
 
-Run [verify.ps1](scripts/verify.ps1) with PowerShell 7.2 or later. It locates the solution from its own directory. Start at the repository root with the [development prerequisites](../../../README.md#development-checks).
+Run [verify.ps1](../../../tests/scripts/verify.ps1) with PowerShell 7.2 or later. It locates the solution from its own directory. Start at the repository root with the [development prerequisites](../../../README.md#development-checks).
 
 ```powershell
-$verify = '.agents/skills/hyproxy-test/scripts/verify.ps1'
+$verify = 'tests/scripts/verify.ps1'
 pwsh -NoProfile -File $verify -Suite DotNet -Filter 'FullyQualifiedName~ConfigStoreTests|FullyQualifiedName~RoutingTests'
 ```
 
@@ -57,6 +57,8 @@ For a complete Windows candidate check follow [Development checks](../../../READ
 - **Skill changes** — Run `python tests/skills/validate.py` with `tests/skills/requirements.txt` installed. It checks the index, frontmatter, interface prompts, local links and skill references in the README, skills and prompts. Exercise modified helpers separately using temporary data.
 - **Linux** — With PowerShell 7.3+, Chromium and the README prerequisites, run `pwsh -NoProfile -File tests/scripts/verify-linux.ps1` from the repository root. The [Linux runner](../../../tests/scripts/verify-linux.ps1) includes the offline Python fixtures, all three cross-platform suites, diagnostic CLI checks and browser smoke. CI adds `-ChromiumPath google-chrome -Extended` for isolated HTTP and HTTPS reload tests and synthetic WAF measurements against the Linux Release DLL. Check the retained JSON and timed TRX reports for the reviewed SHA. Report these separately from Windows package and Edge evidence. For focused runs use `-Suite DotNet`, `-Suite JavaScript` or `-Suite Installer` with `verify.ps1`. Use `-Suite LinuxTimeout` to reproduce the separate CI step. The full Linux .NET suite already includes this TCP backlog case. For offline diagnostics alone use `pwsh -NoProfile -File tests/scripts/diagnose.tests.ps1`.
 - **Windows** — Run `pwsh -NoProfile -File $verify` for .NET, JavaScript, Windows PowerShell and Edge. The Installer suite uses Windows PowerShell 5.1 on Windows and PowerShell 7 on Linux. Real firewall policy and effective permissions require staging checks. The focused Browser suite rebuilds the embedded UI before starting an isolated proxy. Use `$hyproxy-release` for the separate packaging step. Windows skips the backlog case, so check Linux results for the same commit before claiming full coverage.
+
+When another PowerShell script needs counts, use `$counts = & $verify -Suite DotNet -Filter $filter -PassThru`. The script checks the TRX for that invocation and returns one object with integer `Passed`, `Failed` and `Skipped` fields. The [original skill command](scripts/verify.ps1) forwards to the same runner.
 
 The script stops at the first failure. Run independent suites separately when needed. Never point a fixture at production data.
 

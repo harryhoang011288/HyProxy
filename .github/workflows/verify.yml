@@ -152,7 +152,7 @@ jobs:
       - name: Verify Linux source and run isolated measurements
         run: pwsh -NoProfile -File tests/scripts/verify-linux.ps1 -ChromiumPath google-chrome -Extended
       - name: Verify the Linux TCP backlog case separately
-        run: pwsh -NoProfile -File .agents/skills/hyproxy-test/scripts/verify.ps1 -Suite LinuxTimeout
+        run: pwsh -NoProfile -File tests/scripts/verify.ps1 -Suite LinuxTimeout
       - name: Retain synthetic Linux evidence
         uses: actions/upload-artifact@v6
         with:

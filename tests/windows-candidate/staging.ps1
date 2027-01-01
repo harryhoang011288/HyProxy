@@ -55,7 +55,7 @@ function Invoke-StagingChecks {
     if ($env:HYPROXY_TEST_PORT_443 -or $env:HYPROXY_IIS_PORTAL_PORT -or $env:HYPROXY_IIS_PAYROLL_PORT -or
         $env:HYPROXY_SYNC_ROLE -or $env:HYPROXY_SYNC_DIRECTORY) { throw 'Clear inherited IIS and sync settings first.' }
 
-    $verify = Join-Path $Root '.agents/skills/hyproxy-test/scripts/verify.ps1'
+    $verify = Join-Path $Root 'tests/scripts/verify.ps1'
     $groups = [ordered]@{
         TlsRotationAndRollback = 'FullyQualifiedName~SharedHttpsTests.|FullyQualifiedName~.HttpsTests.'
         Failover = 'FullyQualifiedName~FailoverTests.|FullyQualifiedName~HealthCheckTests.'
@@ -64,14 +64,11 @@ function Invoke-StagingChecks {
     }
     $results = [ordered]@{}
     foreach ($name in $groups.Keys) {
-        $log = @(& pwsh -NoProfile -NonInteractive -File $verify -Suite DotNet -Filter $groups[$name])
-        $log | Out-Host
-        $summary = @($log -match '^\.NET passed ')
-        if ($LASTEXITCODE -ne 0 -or $summary.Count -ne 1 -or
-            $summary[0] -notmatch '^\.NET passed ([1-9]\d*), failed 0, skipped (\d+)\.$') {
-            throw "No successful test summary for $name."
+        $counts = & $verify -Suite DotNet -Filter $groups[$name] -PassThru
+        if ($counts -is [array] -or $counts.Passed -lt 1 -or $counts.Failed -ne 0 -or $counts.Skipped -lt 0) {
+            throw "No successful test result for $name."
         }
-        $results[$name] = [ordered]@{ Passed = [int]$Matches[1]; Skipped = [int]$Matches[2]; Filter = $groups[$name] }
+        $results[$name] = [ordered]@{ Passed = $counts.Passed; Skipped = $counts.Skipped; Filter = $groups[$name] }
     }
 
     $https = Invoke-HttpsEndurance -Root $Root

@@ -33,11 +33,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Project skill checks failed.' }
     & python -B -m unittest discover -s tests/windows-candidate -p 'test_*.py' | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'WAF candidate tests failed.' }
-    & pwsh -NoProfile -File .agents/skills/hyproxy-test/scripts/verify.ps1 | Out-Host
+    & pwsh -NoProfile -File tests/scripts/verify.ps1 | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'Windows test suite failed.' }
 
     Assert-Checkout
-    $package = & ./.agents/skills/hyproxy-release/scripts/package.ps1
+    $package = & ./scripts/package.ps1
     if ($package.Sdk -cne $sdk) { throw 'SDK changed before packaging.' }
     if ($package.SignaturesVerified -ne 0) { throw 'Expected an unsigned test package.' }
     $folder = Join-Path $root "obj/unsigned-$([guid]::NewGuid())"
