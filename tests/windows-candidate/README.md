@@ -56,6 +56,22 @@ For builds that report successful CRS evaluation time, the cold and warm rows in
 
 For builds that supply `memory.totalAllocatedBytes`, subtract the before-load value from the after-load value, then divide by completed requests to estimate managed allocation per request. This is a process-wide counter. Sampled working set and managed memory after idle measure different things. Use the same workload and compare repeated runs before interpreting changes.
 
+## Comparing individual workloads
+
+For a local investigation, use two independently verified self-contained test builds with the same numeric version, target and runtime. Supply absolute paths. The two paths may point to the same build for a control. Use the candidate test dependencies and a fresh output file. For example, on Windows in this directory run
+
+```powershell
+python -B workloads.py --baseline C:\tests\previous\ReverseProxy.exe --proxy C:\tests\current\ReverseProxy.exe --version 1.1.0 --output workloads.json
+```
+
+Linux uses the same command with absolute Linux paths to executable files. Each workload starts six isolated proxy processes in sequence. It runs baseline then candidate, reverses their order, then runs the baseline twice more as a control. The output includes executable digests, OS and runtime, raw counters, and the minimum, median and maximum for each group. A companion `workloads.trials.jsonl` preserves complete samples even after interruption. Only the final JSON records a finished run. A control spread based on two observations is provisional. Repeat the complete run on an idle machine before interpreting a difference.
+
+- GET, JSON and 64 KiB multipart each use eight clients for four warm-up and 128 measured requests per client. Responses must match, and inspection, backend and CSV counts must agree.
+- Poll and edit use one administrator for four warm-up and 128 measured operations. Poll reads live status. Edit alternates a response header using versioned saves. Neither opens visitor connections. Admin timings include opening a new local connection.
+- Allocation is the estimated change in process-wide allocated bytes between status reads divided by measured operations. The boundary reads and background work contribute. The results include GC collection deltas, sampled resident memory, CPU time, p95 latency and throughput. No production data is used.
+
+These measurements are for diagnosis. Keep the standard mixed workload, startup, package size and rollback checks for qualification. Preserve failed measurements beside reruns. Do not set a new performance threshold from a single comparison.
+
 ## Comparing cold startup
 
 In unsigned Windows CI, `-StartupBaseline` supplies a second verified package from Phase 25 (`9ab07800e4a7b2750b8682d3039709f4a270282c`). It is independent of the older `-Previous` recovery package. See [the CI example](../../.github/workflows/verify.yml) for the exact pins. Keep both startup builds on the same SDK, runtime and CLI version. Compare the executable digests in `startup.json` with the candidate and `StartupBaseline` identities. Keep the per-run identity and measurements together.

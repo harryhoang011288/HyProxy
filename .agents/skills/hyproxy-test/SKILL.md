@@ -69,6 +69,8 @@ The [browser runner](../../../tests/ui/smoke.py) uses separate temporary setting
 
 The script stops at the first failure. Run independent suites separately when needed. Never point a fixture at production data.
 
+Use the [individual workload comparison](../../../tests/windows-candidate/README.md#comparing-individual-workloads) to separate GET, JSON, multipart, poll and edit costs. Check both run orders and the identical-build spread, GC deltas and raw counters. Keep failed trials beside reruns. Compare the same target and runtime on one runner.
+
 ## Investigate failures
 
 Read the first failing assertion and stack trace. The .NET runner prints a unique TRX path under `tests/ReverseProxy.Tests/TestResults`. Compare the failing case in isolation with the parallel suite. Check encoding, file sharing and loopback bindings when behavior differs by host. Preserve the original behavior being tested. Use controlled synchronization for ordering problems and the existing `ManualTime` for tests of time-based policy.
