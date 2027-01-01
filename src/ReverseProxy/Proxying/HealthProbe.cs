@@ -10,7 +10,6 @@ internal sealed class HealthProbe : IProbingRequestFactory
 {
     private const string HeaderPrefix = "probe-header:";
     private const string Strict = "probe-strict";
-    private static readonly HttpRequestOptionsKey<ClusterConfig> Settings = new("HyProxy.ProbeSettings");
 
     public static string? HostFor(SiteConfig site) => site.SendOriginalHost
         ? site.Hosts.FirstOrDefault(host => !host.StartsWith('*')) : null;
@@ -32,10 +31,43 @@ internal sealed class HealthProbe : IProbingRequestFactory
          before.Metadata!.Count == after.Metadata!.Count &&
          before.Metadata.All(pair => after.Metadata.GetValueOrDefault(pair.Key) == pair.Value));
 
-    // YARP has no request to identify a connection failure. Only accept a response tagged by this factory.
-    public static bool IsCurrent(HttpResponseMessage? response, ClusterConfig cluster) =>
-        response is null ||
-        (response.RequestMessage?.Options.TryGetValue(Settings, out var requested) == true && SamePolicy(requested, cluster));
+    public static bool IsCurrent(HttpResponseMessage? response, ClusterConfig cluster, Exception? error = null) =>
+        response is null
+            ? error is ProbeFailure failure && SamePolicy(failure.Policy, cluster)
+            : response.RequestMessage is ProbeRequest request && SamePolicy(request.Policy, cluster);
+
+    // YARP reports only the exception when a check fails before receiving headers.
+    // Carry the original policy through that path without changing ordinary forwarding errors.
+    private sealed class ProbeRequest(string url, ClusterConfig? policy) : HttpRequestMessage(HttpMethod.Get, url)
+    {
+        public ClusterConfig? Policy { get; } = policy;
+    }
+
+    internal sealed class ProbeFailure(ClusterConfig policy, Exception cause) : Exception("Health check failed.", cause)
+    {
+        public ClusterConfig Policy { get; } = policy;
+    }
+
+    internal sealed class ProbeHandler(HttpMessageHandler inner) : DelegatingHandler(inner)
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            request is ProbeRequest { Policy: { } policy }
+                ? SendProbeAsync(request, policy, cancellationToken)
+                : base.SendAsync(request, cancellationToken);
+
+        private async Task<HttpResponseMessage> SendProbeAsync(HttpRequestMessage request, ClusterConfig policy,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await base.SendAsync(request, cancellationToken);
+            }
+            catch (Exception error)
+            {
+                throw new ProbeFailure(policy, error);
+            }
+        }
+    }
 
     public static bool RequireSuccess(ClusterConfig cluster) => cluster.Metadata?[Strict] == bool.TrueString;
 
@@ -48,18 +80,16 @@ internal sealed class HealthProbe : IProbingRequestFactory
         var server = destination.Config;
         var headers = cluster.Config.Metadata!.Where(pair => pair.Key.StartsWith(HeaderPrefix, StringComparison.Ordinal))
             .Select(pair => KeyValuePair.Create(pair.Key[HeaderPrefix.Length..], pair.Value));
-        var request = Create(server.Address, check.Path + check.Query, server.Host, headers);
-        request.Options.Set(Settings, cluster.Config);
-        return request;
+        return Create(server.Address, check.Path + check.Query, server.Host, headers, cluster.Config);
     }
 
     public static HttpRequestMessage Test(SiteConfig site) =>
         Create(site.Servers[0].Address, site.HealthCheck.Path, HostFor(site), site.RequestHeaders);
 
     private static HttpRequestMessage Create(string address, string path, string? host,
-        IEnumerable<KeyValuePair<string, string>> headers)
+        IEnumerable<KeyValuePair<string, string>> headers, ClusterConfig? policy = null)
     {
-        var request = new HttpRequestMessage(HttpMethod.Get, address + path);
+        var request = new ProbeRequest(address + path, policy);
         request.Headers.Host = host;
         foreach (var (name, value) in headers)
         {

@@ -17,6 +17,7 @@ using ReverseProxy.Tls;
 using ReverseProxy.Traffic;
 using Yarp.ReverseProxy;
 using Yarp.ReverseProxy.Configuration;
+using Yarp.ReverseProxy.Forwarder;
 using Yarp.ReverseProxy.Health;
 using Yarp.ReverseProxy.LoadBalancing;
 using Yarp.ReverseProxy.Model;
@@ -68,12 +69,9 @@ internal sealed class ProxyApp : IAsyncDisposable
         services.AddSingleton(readiness);
         services.AddSingleton<IConfigChangeListener>(provider => provider.GetRequiredService<RouteReadiness>());
         services.Configure<KeyManagementOptions>(options => options.XmlRepository = new KeysInMemory());
-        services.AddReverseProxy().ConfigureHttpClient((_, handler) =>
-        {
-            ConfigureClient(handler);
-            // Integration hosts can supply isolated name resolution and a process-local test trust store.
-            configureTransport?.Invoke(handler);
-        }).AddTransforms(ForwardingTransforms.Apply);
+        services.AddSingleton<IForwarderHttpClientFactory>(provider =>
+            new ProxyClients(provider.GetRequiredService<ILogger<ForwarderHttpClientFactory>>(), configureTransport));
+        services.AddReverseProxy().AddTransforms(ForwardingTransforms.Apply);
 
         var admission = new ConnectionAdmission(store, monitor, trafficLog, refused, time);
         var tls = new CertificateSelection(store, certificates);
@@ -142,6 +140,21 @@ internal sealed class ProxyApp : IAsyncDisposable
         _store.Changed -= _publication.Apply;
         _publication.Dispose();
         return _app.DisposeAsync();
+    }
+
+    private sealed class ProxyClients(ILogger<ForwarderHttpClientFactory> logger, Action<SocketsHttpHandler>? configureTransport)
+        : ForwarderHttpClientFactory(logger)
+    {
+        protected override void ConfigureHandler(ForwarderHttpClientContext context, SocketsHttpHandler handler)
+        {
+            base.ConfigureHandler(context, handler);
+            ConfigureClient(handler);
+            // Integration hosts can supply isolated name resolution and a process-local test trust store.
+            configureTransport?.Invoke(handler);
+        }
+
+        protected override HttpMessageHandler WrapHandler(ForwarderHttpClientContext context, HttpMessageHandler handler) =>
+            new HealthProbe.ProbeHandler(base.WrapHandler(context, handler));
     }
 
     internal static void ConfigureClient(SocketsHttpHandler handler)
