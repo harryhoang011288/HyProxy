@@ -57,20 +57,15 @@ internal sealed class ConfigFile(AppPaths paths, ILogger log)
             return;
         }
 
-        try
+        if (RecoveryCopyPending)
         {
-            if (RecoveryCopyPending)
-            {
-                log.LogWarning(AppEvents.RecoveryCopyFailed, "Could not update config.last-good.json. Check disk space and permissions. Retrying automatically.");
-            }
-            else
-            {
-                log.LogInformation(AppEvents.RecoveryCopyRestored, "The safety copy config.last-good.json is up to date again.");
-            }
+            ConfigLog.TryWrite(() => log.LogWarning(AppEvents.RecoveryCopyFailed,
+                "Could not update config.last-good.json. Check disk space and permissions. Retrying automatically."));
         }
-        catch (Exception)
+        else
         {
-            // A logging provider failure must not interrupt the primary commit or stop retries.
+            ConfigLog.TryWrite(() => log.LogInformation(AppEvents.RecoveryCopyRestored,
+                "The safety copy config.last-good.json is up to date again."));
         }
     }
 

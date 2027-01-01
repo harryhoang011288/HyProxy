@@ -59,11 +59,12 @@ public sealed class ServiceLifecycleTests
         using var folder = new TestFolder();
         await File.WriteAllBytesAsync(folder.Paths.Config, ConfigJson.Write(TestProxy.LoopbackConfig()), Token);
         using var events = new EventBuffer(TimeProvider.System);
-        var observer = new StopOnOpen();
+        var observer = new EventObserver(AppEvents.PortOpen);
         using var loggers = LoggerFactory.Create(logging => logging.AddProvider(events).AddProvider(observer));
         await using var server = new ProxyServer(folder.Paths, events, loggers, TimeProvider.System, StoreLocation.CurrentUser);
         Task? stopping = null;
-        observer.OnOpen = () => stopping ??= server.StopAsync(Token);
+        // Stop inside the first PortOpen event so the overlap does not rely on thread timing.
+        observer.OnEvent = () => stopping ??= server.StopAsync(Token);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => server.StartAsync(Token).WaitAsync(TimeSpan.FromSeconds(10), Token));
         Assert.NotNull(stopping);
@@ -73,17 +74,56 @@ public sealed class ServiceLifecycleTests
         Assert.Single(events.Latest, item => item.Id == AppEvents.Stopped.Id);
     }
 
-    // Stop inside the first PortOpen event so the overlap does not rely on thread timing.
-    private sealed class StopOnOpen : ILoggerProvider, ILogger
+    [Fact]
+    public async Task A_logging_failure_during_reload_does_not_strand_listeners_or_routes()
     {
-        public Action? OnOpen { get; set; }
+        await using var first = await TestBackend.StartAsync("first");
+        await using var second = await TestBackend.StartAsync("second");
+        using var folder = new TestFolder();
+        await File.WriteAllBytesAsync(folder.Paths.Config, ConfigJson.Write(Settings(first)), Token);
+        using var events = new EventBuffer(TimeProvider.System);
+        var changes = 0;
+        var observer = new EventObserver(AppEvents.ConfigChanged)
+        {
+            OnEvent = () =>
+            {
+                if (Interlocked.Increment(ref changes) == 1) throw new InvalidOperationException("Test provider failed.");
+            },
+        };
+        using var loggers = LoggerFactory.Create(logging => logging.AddProvider(events).AddProvider(observer));
+        await using var server = new ProxyServer(folder.Paths, events, loggers, TimeProvider.System, StoreLocation.CurrentUser);
+        await server.StartAsync(Token);
+        using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false });
+        client.DefaultRequestHeaders.Host = SiteHost;
+
+        foreach (var backend in new[] { second, first })
+        {
+            var config = Settings(backend);
+            var saved = server.Store.Save(config, server.Store.Current.Version);
+            Assert.Empty(saved.Problems);
+            Assert.False(saved.Outdated);
+            await Eventually.TrueAsync(() =>
+                server.Http.Open?.Port == config.Listen.HttpPort &&
+                server.Https.Open?.Port == config.Listen.HttpsPort &&
+                server.AdminPage.Open?.Port == config.Listen.AdminPort &&
+                server.Proxy.RouteStatus(saved.Current).State == "ready");
+            Assert.Equal(saved.Current.Active.Revision, server.Proxy.RouteStatus(saved.Current).AppliedRevision);
+            Assert.Equal(backend.Name, await client.GetStringAsync($"http://{server.Http.Open}/", Token));
+        }
+
+        Assert.Equal(2, changes);
+    }
+
+    private sealed class EventObserver(EventId observed) : ILoggerProvider, ILogger
+    {
+        public Action? OnEvent { get; set; }
         public ILogger CreateLogger(string categoryName) => this;
         public void Dispose() { }
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel logLevel) => true;
         public void Log<TState>(LogLevel level, EventId id, TState state, Exception? error, Func<TState, Exception?, string> formatter)
         {
-            if (id == AppEvents.PortOpen) OnOpen?.Invoke();
+            if (id == observed) OnEvent?.Invoke();
         }
     }
 

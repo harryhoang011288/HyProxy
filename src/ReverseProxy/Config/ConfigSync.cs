@@ -275,20 +275,20 @@ internal sealed class ConfigSync : IDisposable
         _status = next;
         if (next.Problem is not (null or Waiting) && before.Problem is null or Waiting)
         {
-            _log.LogWarning(AppEvents.SyncFailed, "Settings synchronization: {Problem}", next.Problem);
+            ConfigLog.TryWrite(() => _log.LogWarning(AppEvents.SyncFailed, "Settings synchronization: {Problem}", next.Problem));
         }
         else if (next.Problem is null && before.Problem is not (null or Waiting))
         {
-            _log.LogInformation(AppEvents.SyncRecovered, "Settings synchronization recovered.");
+            ConfigLog.TryWrite(() => _log.LogInformation(AppEvents.SyncRecovered, "Settings synchronization recovered."));
         }
 
         if (next.PublisherProblem is not null && before.PublisherProblem is null)
         {
-            _log.LogWarning(AppEvents.PublisherUnhealthy, "Publisher health: {Problem}", next.PublisherProblem);
+            ConfigLog.TryWrite(() => _log.LogWarning(AppEvents.PublisherUnhealthy, "Publisher health: {Problem}", next.PublisherProblem));
         }
         else if (next.PublisherProblem is null && before.PublisherProblem is not null)
         {
-            _log.LogInformation(AppEvents.PublisherRecovered, "A fresh publisher heartbeat matches the settings and country database.");
+            ConfigLog.TryWrite(() => _log.LogInformation(AppEvents.PublisherRecovered, "A fresh publisher heartbeat matches the settings and country database."));
         }
     }
 

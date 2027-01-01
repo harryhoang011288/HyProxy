@@ -34,9 +34,10 @@ public class PortTests
         await using var backend = await TestBackend.StartAsync();
         var config = TestProxy.Config(TestProxy.Site("intranet", backend.Address));
         var port = config.Listen.HttpPort!.Value;
-        using (Occupy(port))
+        // Keep the reservation across both starts. Rebinding between them races other listeners.
+        using var program = Occupy(port);
+        await using (var proxy = await TestProxy.StartAsync(config))
         {
-            await using var proxy = await TestProxy.StartAsync(config);
             Assert.Null(proxy.Server.Http.Open);
             Assert.NotNull(proxy.Server.Https.Open);
             Assert.NotNull(proxy.Server.AdminPage.Open);
@@ -44,9 +45,9 @@ public class PortTests
             Assert.True(proxy.HasEvent($"HTTP: Port {port} is already in use by another program."));
         }
 
-        using (var program = Occupy(port))
+        await using (var proxy = await TestProxy.StartAsync(config))
         {
-            await using var proxy = await TestProxy.StartAsync(config);
+            Assert.Null(proxy.Server.Http.Open);
             program.Stop();
             await Eventually.TrueAsync(() => proxy.Server.Http.Open is not null);
             Assert.Equal("backend", await AskAsync(proxy, port));
