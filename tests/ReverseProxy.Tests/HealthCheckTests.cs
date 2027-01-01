@@ -35,7 +35,7 @@ public class HealthCheckTests
         context.Features.Set(new RequestNote(ConfigSnapshot.Create(TestProxy.Config(site))) { HealthVersion = health.Version });
         context.Features.Set<IForwarderErrorFeature>(refusal);
         void Probe(bool ok) => health.ProbingCompleted(cluster,
-            [new DestinationProbingResult(server, ok ? success : null, ok ? null : refusal.Exception)]);
+            [new DestinationProbingResult(server, ok ? success : null, ok ? null : new HealthProbe.ProbeFailure(config, refusal.Exception))]);
 
         Probe(true);
         Probe(false); // One missed check alone is tolerated.
@@ -187,7 +187,79 @@ public class HealthCheckTests
         Assert.False(HealthProbe.SamePolicy(previous, current));
         using var untagged = new HttpResponseMessage();
         Assert.False(HealthProbe.IsCurrent(untagged, current));
-        Assert.True(HealthProbe.IsCurrent(null, current)); // Connection failures have no response.
+        Assert.False(HealthProbe.IsCurrent(null, current));
+    }
+
+    [Fact]
+    public async Task Transport_failures_count_only_against_the_policy_that_sent_the_check()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var site = TestProxy.Site("intranet", "http://127.0.0.1:8080");
+        var config = Assert.Single(new ActiveConfig(TestProxy.Config(site)).Clusters);
+        var transport = new HeldRequests();
+        using var client = new HttpMessageInvoker(new HealthProbe.ProbeHandler(transport));
+        var cluster = new ClusterState(site.Name, new ClusterModel(config, client));
+        var (address, settings) = Assert.Single(config.Destinations!);
+        var server = new DestinationState(address, new DestinationModel(settings));
+        using var events = new EventBuffer(TimeProvider.System);
+        using var loggers = LoggerFactory.Create(logging => logging.AddProvider(events));
+        var health = new ServerHealth(new HealthUpdater(), loggers.CreateLogger<ServerHealth>());
+        var factory = new HealthProbe();
+
+        async Task<HealthProbe.ProbeFailure> CheckAsync(ClusterModel model)
+        {
+            using var request = factory.CreateRequest(model, server.Model);
+            return await Assert.ThrowsAsync<HealthProbe.ProbeFailure>(() => client.SendAsync(request, token));
+        }
+
+        var oldPath = Assert.Single(new ActiveConfig(TestProxy.Config(site with
+        {
+            HealthCheck = new() { Path = "/previous" }
+        })).Clusters);
+        var oldTls = config with { HttpClient = config.HttpClient! with { DangerousAcceptAnyServerCertificate = true } };
+        var first = CheckAsync(new ClusterModel(oldPath, client));
+        var second = CheckAsync(new ClusterModel(oldTls, client));
+        using var request = factory.CreateRequest(cluster.Model, server.Model);
+        using var success = new HttpResponseMessage { RequestMessage = request };
+        health.ProbingCompleted(cluster, [new DestinationProbingResult(server, success, null)]);
+
+        var refusal = new ConnectionRefused().Exception;
+        transport.Pending[0].SetException(refusal);
+        transport.Pending[1].SetCanceled(token);
+        void Fail(Exception error) => health.ProbingCompleted(cluster, [new DestinationProbingResult(server, null, error)]);
+        Fail(await first);
+        Fail(await second);
+        Assert.Equal(DestinationHealth.Healthy, server.Health.Active);
+        Assert.Equal("up", health.StateOf(cluster, server).State);
+        Assert.Empty(events.Latest);
+
+        var equivalent = CheckAsync(new ClusterModel(config with { }, client));
+        transport.Pending[2].SetException(refusal);
+        Fail(await equivalent);
+        Assert.Equal("up", health.StateOf(cluster, server).State);
+        var current = CheckAsync(cluster.Model);
+        transport.Pending[3].SetException(new OperationCanceledException());
+        Fail(await current);
+        Assert.Equal("down", health.StateOf(cluster, server).State);
+        Assert.Equal("The check page did not answer in time", health.StateOf(cluster, server).Problem);
+        Assert.Equal(AppEvents.ServerDown.Id, Assert.Single(events.Latest).Id);
+
+        using var visitor = new HttpRequestMessage(HttpMethod.Get, address);
+        var forwarded = client.SendAsync(visitor, token);
+        transport.Pending[4].SetException(refusal);
+        Assert.Same(refusal, await Record.ExceptionAsync(() => forwarded));
+    }
+
+    private sealed class HeldRequests : HttpMessageHandler
+    {
+        public List<TaskCompletionSource<HttpResponseMessage>> Pending { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Pending.Add(pending);
+            return pending.Task;
+        }
     }
 
     [Fact]

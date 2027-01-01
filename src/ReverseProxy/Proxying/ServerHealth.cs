@@ -55,7 +55,7 @@ internal sealed class ServerHealth(IDestinationHealthUpdater updater, ILogger<Se
         var results = new List<NewActiveDestinationHealth>(probingResults.Count);
         foreach (var result in probingResults)
         {
-            if (!HealthProbe.IsCurrent(result.Response, config))
+            if (!HealthProbe.IsCurrent(result.Response, config, result.Exception))
             {
                 continue;
             }
@@ -143,9 +143,10 @@ internal sealed class ServerHealth(IDestinationHealthUpdater updater, ILogger<Se
     {
         if (result.Response is not { } response)
         {
-            return result.Exception is OperationCanceledException && !Failure.NeverConnected(result.Exception)
+            var error = (result.Exception as HealthProbe.ProbeFailure)?.InnerException;
+            return error is OperationCanceledException && !Failure.NeverConnected(error)
                 ? "The check page did not answer in time"
-                : Failure.Describe(result.Exception);
+                : Failure.Describe(error);
         }
 
         var ok = HealthProbe.IsUp(response, requireSuccess);
