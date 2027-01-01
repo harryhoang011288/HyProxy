@@ -1,0 +1,30 @@
+{
+  "waf": {
+    "mode": "detect",
+    "advanced": {
+      "coreRuleSet": true,
+      "inspectionBytes": 65536,
+      "threshold": 5,
+      "rules": [
+        {
+          "id": "PilotQuery",
+          "target": "query",
+          "name": "category",
+          "contains": "monthly-preview",
+          "path": "/reports",
+          "method": "GET",
+          "score": 3
+        },
+        {
+          "id": "PilotBody",
+          "target": "body",
+          "name": "status",
+          "contains": "draft-preview",
+          "path": "/reports",
+          "method": "POST",
+          "score": 5
+        }
+      ]
+    }
+  }
+}

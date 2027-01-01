@@ -8,8 +8,8 @@ import psutil
 
 import capacity
 from measurement import arguments, measure
-from loopback import Pilot, as_json, require
-from performance import quantile, rss
+from hyproxy_fixtures_v1.loopback import Pilot, as_json, require
+from hyproxy_fixtures_v1.performance import quantile, rss
 
 CLIENTS = 8
 SECONDS = 60

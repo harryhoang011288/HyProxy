@@ -2,7 +2,6 @@
 import argparse
 from contextlib import ExitStack
 import hashlib
-from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -11,13 +10,11 @@ import secrets
 import shutil
 import socket
 import subprocess
-import sys
 import tempfile
 import threading
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'windows-pilot'))
-from loopback import LOOP, Origin, Pilot, as_json, require
+from hyproxy_fixtures_v1.loopback import LOOP, Origin, OriginServer, Pilot, as_json, require
 
 
 def digest(path):
@@ -152,7 +149,7 @@ def rehearse(args, root):
     app.work = data
     with ExitStack() as stack:
         # Keep the same origin and listener settings for each process lifetime.
-        app.origin = stack.enter_context(ThreadingHTTPServer((LOOP, 0), RecoveryOrigin))
+        app.origin = stack.enter_context(OriginServer((LOOP, 0), RecoveryOrigin))
         app.origin.count, app.origin.capture, app.origin.guard = 0, True, threading.Lock()
         worker = threading.Thread(target=app.origin.serve_forever, daemon=True)
         worker.start()

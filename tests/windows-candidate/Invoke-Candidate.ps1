@@ -29,7 +29,7 @@ if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
 }
 if ($env:HYPROXY_SYNC_ROLE -or $env:HYPROXY_SYNC_DIRECTORY) { throw 'Use a session without sync settings.' }
 
-. (Join-Path $PSScriptRoot '../windows-pilot/stage-files.ps1')
+. (Join-Path $PSScriptRoot 'hyproxy_fixtures_v1/stage-files.ps1')
 . (Join-Path $PSScriptRoot 'identity.ps1')
 $root = Get-LocalPath (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).ProviderPath
 function Assert-Revision {

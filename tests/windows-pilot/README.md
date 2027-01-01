@@ -2,6 +2,8 @@
 
 Use a disposable Windows Server x64 host, a private local folder and a session without HyProxy sync settings. The kit contains an **unsigned test build** of `fc8071fee572263d48915455ea6f011ddd520d9b`. It uses synthetic loopback traffic, temporary credentials and isolated settings. It never installs a service or applies the candidate policy to an existing site.
 
+The historical kit is self-contained with its adjacent HTTPS test. Current [candidate measurements](../windows-candidate/README.md#versioned-fixtures) use their own versioned inputs. They do not import the scripts in this directory. Keep this kit independent so the historical workflow can run with its original sparse checkout.
+
 ## Run in GitHub Actions
 
 Choose **Actions → Windows WAF pilot (fc8071f) → Run workflow**. The selected ref provides the test scripts and HTTPS fixture. The application stays pinned to `fc8071f` so that changes to the test harness can be checked against a fixed baseline. The workflow also runs for pull requests that change the pilot scripts, its workflow or the shared HTTPS test. Use **Verify HyProxy** for the current application revision.

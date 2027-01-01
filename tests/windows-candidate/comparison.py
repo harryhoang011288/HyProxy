@@ -8,9 +8,9 @@ import psutil
 
 from measurement import arguments, measure
 from capacity import INCOMPLETE, LIMIT, UPLOAD, check_csv
-from cases import cases, controls
-from loopback import Pilot, as_json, headers, policy, require
-from performance import MODES, quantile, rss
+from hyproxy_fixtures_v1.cases import cases, controls
+from hyproxy_fixtures_v1.loopback import Pilot, as_json, headers, policy, require
+from hyproxy_fixtures_v1.performance import MODES, quantile, rss
 
 DENIED = ('blocked', 403, 'waf')
 
