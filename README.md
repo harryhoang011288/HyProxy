@@ -711,7 +711,7 @@ The script validates the project skills, runs the offline Python fixtures, Relea
 
 Add `-Extended` for separate 30-second traffic reload and pinned HTTPS runs, five capacity trials, [matched cold and warm GET bursts](tests/windows-candidate/README.md#windows-endurance-checks), sustained HTTP traffic, a WAF mode comparison and a single-site rollback rehearsal. The script prints the results folder under `tests/ReverseProxy.Tests/TestResults`. These measurements use the Linux Release DLL on loopback. Linux CI runs this extended suite with Chrome and retains the synthetic JSON and timed test reports for 14 days. Windows package verification, Edge, IIS and live service checks remain separate.
 
-For the same Windows checks as CI, use a fresh, trusted Git checkout with PowerShell 7.2 or later, Windows PowerShell 5.1, the SDK pinned by `global.json`, Node 24, Python 3.12 and Edge. Run the following in PowerShell 7. Obtain the full expected commit ID from the review record.
+For the local verification and packaging stage of Windows CI, use a fresh, trusted Git checkout with PowerShell 7.2 or later, Windows PowerShell 5.1, the SDK pinned by `global.json`, Node 24, Python 3.12 and Edge. Run the following in PowerShell 7. Obtain the full expected commit ID from the review record.
 
 ```powershell
 python -m pip install --target obj/ui-testing -r tests/ui/requirements.txt -r tests/skills/requirements.txt psutil==7.2.2
@@ -724,7 +724,9 @@ $result | ConvertTo-Json
 
 The script checks the revision and clean working tree, validates project skills, runs the full Windows suite, rehearses rollback, and verifies that promotion rejects the unsigned test package. Retain the success record with the test logs. Its hashes identify the test build. For signed release approval use the separate checks in [Install](#install).
 
-Windows CI also runs a [paired startup comparison](tests/windows-candidate/README.md#comparing-cold-startup) against the Phase 25 package on the same runner. The candidate executable must be at most 100 MiB (104,857,600 bytes). After retaining the reports, CI checks [five startup budgets](tests/windows-candidate/README.md#paired-startup-limits). A regression requires the same metric to exceed its absolute and relative limits in at least three of four pairs. Review `startup.json` alongside `identity.json` for process readiness, the first 24 simultaneous GETs, the equivalent warm burst and both executable and ZIP sizes.
+The [Windows workflow](.github/workflows/verify.yml) then runs [candidate qualification](tests/windows-candidate/Invoke-Candidate.ps1) on that exact test ZIP. The local script above stops before this second stage. CI uses `-Staging` with independent `-Previous` recovery and `-StartupBaseline` packages. Check the artifact identity, recovery, sustained traffic and memory reports for the same revision. Confirm both final workflow checks pass after evidence upload.
+
+Windows CI runs a [paired startup comparison](tests/windows-candidate/README.md#comparing-cold-startup) against the Phase 25 package on the same runner. The candidate executable must be at most 100 MiB (104,857,600 bytes). After retaining the reports, CI checks [five startup budgets](tests/windows-candidate/README.md#paired-startup-limits). A regression requires the same metric to exceed its absolute and relative limits in at least three of four pairs. Review `startup.json` alongside `identity.json` for process readiness, the first 24 simultaneous GETs, the equivalent warm burst and both executable and ZIP sizes.
 
 The browser smoke test runs the main journey, settings audit and rule target checks with fresh data for each scenario. After a Release build, run `python -B tests/ui/smoke.py --scenario audit`, `--scenario journey` or `--scenario rules` for one scenario. Add `--chromium /usr/bin/chromium` on Linux or supply the local browser path. The journey verifies embedded dashboard files. Windows verification also checks them in the extracted executable.
 
@@ -768,6 +770,6 @@ The source repository includes a workflow index in `AGENTS.md` and Codex skills 
 
 For firewall changes, try “Use `$hyproxy-waf` to verify that detection preserves the forwarded request and that a block reaches no backend.”
 
-After editing skills, run `python tests/skills/validate.py` with the development dependencies above. The verification, packaging and read-only diagnostic scripts also work directly from PowerShell without Codex.
+For project skill changes, run `python -B tests/skills/validate.py`, `python -B -m unittest discover -s tests/skills -p 'test_*.py'` and `pwsh -NoProfile -File tests/scripts/skill-wrappers.tests.ps1` from the repository root. The validator checks local skill links including Markdown headings. The wrapper fixtures exercise command forwarding in temporary folders. Test any changed helper against its own fixtures too. The verification, packaging and read-only diagnostic scripts also work directly from PowerShell without Codex.
 
 To inspect an offline data folder, use `pwsh -NoProfile -File .agents/skills/hyproxy-diagnose/scripts/diagnose.ps1 -DataPath 'C:\Cases\ProxyCopy'`. Omit `-DataPath` to inspect the local installation. The summary excludes raw settings, event messages and traffic records.

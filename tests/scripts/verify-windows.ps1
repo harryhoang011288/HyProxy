@@ -29,8 +29,10 @@ try {
     . ./scripts/build-sdk.ps1
     $sdk = Get-HyProxySdk
     Write-Host "Selected build SDK $sdk."
-    & python tests/skills/validate.py | Out-Host
+    & python -B tests/skills/validate.py | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'Project skill checks failed.' }
+    & python -B -m unittest discover -s tests/skills -p 'test_*.py' | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'Skill validator regression tests failed.' }
     & python -B -m unittest discover -s tests/windows-candidate -p 'test_*.py' | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'WAF candidate tests failed.' }
     & pwsh -NoProfile -File tests/scripts/verify.ps1 | Out-Host

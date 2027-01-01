@@ -25,7 +25,7 @@ try {
     . ./scripts/build-sdk.ps1
     Write-Host "Selected build SDK $(Get-HyProxySdk)."
     python -B tests/skills/validate.py
-    foreach ($fixtures in 'windows-candidate', 'windows-pilot') {
+    foreach ($fixtures in 'skills', 'windows-candidate', 'windows-pilot') {
         python -B -m unittest discover -s "tests/$fixtures" -p 'test_*.py'
     }
 

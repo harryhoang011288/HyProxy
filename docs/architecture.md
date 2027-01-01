@@ -28,6 +28,8 @@ A stale routing revision can trigger a [rematch](../tests/ReverseProxy.Tests/Rou
 
 Use the [development checks](../README.md#development-checks) for both platforms. [verify.ps1](../tests/scripts/verify.ps1) runs individual suites and returns validated TRX counts with `-Suite DotNet -PassThru`. [package.ps1](../scripts/package.ps1) builds the Windows package.
 
-Rebuild after editing [dashboard assets](../src/ReverseProxy/Admin/Ui). Check the served files against the source and run the [browser smoke tests](../tests/ui/smoke.py). The audit scenario runs independently of the full navigation journey.
+Rebuild after editing [dashboard assets](../src/ReverseProxy/Admin/Ui). Check the served files against the source and run the [browser smoke tests](../tests/ui/smoke.py). The settings audit, rule targets and full navigation journey each use isolated data.
+
+The [local Windows driver](../tests/scripts/verify-windows.ps1) returns the verified test package identity. [CI](../.github/workflows/verify.yml) runs candidate qualification separately, archives the measurement evidence and enforces startup and size limits.
 
 Compare builds using the same [versioned candidate fixtures](../tests/windows-candidate/README.md#versioned-fixtures). The [historical pilot](../tests/windows-pilot/README.md) runs separately from a sparse checkout against pinned application source.

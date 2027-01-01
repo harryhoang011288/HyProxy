@@ -18,11 +18,13 @@ Check `git status --short --branch`, the target branch, and `Directory.Build.pro
 
 ## Build and verify
 
-Use the [Windows verification entry point](../../../tests/scripts/verify-windows.ps1) with the full reviewed commit ID to reproduce CI in a clean checkout. Confirm that the unsigned test ZIP is rejected for promotion. During release packaging, signing precedes CLI validation and rollback. Match `ExecutableSha256` in the final archive verification to the rehearsal and keep that digest with the recovery record.
+Use the [Windows verification entry point](../../../tests/scripts/verify-windows.ps1) with the full reviewed commit ID in a clean checkout. This first stage produces the source test results and verified unsigned package hashes. Confirm that the unsigned test ZIP is rejected for promotion. During release packaging, signing precedes CLI validation and rollback. Match `ExecutableSha256` in the final archive verification to the rehearsal and keep that digest with the recovery record.
 
 Check `Get-HyProxySdk` from `scripts/build-sdk.ps1` before the current build and the CI recovery build. Verify the candidate runtime separately in `identity.json`. Supply the previous build’s own `CountrySha256` to the recovery rehearsal. Verify per-build bundled data and the separate local override across both transitions.
 
 Before signing, [package.ps1](../../../scripts/package.ps1) checks the single-file bundle inputs and dependency manifest with [verify-bundle.ps1](../../../scripts/verify-bundle.ps1). If a dependency needs an omitted assembly, restore it in `OmitUnusedFrameworkFeatures` and rerun the packaged tests. Static references do not cover dynamic loading.
+
+For the second stage, inspect the [CI workflow](../../../.github/workflows/verify.yml) and the evidence from [Invoke-Candidate.ps1](../../../tests/windows-candidate/Invoke-Candidate.ps1). Match the revision and both package hashes from the first stage. Require the separate `-Staging` run with the pinned `-Previous` package for recovery and `-StartupBaseline` for performance. Check `staging.json`, `endurance.json` and `identity.json` and verify the final workflow steps after artifact upload.
 
 For unsigned Windows CI, verify the [startup comparison](../../../tests/windows-candidate/README.md#comparing-cold-startup) against the independent Phase 25 `StartupBaseline` identity and the same SDK. Confirm the verified candidate executable is at most 100 MiB (104,857,600 bytes) and record both ZIP sizes. Inspect the [paired startup limits](../../../tests/windows-candidate/README.md#paired-startup-limits) after the evidence upload. When changing the CLI version or SDK, review the startup and size baseline for compatibility. Keep the recovery pin independent.
 

@@ -27,6 +27,6 @@ For a persisted option, check each affected boundary before calling the feature 
 - [ ] Exercise the dashboard editor, comparison, confirmation and audit. Run the browser smoke test for changed operator workflows.
 - [ ] Verify export, restore and synchronization with distinct local ports. Document upgrade and rollback steps in the operator guides.
 - [ ] Add regression coverage and use `$hyproxy-test` to run the relevant checks.
-- [ ] Compare affected skills, helpers and examples with `AGENTS.md`, operator docs and CI. Update outdated guidance and run `python tests/skills/validate.py` after skill changes.
+- [ ] Compare affected skills, helpers and examples with `AGENTS.md`, operator docs and CI. Update outdated guidance and run the [skill link, validator and wrapper checks](../../../README.md#project-skills) after skill changes.
 
 Report default behavior, upgrade implications and any untested environment. Leave release numbering and external actions to the requested release workflow.
