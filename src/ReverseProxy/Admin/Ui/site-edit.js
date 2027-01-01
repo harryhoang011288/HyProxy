@@ -1,6 +1,24 @@
 // Edit rules and sites as a single change. Row identity survives removal and insertion.
 const key = value => value.trim().toLowerCase();
 
+// RuleValidation supplies canonical names. Only fall back for a mixed-case
+// draft when the browser can resolve it to exactly one original site.
+function siteLookup(sites) {
+  const exact = new Map();
+  const folded = new Map();
+  for (const site of sites) {
+    exact.set(site.name, site);
+    const id = key(site.name);
+    folded.set(id, folded.has(id) ? null : site);
+  }
+  return name => {
+    const match = exact.get(name) ?? folded.get(key(name));
+    if (match === null) throw new Error('Ambiguous site reference. Reopen the access editor and select the exact name.');
+    if (!match) throw new Error('A selected site has changed. Reopen the access editor.');
+    return match;
+  };
+}
+
 // Like the settings validator, accept a missing scheme and ignore trailing
 // slashes and default ports. Keep invalid input for field-level errors on save.
 function serverKey(value) {
@@ -19,14 +37,14 @@ function serverKey(value) {
 
 // A rule can lose a site/server pair even when its own lists stay identical.
 function coverage(rule, sites) {
-  const names = new Set(rule.sites.map(key));
+  const names = new Set(rule.sites);
   const addresses = new Set(rule.servers.map(serverKey));
   const pairs = new Map();
   for (const site of sites) {
-    if (names.size && !names.has(key(site.name))) continue;
+    if (names.size && !names.has(site.name)) continue;
     for (const { address, enabled } of site.servers) {
       if (enabled === false || !addresses.has(serverKey(address))) continue;
-      pairs.set(JSON.stringify([key(site.name), serverKey(address)]), `${site.name.trim()} on ${address.trim()}`);
+      pairs.set(JSON.stringify([site.name, serverKey(address)]), `${site.name.trim()} on ${address.trim()}`);
     }
   }
   return pairs;
@@ -35,12 +53,12 @@ function coverage(rule, sites) {
 export function changeSite(config, index, edited, originalAddresses = []) {
   const before = [...config.sites];
   const old = config.sites[index];
+  const findSite = siteLookup(before);
   if (edited) {
     config.sites[index ?? config.sites.length] = edited;
   } else {
     config.sites.splice(index, 1);
   }
-  const names = new Map(config.sites.map(site => [key(site.name), site.name.trim()]));
   const addresses = new Map(config.sites.flatMap(site => site.servers.map(server => [serverKey(server.address), server.address.trim()])));
   const renamed = new Map();
   originalAddresses.forEach((address, position) => {
@@ -49,12 +67,12 @@ export function changeSite(config, index, edited, originalAddresses = []) {
 
   const affected = [];
   config.rules = config.rules.flatMap(rule => {
-    const sites = rule.sites.map(name =>
-      old && edited && key(name) === key(old.name) ? edited.name.trim() : names.get(key(name))).filter(Boolean);
+    const originalSites = rule.sites.map(findSite);
+    const sites = originalSites.map(site => site === old ? edited?.name.trim() : site.name).filter(Boolean);
     const servers = rule.servers.map(address => {
       // A rule scoped to the edited site follows its server. Global rules retain
       // a shared address while another site still uses it.
-      const local = old && rule.sites.length === 1 && key(rule.sites[0]) === key(old.name);
+      const local = old && originalSites.length === 1 && originalSites[0] === old;
       const id = serverKey(address);
       return (local && renamed.get(id)) || addresses.get(id) || renamed.get(id);
     }).filter(Boolean);
@@ -67,7 +85,7 @@ export function changeSite(config, index, edited, originalAddresses = []) {
     const updated = { ...rule, sites, servers };
     const changes = [];
     if (rule.servers.length) {
-      const was = coverage(rule, before);
+      const was = coverage({ ...rule, sites: originalSites.map(site => site.name) }, before);
       const now = coverage(updated, config.sites);
       for (const [id, label] of was) if (!now.has(id)) changes.push('no longer covers ' + label);
       for (const [id, label] of now) if (!was.has(id)) changes.push('now covers ' + label);
@@ -86,27 +104,24 @@ export function changeSite(config, index, edited, originalAddresses = []) {
 // Add targets to existing rules in place in the evaluation order. Check every
 // destination first so a failed copy cannot leave a partially changed draft.
 export function copySiteRules(config, sourceName, targetNames) {
-  const findSite = name => {
-    const site = config.sites.find(item => key(item.name) === key(name));
-    if (!site) throw new Error('A selected site has changed. Reopen the access editor.');
-    return site;
-  };
+  const findSite = siteLookup(config.sites);
   const source = findSite(sourceName);
   const targets = [...new Set(targetNames.map(findSite))];
   const updates = new Map();
   const changes = [];
   for (const rule of config.rules) {
-    const names = new Set(rule.sites.map(key));
-    if (!names.has(key(source.name))) continue;
-    const added = targets.filter(site => !names.has(key(site.name)));
+    const current = new Set(rule.sites.map(findSite));
+    if (!current.has(source)) continue;
+    const added = targets.filter(site => !current.has(site));
     if (!added.length) continue;
     if (rule.servers.length) {
       const addresses = new Set(rule.servers.map(serverKey));
       const matches = site => site.servers.filter(server => addresses.has(serverKey(server.address)))
         .map(server => JSON.stringify([serverKey(server.address), server.enabled !== false])).sort();
       const expected = matches(source);
+      const enabled = source.servers.some(server => server.enabled !== false && addresses.has(serverKey(server.address)));
       for (const target of added) {
-        if (!coverage(rule, [source]).size || JSON.stringify(matches(target)) !== JSON.stringify(expected)) {
+        if (!enabled || JSON.stringify(matches(target)) !== JSON.stringify(expected)) {
           throw new Error(`Cannot copy “${rule.name}” to ${target.name}. Its server restrictions must match the same servers and include an enabled server on both sites.`);
         }
       }

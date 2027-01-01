@@ -421,3 +421,30 @@ test('live status and settings from different versions wait for the next poll', 
   assert.equal(state.version, 'old');
   assert.deepEqual(state.requests, []);
 });
+
+test('distinct canonical site names survive edits, copies, renames and deletion in either order', () => {
+  // JavaScript lowercases the Kelvin sign to k. .NET OrdinalIgnoreCase keeps it distinct from K.
+  for (const names of [['K', 'K'], ['K', 'K']]) {
+    const config = {
+      sites: [...names, 'Z'].map(name => site(name, 'a')),
+      rules: names.map(name => ({ name, action: 'block', sites: [name], servers: ['a'] })),
+    };
+    const before = structuredClone(config.rules);
+    assert.deepEqual(changeSite(config, 2, { ...config.sites[2], timeoutSeconds: 50 }, ['a']), []);
+    assert.deepEqual(config.rules, before);
+    assert.throws(() => copySiteRules(config, 'k', ['Z']), /ambiguous/i);
+    assert.deepEqual(config.rules, before);
+    assert.equal(copySiteRules(config, 'K', ['K']).length, 1);
+    assert.deepEqual(config.rules.find(rule => rule.name === 'K').sites, ['K', 'K']);
+    assert.deepEqual(config.rules.find(rule => rule.name === 'K').sites, ['K']);
+    config.rules = before;
+    const index = names.indexOf('K');
+    changeSite(config, index, site('Kelvin', 'b'), ['a']);
+    assert.deepEqual(config.rules.find(rule => rule.name === 'K').sites, ['K']);
+    assert.deepEqual(config.rules.find(rule => rule.name === 'K').servers, ['a']);
+    assert.deepEqual(config.rules.find(rule => rule.name === 'K').sites, ['Kelvin']);
+    assert.deepEqual(config.rules.find(rule => rule.name === 'K').servers, ['b']);
+    changeSite(config, index, null);
+    assert.deepEqual(config.rules.map(rule => rule.sites), [['K']]);
+  }
+});
