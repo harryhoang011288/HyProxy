@@ -202,7 +202,7 @@ export function open(page) {
   }
 
   function update() {
-    steps.hidden = state.config.sites.length > 0;
+    steps.hidden = state.config.sites.length > 0 || state.live.sync.role === 'follower';
     updateChart();
     showSkipped(state.skippedRequests);
     const latest = state.requests[0]?.id ?? 0;

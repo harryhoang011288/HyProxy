@@ -1,5 +1,6 @@
 // Forms, the editor at the side, questions and short messages.
 import { h, fill, icon } from './dom.js';
+import { state } from './state.js';
 
 let ids = 0;
 
@@ -7,6 +8,22 @@ let ids = 0;
 export class Form {
   #fields = [];
   #general = h('div', { role: 'alert' });
+
+  /** Compare the saved fields, including structural edits that don't fire input. */
+  trackDraft(read) {
+    // Capture the initial values after the editor has populated its rows.
+    queueMicrotask(() => {
+      const initial = JSON.stringify(read());
+      this.hasChanges = () => {
+        try {
+          return JSON.stringify(read()) !== initial;
+        } catch {
+          // An unfinished draft (for example an invalid header) is still an edit.
+          return true;
+        }
+      };
+    });
+  }
 
   /** The place for problems that belong to no field. */
   get general() {
@@ -119,23 +136,34 @@ export async function saving(button, action) {
   }
 }
 
+// Keep the draft mounted across a role change, including while a review dialog is open.
+export function updateEditorRole() {
+  const follower = state.live.sync.role === 'follower';
+  for (const dialog of document.querySelectorAll('dialog.shared-editor')) {
+    dialog.querySelector('.editor-fields').disabled = follower;
+    dialog.querySelector('.editor-role').hidden = !follower;
+    dialog.querySelector('footer .primary').hidden = follower;
+  }
+}
+
 /**
  * Opens an editor at the side of the page.
  * @param build Gets the form and returns its content.
  * @param onsave Saves; if it throws, the editor stays open and shows why.
  * @param prefix Returns the part of the settings that is edited, such as "sites[2]."
  */
-export function openEditor(title, build, onsave, prefix) {
+export function openEditor(title, build, onsave, prefix, { local = false } = {}) {
   const form = new Form();
   const saveButton = h('button', { class: 'primary' }, 'Save');
-  let changed = false;
-  const mayClose = () => !saveButton.disabled && (!changed || window.confirm('Close without saving your changes?'));
-  const dialog = h('dialog', { class: 'editor', 'aria-label': title, onclose: () => dialog.remove() },
+  let typed = false;
+  const changed = () => form.hasChanges?.() ?? typed;
+  const mayClose = () => !saveButton.disabled && (!changed() || window.confirm('Close without saving your changes?'));
+  const dialog = h('dialog', { class: local ? 'editor' : 'editor shared-editor', 'aria-label': title, onclose: () => dialog.remove() },
     h('form', {
-      oninput: () => { changed = true; },
+      oninput: () => { typed = true; },
       onsubmit: event => {
         event.preventDefault();
-        if (saveButton.disabled) return;
+        if (saveButton.disabled || saveButton.hidden) return;
         form.clear();
         saving(saveButton, onsave).then(() => {
           dialog.close();
@@ -145,13 +173,16 @@ export function openEditor(title, build, onsave, prefix) {
       },
     },
       h('header', {}, h('h2', {}, title)),
-      h('div', { class: 'content fields' }, build(form)),
+      h('div', { class: 'content fields' },
+        h('p', { class: 'editor-role', role: 'status', hidden: true }, 'Read-only follower. Edit shared settings on the publisher.'),
+        h('fieldset', { class: 'fields editor-fields' }, build(form))),
       h('footer', {},
         saveButton,
         h('button', { type: 'button', onclick: () => mayClose() && dialog.close() }, 'Cancel'),
         form.general)));
   dialog.addEventListener('cancel', event => mayClose() || event.preventDefault());
   document.body.append(dialog);
+  updateEditorRole();
   dialog.showModal();
 }
 

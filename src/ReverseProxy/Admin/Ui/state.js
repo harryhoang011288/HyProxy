@@ -97,8 +97,8 @@ export function remember(part) {
  */
 export async function save(change, isSame = () => true) {
   const session = sessionSignal();
-  if (state.live.sync.role === 'follower') throw new Error('Edit these settings on the publisher.');
   for (let firstTry = true; ; firstTry = false) {
+    if (state.live?.sync.role === 'follower') throw new Error('Edit these settings on the publisher.');
     if (session.aborted || !isSame()) {
       throw new ApiError(409, { message: 'This was changed somewhere else in the meantime. Open it again to see how it is now.' });
     }
@@ -113,7 +113,7 @@ export async function save(change, isSame = () => true) {
       if (error.status === 422 && error.review?.reviewedVersion && !session.aborted) {
         if (state.version !== basedOn) throw new ApiError(409, { message: 'Settings changed. Reopen the editor before saving.' });
         if (!await confirmAccess(error.review)) throw new Error('No changes were saved.');
-        if (session.aborted || state.version !== basedOn || !isSame()) {
+        if (session.aborted || state.live.sync.role === 'follower' || state.version !== basedOn || !isSame()) {
           throw new ApiError(409, { message: 'Settings changed during review. Reopen the editor before saving.' });
         }
         // Never replay a confirmation against a different version or a new draft.
@@ -139,6 +139,7 @@ export async function save(change, isSame = () => true) {
 
 // A full replacement must never be retried against a version the operator hasn't reviewed.
 export async function replaceConfig(operation, body, basedOn) {
+  if (state.live.sync.role === 'follower') throw new Error('Edit these settings on the publisher.');
   const session = sessionSignal();
   const result = await configRequest('POST', '/api/config/' + operation, { ...body, basedOn });
   applySaved(session, basedOn, result);

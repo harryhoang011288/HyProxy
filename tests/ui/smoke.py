@@ -14,6 +14,8 @@ from urllib.request import urlopen, Request
 from playwright.sync_api import sync_playwright, expect
 
 from details_check import check_details
+from draft_check import check_draft
+from editing_check import check_editing
 from events_check import check_events
 from traffic_check import check_sample
 
@@ -1148,6 +1150,7 @@ def exercise(folder, chromium=None):
             }
             check_route_save(page)
             check_events(page)
+            check_draft(page)
             page.reload()
             expect(page.get_by_text("60 requests per minute", exact=False)).to_be_visible()
             expect(legacy_warning).to_have_count(0)
@@ -1216,6 +1219,7 @@ def exercise(folder, chromium=None):
             check_waf(page, settings)
             check_security_report(page)
             check_country_groups(page, settings)
+            check_editing(page, browser, url, password, settings)
             # Keep server revocation pending while checking that the tab signs out immediately.
             pending = []
             page.route("**/api/sign-out", lambda route: pending.append(route), times=1)

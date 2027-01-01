@@ -77,9 +77,12 @@ export function configHistory(sync) {
       })]);
   }
 
-  const writable = state.live.sync.role !== 'follower';
-  return h('section', {}, h('h2', {}, 'Configuration history'), sync,
+  const backups = button('Show backups', list);
+  const imports = h('div', { class: 'buttons' }, file, button('Import JSON', importFile));
+  const element = h('section', {}, h('h2', {}, 'Configuration history'), sync,
     h('p', { class: 'quiet-text' }, 'Exports include custom headers. Accounts, certificates, logs and audit history stay on this server.'),
-    h('div', { class: 'buttons' }, button('Export JSON', download), writable && button('Show backups', list)),
-    writable && h('div', { class: 'buttons' }, file, button('Import JSON', importFile)), error, history);
+    h('div', { class: 'buttons' }, button('Export JSON', download), backups), imports, error, history);
+  return { element, update() {
+    backups.hidden = imports.hidden = history.hidden = state.live.sync.role === 'follower';
+  } };
 }
