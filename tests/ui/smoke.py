@@ -18,6 +18,7 @@ from audit_check import check_settings_audit
 from details_check import check_details
 from draft_check import check_draft
 from editing_check import check_editing
+from rule_check import check_rule_targets
 from events_check import check_events
 from navigation_check import check_sections
 from traffic_check import check_sample
@@ -1262,6 +1263,10 @@ def exercise(folder, scenario, chromium, package):
                    "servers": ["http://127.0.0.1:1"]}],
     }
     config["sites"][0]["acceptAnyCertificate"] = True
+    if scenario == "rules":
+        config["sites"] = [{"name": name, "hosts": [f"site{i}.example"], "healthCheck": {"enabled": False},
+                            "servers": [{"address": "http://127.0.0.1:1"}]} for i, name in enumerate(("K", "K", "Z"))]
+        config["rules"] = [{"name": "Office only", "action": "block", "sites": ["K"]}]
     settings = folder / "config.json"
     settings.write_text(json.dumps(config), encoding="utf-8")
     process = subprocess.Popen([*command, *data], env=environment)
@@ -1296,6 +1301,8 @@ def exercise(folder, scenario, chromium, package):
             page.get_by_role("button", name="Sign in").click()
             if scenario == "audit":
                 check_settings_audit(page, settings)
+            elif scenario == "rules":
+                check_rule_targets(page, settings)
             else:
                 check_journey(page, browser, url, password, public, settings)
             assert not errors, errors
@@ -1308,13 +1315,13 @@ def exercise(folder, scenario, chromium, package):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chromium", metavar="PATH", help="Use a local Chromium executable instead of Edge.")
-    parser.add_argument("--scenario", choices=("all", "journey", "audit", "assets"), default="all")
+    parser.add_argument("--scenario", choices=("all", "journey", "audit", "rules", "assets"), default="all")
     parser.add_argument("--package", type=Path, help="Check the dashboard served by a verified test executable.")
     args = parser.parse_args()
     if args.package and args.scenario != "assets":
         parser.error("--package requires --scenario assets")
     # Audit counts belong to a single operator session in a fresh data directory.
-    scenarios = ("journey", "audit") if args.scenario == "all" else (args.scenario,)
+    scenarios = ("journey", "audit", "rules") if args.scenario == "all" else (args.scenario,)
     for scenario in scenarios:
         with tempfile.TemporaryDirectory(prefix="hyproxy-ui-") as directory:
             exercise(Path(directory), scenario, args.chromium, args.package)

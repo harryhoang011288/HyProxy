@@ -247,7 +247,8 @@ function edit(index) {
 
 /** Checkboxes for a set of names. None checked means any. */
 function choices(label, names, chosen) {
-  const boxes = names.map(name => ({ name, control: h('input', { type: 'checkbox', checked: chosen.some(value => value.toLowerCase() === name.toLowerCase()) }) }));
+  // RuleValidation resolves references to the exact spelling in the saved settings.
+  const boxes = names.map(name => ({ name, control: h('input', { type: 'checkbox', checked: chosen.includes(name) }) }));
   return {
     element: h('fieldset', {}, h('legend', {}, label),
       names.length === 0 ? h('span', { class: 'quiet-text' }, 'There are none yet.') : boxes.map(({ name, control }) => h('label', { class: 'check' }, control, h('span', { class: 'wrap' }, name)))),
