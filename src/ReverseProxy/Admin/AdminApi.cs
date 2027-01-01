@@ -7,15 +7,18 @@ namespace ReverseProxy.Admin;
 /// <summary>The authenticated API alongside account and session management.</summary>
 internal sealed class AdminApi(ProxyServer server, TimeProvider time, AccountApi accounts)
 {
-    public void Map(IEndpointRouteBuilder routes)
+    public const string Prefix = "/api";
+
+    public void Map(RouteGroupBuilder routes)
     {
+        accounts.Map(routes);
         new ConfigApi(server.Store, accounts).Map(routes);
         new DiagnosticsApi(server.Store).Map(routes);
         var status = new StatusApi(server, time);
-        routes.MapGet("/api/live", status.Live);
-        routes.MapGet("/api/waf/report", () => server.Monitor.SecurityReport());
-        routes.MapGet("/api/waf/tuning", () => server.Monitor.TuningReport());
-        routes.MapGet("/api/events", () => server.Events.Latest);
-        routes.MapGet("/api/certificates", status.Certificates);
+        routes.MapGet("/live", status.Live);
+        routes.MapGet("/waf/report", () => server.Monitor.SecurityReport());
+        routes.MapGet("/waf/tuning", () => server.Monitor.TuningReport());
+        routes.MapGet("/events", () => server.Events.Latest);
+        routes.MapGet("/certificates", status.Certificates);
     }
 }

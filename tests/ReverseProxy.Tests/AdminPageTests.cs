@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Net.NetworkInformation;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Routing;
 using ReverseProxy.Config;
 
 namespace ReverseProxy.Tests;
@@ -56,26 +57,59 @@ public class AdminPageTests
     }
 
     [Fact]
-    public async Task Nothing_works_without_signing_in()
+    public async Task Only_hello_and_sign_in_are_public_in_the_admin_api()
     {
         await using var proxy = await TestProxy.StartAsync(TestProxy.Config());
-        using var browser = Browser(proxy);
-        Assert.True((bool)(await GetAsync(browser, "/api/hello"))["passwordSet"]!);
-        (HttpMethod Method, string Path)[] calls =
+        (HttpMethod Method, string Path)[] restricted =
         [
-            (HttpMethod.Get, "/api/waf/report"), (HttpMethod.Post, "/api/waf/protection/preview"),
+            (HttpMethod.Get, "/api/accounts"), (HttpMethod.Post, "/api/accounts"), (HttpMethod.Delete, "/api/accounts/{name}"),
+            (HttpMethod.Post, "/api/password"), (HttpMethod.Post, "/api/sign-out"),
+            (HttpMethod.Get, "/api/config"), (HttpMethod.Put, "/api/config"),
             (HttpMethod.Get, "/api/config/history"), (HttpMethod.Get, "/api/config/export"),
+            (HttpMethod.Post, "/api/config/import/preview"), (HttpMethod.Post, "/api/config/restore/preview"),
             (HttpMethod.Post, "/api/config/import"), (HttpMethod.Post, "/api/config/restore"),
-            (HttpMethod.Get, "/api/live"), (HttpMethod.Get, "/api/events"), (HttpMethod.Get, "/api/config"), (HttpMethod.Put, "/api/config"),
-            (HttpMethod.Get, "/api/certificates"), (HttpMethod.Get, "/api/countries"), (HttpMethod.Post, "/api/password"), (HttpMethod.Post, "/api/test-server"),
-            (HttpMethod.Post, "/api/test-access"), (HttpMethod.Post, "/api/test-site-access"), (HttpMethod.Post, "/api/sign-out"),
+            (HttpMethod.Get, "/api/live"), (HttpMethod.Get, "/api/events"),
+            (HttpMethod.Get, "/api/certificates"), (HttpMethod.Get, "/api/countries"),
+            (HttpMethod.Post, "/api/test-server"), (HttpMethod.Post, "/api/test-access"), (HttpMethod.Post, "/api/test-site-access"),
+            (HttpMethod.Get, "/api/waf/report"), (HttpMethod.Get, "/api/waf/tuning"), (HttpMethod.Post, "/api/waf/protection/preview"),
+        ];
+
+        // Compare every registration, including routes that might have escaped the API group.
+        var files = typeof(ProxyConfig).Assembly.GetManifestResourceNames()
+            .Where(name => name.StartsWith("ui/", StringComparison.Ordinal))
+            .Select(name => name == "ui/index.html" ? "GET /" : "GET /" + name[3..]);
+        var expected = restricted.Select(call => $"{call.Method} {call.Path}")
+            .Append("GET /api/hello").Append("POST /api/sign-in").Concat(files);
+        var registered = proxy.Server.Admin.Endpoints.Select(endpoint =>
+        {
+            var route = Assert.IsType<RouteEndpoint>(endpoint);
+            var method = Assert.Single(route.Metadata.GetRequiredMetadata<IHttpMethodMetadata>().HttpMethods);
+            return $"{method} {route.RoutePattern.RawText}";
+        });
+        Assert.Equal(expected.Order(StringComparer.Ordinal), registered.Order(StringComparer.Ordinal));
+
+        using var browser = Browser(proxy);
+        using var hello = await browser.GetAsync("/api/hello", Token);
+        Assert.Equal(HttpStatusCode.OK, hello.StatusCode);
+        Assert.True(hello.Headers.CacheControl?.NoStore);
+        Assert.True((bool)(await hello.Content.ReadFromJsonAsync<JsonNode>(Token))!["passwordSet"]!);
+
+        (HttpMethod Method, string Path)[] other =
+        [
+            (HttpMethod.Post, "/api/hello"), (HttpMethod.Get, "/api/sign-in"),
             (HttpMethod.Get, "/API/Live"), (HttpMethod.Get, "/api/unknown"),
         ];
-        foreach (var (method, path) in calls)
+        foreach (var (method, path) in restricted.Concat(other))
         {
-            using var response = await browser.SendAsync(new HttpRequestMessage(method, path), Token);
-            Assert.Equal((path, HttpStatusCode.Unauthorized), (path, response.StatusCode));
+            using var request = new HttpRequestMessage(method, path.Replace("{name}", "operator"));
+            using var response = await browser.SendAsync(request, Token);
+            Assert.Equal((method, path, HttpStatusCode.Unauthorized), (method, path, response.StatusCode));
+            Assert.True(response.Headers.CacheControl?.NoStore);
         }
+
+        using var signIn = await browser.PostAsJsonAsync("/api/sign-in", new { password = TestProxy.Password }, Token);
+        Assert.Equal(HttpStatusCode.OK, signIn.StatusCode);
+        Assert.True(signIn.Headers.CacheControl?.NoStore);
 
         browser.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "0123");
         Assert.Equal(HttpStatusCode.Unauthorized, (await browser.GetAsync("/api/live", Token)).StatusCode);

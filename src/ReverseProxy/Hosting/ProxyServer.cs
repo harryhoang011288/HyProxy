@@ -20,7 +20,6 @@ public sealed class ProxyServer : IAsyncDisposable
     private readonly ILogger _log;
     private readonly Port _admin = new("Admin page");
     private readonly Port _adminIpv6 = new("Admin page over IPv6", quiet: true);
-    private readonly AdminApp _adminApp;
     private readonly AdminPassword _password;
     private readonly CancellationTokenSource _stopping = new();
     private readonly Lock _lifetime = new();
@@ -55,7 +54,7 @@ public sealed class ProxyServer : IAsyncDisposable
         TrafficLog = new TrafficLog(paths, Store, time, loggerFactory.CreateLogger<TrafficLog>());
         Proxy = new ProxyApp(Http, Https, Store, Certificates, Monitor, TrafficLog, Refused, time, loggerFactory);
         _password = new AdminPassword(paths);
-        _adminApp = new AdminApp(this, _admin, _adminIpv6, _password, time, loggerFactory);
+        Admin = new AdminApp(this, _admin, _adminIpv6, _password, time, loggerFactory);
     }
 
     public static string Version { get; } = typeof(ProxyServer).Assembly.GetName().Version!.ToString(3);
@@ -72,6 +71,7 @@ public sealed class ProxyServer : IAsyncDisposable
     public Port AdminPage => _admin;
     public IReadOnlyList<Port> Ports => [Http, Https, _admin];
     internal ProxyApp Proxy { get; }
+    internal AdminApp Admin { get; }
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
@@ -106,7 +106,7 @@ public sealed class ProxyServer : IAsyncDisposable
             await Proxy.StartAsync(token);
             CheckCancellation();
             _adminStarting = true;
-            await _adminApp.StartAsync(token);
+            await Admin.StartAsync(token);
             CheckCancellation();
             _background = Task.WhenAll(Store.WatchAsync(), Certificates.WatchAsync(), RemindOfExpiryAsync(), ReportTrafficLossAsync());
 
@@ -149,7 +149,7 @@ public sealed class ProxyServer : IAsyncDisposable
         try
         {
             await Task.WhenAll(_proxyStarting ? Proxy.StopAsync(drain.Token) : Task.CompletedTask,
-                _adminStarting ? _adminApp.StopAsync(drain.Token) : Task.CompletedTask);
+                _adminStarting ? Admin.StopAsync(drain.Token) : Task.CompletedTask);
         }
         finally
         {
@@ -179,7 +179,7 @@ public sealed class ProxyServer : IAsyncDisposable
         finally
         {
             _stopping.Dispose();
-            await Task.WhenAll(Proxy.DisposeAsync().AsTask(), _adminApp.DisposeAsync().AsTask());
+            await Task.WhenAll(Proxy.DisposeAsync().AsTask(), Admin.DisposeAsync().AsTask());
         }
     }
 

@@ -10,12 +10,12 @@ namespace ReverseProxy.Admin;
 
 internal sealed class DiagnosticsApi(ConfigStore store)
 {
-    public void Map(IEndpointRouteBuilder routes)
+    public void Map(RouteGroupBuilder routes)
     {
-        routes.MapPost("/api/test-server", TestServerAsync);
-        routes.MapPost("/api/test-access", TestAccess);
-        routes.MapPost("/api/test-site-access", TestSiteAccess);
-        routes.MapGet("/api/countries", () => new { CountryDatabase.Codes, CountryDatabase.Version.Updated, CountryDatabase.Version });
+        routes.MapPost("/test-server", TestServerAsync);
+        routes.MapPost("/test-access", TestAccess);
+        routes.MapPost("/test-site-access", TestSiteAccess);
+        routes.MapGet("/countries", () => new { CountryDatabase.Codes, CountryDatabase.Version.Updated, CountryDatabase.Version });
     }
 
     private static IResult Invalid(IReadOnlyList<ConfigProblem> problems) =>
