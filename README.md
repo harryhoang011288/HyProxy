@@ -430,6 +430,8 @@ Retention counts and removes only daily files named `traffic-yyyy-MM-dd.csv` and
 
 HyProxy caps a CSV part at the smaller of 50 MiB and half the total budget. A single row and its header may exceed a limit. HyProxy checks retention at startup, every ten minutes, when opening a new file and when new rows would take the total over budget. A lower budget applies on the next write batch or idle check. Checks continue while the proxy is idle or file logging is off. A file held open by another application may have to wait for the next check.
 
+If deletion fails, the dashboard shows how many files and bytes are waiting for removal and when retention last succeeded. A separate warning indicates that the folder could not be checked. Check open file handles and the service account’s folder permissions. Until the next successful cleanup, records can remain beyond the configured age or size limit. Retention failures do not count as dropped requests. Event 502 marks the start of the incident and 503 marks recovery.
+
 The dashboard always omits the query string. CSV files omit it by default. To record parameter names, turn on *Settings → Traffic log → Include query parameter names in CSV files* (`log.queryStrings`). For example, `/items?color=blue&token=abc` appears as `/items?color&token`. HyProxy keeps only names made of ASCII letters, digits, dots, hyphens and underscores from `name=value` pairs. It omits values and bare fragments. Requests already in progress keep their original logging settings. Existing files keep their original contents until they expire.
 
 In Excel, open the files with *Data*, *From Text/CSV*. If Excel refuses today's file because the proxy is still writing to it, copy the file and open the copy.
@@ -572,6 +574,7 @@ The proxy writes important events to the Windows *Application* log under the sou
 | 405 | Administrator and action for a committed dashboard save, import or restore |
 | 500 | The traffic log can't be written |
 | 501 | Traffic log records dropped because the queue filled, summarized each minute and on shutdown |
+| 502, 503 | Traffic log retention could not finish, cleanup succeeded again |
 
 ### Collect events and test the alert route
 

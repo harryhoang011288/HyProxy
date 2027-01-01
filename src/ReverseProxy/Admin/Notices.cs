@@ -3,6 +3,7 @@ using ReverseProxy.Config;
 using ReverseProxy.Hosting;
 using ReverseProxy.Proxying;
 using ReverseProxy.Tls;
+using ReverseProxy.Traffic;
 
 namespace ReverseProxy.Admin;
 
@@ -69,6 +70,11 @@ internal static class Notices
             errors.Add(new Notice("error", $"The traffic log can't be written: {logProblem}", "settings"));
         }
 
+        if (server.TrafficLog.Retention is { Problem: true } retention)
+        {
+            warnings.Add(RetentionWarning(retention));
+        }
+
         if (server.Certificates.StoreError is { } storeError)
         {
             errors.Add(new Notice("error", $"The Windows certificate store can't be read: {storeError}", "certificates"));
@@ -129,5 +135,16 @@ internal static class Notices
         }
 
         return [.. errors, .. warnings, .. infos];
+    }
+
+    internal static Notice RetentionWarning(RetentionStatus status)
+    {
+        var problem = status.ScanFailed
+            ? "Traffic log retention could not be checked. Check the log folder and permissions."
+            : $"HyProxy could not delete {status.BlockedFiles} traffic log file{(status.BlockedFiles == 1 ? "" : "s")} ({status.BlockedBytes:N0} bytes). Check file locks and permissions.";
+        var last = status.LastSuccess is { } time
+            ? $"The last successful check was at {time.UtcDateTime:yyyy-MM-dd HH:mm:ss} UTC."
+            : "No successful check since startup.";
+        return new Notice("warning", $"{problem} {last} HyProxy will retry automatically.", "settings") { Section = "log" };
     }
 }

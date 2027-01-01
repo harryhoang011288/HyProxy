@@ -398,6 +398,8 @@ public sealed class TrafficLogTests : IDisposable
         log.Add(Record());
         await log.StopAsync(TestContext.Current.CancellationToken);
         Assert.NotNull(log.Problem);
+        Assert.True(log.Retention.ScanFailed);
+        Assert.Null(log.Retention.LastSuccess);
         Assert.Equal(1, log.WriteFailures);
         Assert.Equal(old, Assert.Single(Directory.GetFiles(outside.FullName)));
         Assert.Equal("outside", File.ReadAllText(old));
@@ -426,6 +428,116 @@ public sealed class TrafficLogTests : IDisposable
         await Eventually.TrueAsync(() => !File.Exists(recent));
         Assert.Equal(["notes.txt"], Files());
         Assert.Equal(0, log.Dropped + log.WriteFailures + log.Discarded);
+    }
+
+    [Fact]
+    public async Task Blocked_retention_is_reported_once_while_writes_continue_and_recovers_in_idle_steps()
+    {
+        UseSmallBudget();
+        var now = _time.Now.UtcDateTime;
+        var expired = FileWith("traffic-2026-01-01-2.csv", now.AddDays(-68), megabytes: 1);
+        var excess = FileWith("traffic-2026-03-07.csv", now.AddDays(-3), megabytes: 6);
+        var recent = FileWith("traffic-2026-03-08.csv", now.AddDays(-2), megabytes: 6);
+        var current = Path.Combine(_folder.Paths.TrafficLogs, "traffic-2026-03-10.csv");
+        var attempts = 0;
+        var blocked = 2;
+        void Delete(FileInfo file)
+        {
+            Interlocked.Increment(ref attempts);
+            if (file.FullName == expired && Volatile.Read(ref blocked) == 2)
+                throw new UnauthorizedAccessException($"private visitor 10.0.0.5 in {file.FullName}");
+            if (file.FullName == excess && Volatile.Read(ref blocked) >= 1)
+                throw new IOException($"private visitor 10.0.0.5 in {file.FullName}");
+            file.Delete();
+        }
+
+        using var events = new EventBuffer(_time);
+        using var loggers = LoggerFactory.Create(builder => builder.AddProvider(events));
+        var clock = new RetentionClock(_time);
+        await using var log = new TrafficLog(_folder.Paths, _store, clock, loggers.CreateLogger<TrafficLog>(), Delete);
+        await Eventually.TrueAsync(() => log.Retention.BlockedFiles == 2);
+        Assert.True(log.Retention.Problem);
+        Assert.False(log.Retention.ScanFailed);
+        Assert.Null(log.Retention.LastSuccess);
+        Assert.Equal(7 * 1024 * 1024, log.Retention.BlockedBytes);
+
+        for (var i = 0; i < 2049; i++) log.Add(Record($"/row/{i}"));
+        await Eventually.TrueAsync(() => File.Exists(current) && ReadWhileOpen(current).Contains("/row/2048,"));
+        // The blocked files put the total over budget. Only startup and opening the active file need scans.
+        Assert.InRange(Volatile.Read(ref attempts), 2, 4);
+        Assert.True(File.Exists(expired));
+        Assert.True(File.Exists(excess));
+        Assert.Null(log.Problem);
+
+        Volatile.Write(ref blocked, 1);
+        _time.Now = _time.Now.AddMinutes(10);
+        clock.Tick();
+        await Eventually.TrueAsync(() => log.Retention.BlockedFiles == 1);
+        Assert.Equal(6 * 1024 * 1024, log.Retention.BlockedBytes);
+        Assert.True(log.Retention.Problem);
+        Assert.Null(log.Retention.LastSuccess);
+        Assert.False(File.Exists(expired));
+        Assert.True(File.Exists(excess));
+
+        Volatile.Write(ref blocked, 0);
+        _time.Now = _time.Now.AddMinutes(10);
+        clock.Tick();
+        await Eventually.TrueAsync(() => !log.Retention.Problem);
+        await log.StopAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(_time.Now, log.Retention.LastSuccess);
+        Assert.Equal(0, log.Retention.BlockedFiles);
+        Assert.Equal(0, log.Retention.BlockedBytes);
+        Assert.False(File.Exists(excess));
+        Assert.True(File.Exists(recent));
+        Assert.Equal(2050, File.ReadLines(current).Count());
+        Assert.Equal(0, log.Dropped + log.WriteFailures + log.Discarded);
+        Assert.Equal("warning", Assert.Single(events.Latest, item => item.Id == AppEvents.RetentionFailed.Id).Level);
+        Assert.Single(events.Latest, item => item.Id == AppEvents.RetentionRecovered.Id);
+        Assert.All(events.Latest, item =>
+        {
+            Assert.DoesNotContain("private visitor", item.Message);
+            Assert.DoesNotContain("10.0.0.5", item.Message);
+            Assert.DoesNotContain(_folder.Path, item.Message);
+            Assert.DoesNotContain(Path.GetFileName(expired), item.Message);
+            Assert.DoesNotContain(Path.GetFileName(excess), item.Message);
+        });
+    }
+
+    [Fact]
+    public async Task An_open_reader_only_blocks_retention_where_the_filesystem_requires_delete_sharing()
+    {
+        var settings = new LogSettings { Enabled = false };
+        Assert.Empty(_store.Save(_store.Current.Config with { Log = settings }, _store.Current.Version).Problems);
+        var start = _time.Now;
+        var path = FileWith("traffic-2026-02-09.csv", start.AddDays(-29).UtcDateTime, megabytes: 1);
+        var clock = new RetentionClock(_time);
+        await using var log = new TrafficLog(_folder.Paths, _store, clock, NullLogger<TrafficLog>.Instance);
+        await Eventually.TrueAsync(() => log.Retention.LastSuccess == start);
+        using (var reader = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            _time.Now = start.AddDays(2);
+            clock.Tick();
+            if (OperatingSystem.IsWindows())
+            {
+                await Eventually.TrueAsync(() => log.Retention.Problem);
+                Assert.True(File.Exists(path));
+                Assert.Equal(1, log.Retention.BlockedFiles);
+                Assert.Equal(1024 * 1024, log.Retention.BlockedBytes);
+                Assert.Equal(start, log.Retention.LastSuccess);
+            }
+            else
+            {
+                await Eventually.TrueAsync(() => log.Retention.LastSuccess == _time.Now);
+                Assert.False(File.Exists(path));
+                Assert.False(log.Retention.Problem);
+            }
+        }
+
+        _time.Now = _time.Now.AddMinutes(10);
+        clock.Tick();
+        await Eventually.TrueAsync(() => log.Retention.LastSuccess == _time.Now);
+        Assert.False(log.Retention.Problem);
+        Assert.False(File.Exists(path));
     }
 
     [Fact]
