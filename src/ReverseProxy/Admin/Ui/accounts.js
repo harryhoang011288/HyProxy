@@ -84,6 +84,7 @@ function history({ items, problem }) {
         h('td', {}, formatTime(new Date(item.time))),
         h('td', { class: 'wrap' }, item.name),
         h('td', { class: 'wrap' }, item.action,
+          item.details && h('div', { class: 'quiet-text' }, item.details),
           changes('Country changes', item.countryChanges),
           changes('WAF changes', item.wafChanges))))))));
 }

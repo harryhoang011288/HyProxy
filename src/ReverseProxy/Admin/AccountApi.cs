@@ -42,12 +42,23 @@ internal sealed class AccountApi(AdminPassword password, AdminSessions sessions,
         return true;
     }
 
-    public void RecordSettingsChange(HttpContext context, string action, ProxyConfig before, ProxyConfig after)
+    public void RecordSettingsChange(HttpContext context, string action, ConfigSnapshot before, ConfigSnapshot after)
     {
-        var changes = ChangeReview.DescribeCountries(before, after).ToArray();
-        var waf = ChangeReview.DescribeWaf(before, after).ToArray();
-        audit.Record(Name(context), action, changes.Length > 0 ? changes : null, waf.Length > 0 ? waf : null);
-        log.LogInformation(AppEvents.SettingsCommitted, "Administrator {Name} completed an action. {Action}.", Name(context), action);
+        var changes = ChangeReview.DescribeCountries(before.Config, after.Config).ToArray();
+        var waf = ChangeReview.DescribeWaf(before.Config, after.Config).ToArray();
+        var summary = SettingsAudit.Describe(action, before, after, changes.Length, waf.Length);
+        var name = Name(context);
+        audit.Record(name, summary, changes.Length > 0 ? changes : null, waf.Length > 0 ? waf : null);
+        ConfigLog.TryWrite(() => log.LogInformation(AppEvents.SettingsCommitted,
+            "Administrator {Name} completed an action. {Action}.", name, summary));
+    }
+
+    public void RecordPreparedExport(HttpContext context, string version)
+    {
+        var name = Name(context);
+        audit.Record(name, SettingsAudit.Prepared(version));
+        ConfigLog.TryWrite(() => log.LogInformation(AppEvents.SettingsExportPrepared,
+            "Administrator {Name} prepared a settings export for version {Version}.", name, version));
     }
 
     private static string Name(HttpContext context) => context.Features.GetRequiredFeature<Identity>().Name;

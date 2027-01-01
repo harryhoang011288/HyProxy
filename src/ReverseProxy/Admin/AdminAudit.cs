@@ -19,7 +19,7 @@ internal sealed class AdminAudit(AppPaths paths, TimeProvider time, ILogger<Admi
     {
         lock (_lock)
         {
-            return new Snapshot(Load(), _failed ? "The audit file could not be read or written. History may be incomplete." : null);
+            return new Snapshot(Load().Select(Display).ToArray(), _failed ? "The audit file could not be read or written. History may be incomplete." : null);
         }
     }
 
@@ -73,7 +73,8 @@ internal sealed class AdminAudit(AppPaths paths, TimeProvider time, ILogger<Admi
     {
         if (!_failed)
         {
-            log.LogError(AppEvents.AuditFailed, "Could not read or write admin audit history. Error type {Type}.", ex.GetType().Name);
+            ConfigLog.TryWrite(() => log.LogError(AppEvents.AuditFailed,
+                "Could not read or write admin audit history. Error type {Type}.", ex.GetType().Name));
         }
 
         _failed = true;
@@ -82,5 +83,16 @@ internal sealed class AdminAudit(AppPaths paths, TimeProvider time, ILogger<Admi
     internal sealed record Entry(DateTimeOffset Time, string Name, string Action, AccessChange[]? CountryChanges = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         AccessChange[]? WafChanges = null);
-    internal sealed record Snapshot(IReadOnlyList<Entry> Items, string? Problem);
+
+    private static DisplayEntry Display(Entry item)
+    {
+        var (action, details) = SettingsAudit.Split(item.Action);
+        return new DisplayEntry(item.Time, item.Name, action, item.CountryChanges, item.WafChanges, details);
+    }
+
+    internal sealed record DisplayEntry(DateTimeOffset Time, string Name, string Action, AccessChange[]? CountryChanges,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AccessChange[]? WafChanges,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Details);
+
+    internal sealed record Snapshot(IReadOnlyList<DisplayEntry> Items, string? Problem);
 }

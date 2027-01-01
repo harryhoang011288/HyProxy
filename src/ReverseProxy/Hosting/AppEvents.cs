@@ -37,6 +37,7 @@ public static class AppEvents
     public static readonly EventId AccountChanged = new(403, nameof(AccountChanged));
     public static readonly EventId AuditFailed = new(404, nameof(AuditFailed));
     public static readonly EventId SettingsCommitted = new(405, nameof(SettingsCommitted));
+    public static readonly EventId SettingsExportPrepared = new(406, nameof(SettingsExportPrepared));
     public static readonly EventId TrafficLogFailed = new(500, nameof(TrafficLogFailed));
     public static readonly EventId TrafficDropped = new(501, nameof(TrafficDropped));
     public static readonly EventId RetentionFailed = new(502, nameof(RetentionFailed));

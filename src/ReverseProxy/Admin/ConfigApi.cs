@@ -16,11 +16,20 @@ internal sealed class ConfigApi(ConfigStore store, AccountApi accounts)
             store.Save(request.Config, request.BasedOn, new ChangeReview(false, request.ReviewedVersion, false))));
         routes.MapPost("/api/waf/protection/preview", PreviewProtection);
         routes.MapGet("/api/config/history", () => store.History());
-        routes.MapGet("/api/config/export", () => Results.File(store.Export(), "application/json", "config.json"));
+        routes.MapGet("/api/config/export", (HttpContext context) => Export(context));
         routes.MapPost("/api/config/import/preview", (HttpContext context, ImportRequest request) => Import(context, request, true));
         routes.MapPost("/api/config/restore/preview", (HttpContext context, RestoreRequest request) => Restore(context, request, true));
         routes.MapPost("/api/config/import", (HttpContext context, ImportRequest request) => Import(context, request, false));
         routes.MapPost("/api/config/restore", (HttpContext context, RestoreRequest request) => Restore(context, request, false));
+    }
+
+    private IResult Export(HttpContext context)
+    {
+        // A concurrent edit must not give the audit entry a different version from the file.
+        var snapshot = store.Current;
+        var content = ConfigJson.Write(snapshot.Config);
+        accounts.RecordPreparedExport(context, snapshot.Version);
+        return Results.File(content, "application/json", "config.json");
     }
 
     private sealed record ProtectionRequest(string Json);
@@ -102,7 +111,7 @@ internal sealed class ConfigApi(ConfigStore store, AccountApi accounts)
 
         if (result.Previous is { } previous)
         {
-            accounts.RecordSettingsChange(context, action, previous.Config, result.Current.Config);
+            accounts.RecordSettingsChange(context, action, previous, result.Current);
         }
 
         return Response(result.Current);
