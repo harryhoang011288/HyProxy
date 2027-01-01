@@ -95,7 +95,17 @@ public sealed class BodyInspectorTests
         "Content-Type: image/jpeg\r\n\r\nprivate bytes\r\n" +
         "--item\r\nContent-Disposition: form-data; name=\"end\"\r\n\r\nDone\r\n--item--\r\n",
         "title=Intro|file=photo.jpg|end=Done")]
-    public async Task Both_modes_inspect_the_same_fields_and_leave_bytes_unchanged(string type, string text, string expected)
+    public Task Both_modes_inspect_the_same_fields_and_leave_bytes_unchanged(string type, string text, string expected) =>
+        CheckBothModesAsync(type, text, expected);
+
+    [Fact]
+    public Task Json_at_the_depth_limit_restores_the_array_name_in_both_modes()
+    {
+        var json = "{\"outer\":" + new string('[', 30) + "{\"inner\":1},2" + new string(']', 30) + "}";
+        return CheckBothModesAsync("application/json", json, "inner=1|outer=2");
+    }
+
+    private static async Task CheckBothModesAsync(string type, string text, string expected)
     {
         var body = Encoding.UTF8.GetBytes(text);
         foreach (var detect in new[] { false, true })
