@@ -1,10 +1,27 @@
 using System.Security.Cryptography.X509Certificates;
 using ReverseProxy.Config;
 using ReverseProxy.Hosting;
+using ReverseProxy.Proxying;
 using ReverseProxy.Tls;
 using ReverseProxy.Waf;
 
 namespace ReverseProxy.Admin;
+
+// Capture each site's health once per poll. JSON serialization can happen after another probe completes.
+internal readonly record struct SiteHealth(SiteConfig Site, IReadOnlyDictionary<string, ServerState> States)
+{
+    public static SiteHealth[] Capture(ProxyServer server, ProxyConfig config)
+    {
+        if (config.Sites.Count == 0) return [];
+        var health = new SiteHealth[config.Sites.Count];
+        for (var i = 0; i < health.Length; i++)
+        {
+            var site = config.Sites[i];
+            health[i] = new SiteHealth(site, server.Proxy.ServersOf(site.Name));
+        }
+        return health;
+    }
+}
 
 internal sealed class StatusApi(ProxyServer server, TimeProvider time)
 {
@@ -14,8 +31,10 @@ internal sealed class StatusApi(ProxyServer server, TimeProvider time)
     {
         var snapshot = server.Store.Current;
         var routes = server.Proxy.RouteStatus(snapshot);
-        var now = time.GetUtcNow();
-        var metrics = server.Monitor.Metrics();
+        var traffic = server.Monitor.Snapshot(after, MaxRequests);
+        var now = traffic.Now;
+        var metrics = traffic.Metrics;
+        var health = SiteHealth.Capture(server, snapshot.Config);
         return new
         {
             Now = now,
@@ -28,37 +47,41 @@ internal sealed class StatusApi(ProxyServer server, TimeProvider time)
                 Collections = new[] { GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2) },
             },
             server.Monitor.Started,
-            server.Monitor.InProgress,
+            traffic.InProgress,
             snapshot.Version,
             Routes = routes,
             Inspection = CoreRules.Status(snapshot.Config),
             Sync = server.Store.SyncStatus,
             Metrics = new { Live = new { metrics.Live.Countries, metrics.Live.Reloading }, metrics.Hour, metrics.Day },
             History = metrics.Live.Counts,
-            Requests = server.Monitor.After(after, MaxRequests),
+            traffic.Requests,
             Refused = server.Refused.Latest(snapshot.Active.AllowedClients.Contains, 8),
             Ports = server.Ports.Select(port => new { port.Name, Wanted = port.Wanted?.Port, Open = port.Open?.Port, port.Problem, port.Warning }),
-            Sites = snapshot.Config.Sites.Select(site => DescribeSite(site, now)),
-            Notices = Notices.Find(server, now, snapshot, routes),
+            Sites = health.Select(site => DescribeSite(site, now)),
+            Notices = Notices.Find(server, now, snapshot, routes, health),
             LogFolder = server.Paths.TrafficLogs,
             ConfigFile = server.Paths.Config,
         };
     }
 
-    private object DescribeSite(SiteConfig site, DateTimeOffset now)
+    private object DescribeSite(SiteHealth health, DateTimeOffset now)
     {
-        var states = server.Proxy.ServersOf(site.Name);
+        var (site, states) = health;
         return new
         {
             site.Name,
-            Servers = site.Servers.Select(item => new
+            Servers = site.Servers.Select(item =>
             {
-                item.Address,
-                item.Enabled,
-                State = item.Enabled ? states.GetValueOrDefault(item.Address)?.State ?? "unknown" : "off",
-                states.GetValueOrDefault(item.Address)?.Problem,
-                Active = states.GetValueOrDefault(item.Address)?.Active ?? 0,
-                WindowsSignIn = states.GetValueOrDefault(item.Address)?.AsksForWindowsSignIn ?? false,
+                var state = states.GetValueOrDefault(item.Address);
+                return new
+                {
+                    item.Address,
+                    item.Enabled,
+                    State = item.Enabled ? state?.State ?? "unknown" : "off",
+                    state?.Problem,
+                    Active = state?.Active ?? 0,
+                    WindowsSignIn = state?.AsksForWindowsSignIn ?? false,
+                };
             }),
             Certificates = site.Hosts.Where(host => host != "*").Select(host => server.Certificates.Find(host) is { } entry
                 ? new { Host = host, Found = true, Expires = (DateTime?)entry.Certificate.NotAfter.ToUniversalTime(), Soon = CertificateExpiry.ExpiresSoon(entry, now), entry.Trusted }

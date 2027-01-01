@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Runtime.InteropServices;
 using ReverseProxy.Access;
 
 namespace ReverseProxy.Traffic;
@@ -84,21 +85,23 @@ public sealed class TrafficMonitor(TimeProvider time)
     {
         lock (_lock)
         {
-            var available = Math.Min(Math.Min(_count, Remembered), limit);
-            var first = Math.Max(id, _count - available);
-            if (first >= _count)
-            {
-                return [];
-            }
-
-            var records = new TrafficRecord[_count - first];
-            for (var i = 0; i < records.Length; i++)
-            {
-                records[i] = _latest[(first + i) % Remembered];
-            }
-
-            return records;
+            return ReadRows(id, limit);
         }
+    }
+
+    private IReadOnlyList<TrafficRecord> ReadRows(long id, int limit)
+    {
+        var available = Math.Min(Math.Min(_count, Remembered), limit);
+        var first = Math.Max(id, _count - available);
+        if (first >= _count) return [];
+
+        // At most two contiguous ranges, even if the ring wrapped between polls.
+        var start = (int)(first % Remembered);
+        var records = new TrafficRecord[_count - first];
+        var length = Math.Min(records.Length, Remembered - start);
+        Array.Copy(_latest, start, records, 0, length);
+        if (length < records.Length) Array.Copy(_latest, 0, records, length, records.Length - length);
+        return records;
     }
 
     /// <summary>Counts for the last ten minutes, in steps of ten seconds, oldest first.</summary>
@@ -106,17 +109,39 @@ public sealed class TrafficMonitor(TimeProvider time)
     {
         lock (_lock)
         {
-            return _live.Read(time.GetUtcNow().ToUnixTimeSeconds()).Counts;
+            return _live.Read(time.GetUtcNow().ToUnixTimeSeconds(), []).Counts;
         }
     }
 
-    internal TrafficMetrics Metrics()
+    internal TrafficMetrics Metrics() => Snapshot(0, 0).Metrics;
+
+    /// <summary>Sample completed requests and their counters at a single cutoff.</summary>
+    internal TrafficSnapshot Snapshot(long after, int limit)
     {
+        // Three fixed country tables (about 12 KiB in total). No state escapes to the next poll.
+        var size = CountryIndexes.Count + 1;
+        Span<CountryCounter> totals = stackalloc CountryCounter[3 * size];
+        totals.Clear();
+        var liveCountries = totals[..size];
+        var hourCountries = totals.Slice(size, size);
+        var dayCountries = totals[(2 * size)..];
+        DateTimeOffset now;
+        int inProgress;
+        IReadOnlyList<TrafficRecord> rows;
+        WindowReading live, hour, day;
         lock (_lock)
         {
-            var now = time.GetUtcNow().ToUnixTimeSeconds();
-            return new TrafficMetrics(_live.Read(now), _hour.Read(now), _day.Read(now));
+            now = time.GetUtcNow();
+            inProgress = InProgress;
+            var seconds = now.ToUnixTimeSeconds();
+            live = _live.Read(seconds, liveCountries);
+            hour = _hour.Read(seconds, hourCountries);
+            day = _day.Read(seconds, dayCountries);
+            rows = ReadRows(after, limit);
         }
+
+        var metrics = new TrafficMetrics(live.Describe(liveCountries), hour.Describe(hourCountries), day.Describe(dayCountries));
+        return new TrafficSnapshot(now, inProgress, metrics, rows);
     }
 
     // Fixed-size buckets keep memory use independent of traffic volume.
@@ -177,46 +202,63 @@ public sealed class TrafficMonitor(TimeProvider time)
             }
         }
 
-        public TrafficWindow Read(long now)
+        public WindowReading Read(long now, Span<CountryCounter> totals)
         {
             var history = new TrafficCount[size];
-            var totals = new CountryCounter[CountryIndexes.Count + 1];
             long bytes = 0, requests = 0, reloading = 0;
             double duration = 0;
+            var oldest = now / seconds - size + 1;
             for (var i = 0; i < size; i++)
             {
-                var number = now / seconds - size + 1 + i;
-                var slice = number >= 0 ? _slices[number % size] : default;
-                if (slice.Number != number)
+                var number = oldest + i;
+                if (number < 0 || _slices[number % size].Number != number)
                 {
-                    slice = default;
+                    history[i] = new TrafficCount(number * seconds, 0, 0, 0);
+                    continue;
                 }
 
+                ref readonly var slice = ref _slices[number % size];
                 history[i] = new TrafficCount(number * seconds, slice.Ok, slice.Blocked, slice.Failed, slice.Reloading);
                 bytes += slice.Bytes;
                 requests += slice.Requests;
                 reloading += slice.Reloading;
                 duration += slice.Duration;
-                if (slice.Countries is { } countries)
+                if (!totals.IsEmpty && slice.Countries is { } countries)
                 {
-                    for (var j = 0; j < countries.Length; j++)
+                    // Each entry is two longs. Find the nonempty range in bulk on the
+                    // read side so completions never need to maintain a separate index.
+                    var values = MemoryMarshal.Cast<CountryCounter, long>(countries.AsSpan());
+                    var first = values.IndexOfAnyExcept(0L);
+                    if (first < 0) continue;
+                    var last = values.LastIndexOfAnyExcept(0L) / 2;
+                    for (var j = first / 2; j <= last; j++)
                     {
-                        totals[j].Allowed += countries[j].Allowed;
-                        totals[j].Denied += countries[j].Denied;
+                        ref readonly var country = ref countries[j];
+                        totals[j].Allowed += country.Allowed;
+                        totals[j].Denied += country.Denied;
                     }
                 }
             }
 
-            var counts = new List<TrafficCountryCount>();
+            return new WindowReading(history, bytes, requests, reloading, duration);
+        }
+    }
+
+    private readonly record struct WindowReading(TrafficCount[] Counts, long Bytes, long Requests, long Reloading, double Duration)
+    {
+        public TrafficWindow Describe(ReadOnlySpan<CountryCounter> totals)
+        {
+            List<TrafficCountryCount>? counts = null;
             for (var i = 0; i < totals.Length; i++)
             {
                 if (totals[i].Allowed > 0 || totals[i].Denied > 0)
                 {
-                    counts.Add(new(i == 0 ? null : CountryDatabase.Codes[i - 1], totals[i].Allowed, totals[i].Denied));
+                    (counts ??= []).Add(new(i == 0 ? null : CountryDatabase.Codes[i - 1], totals[i].Allowed, totals[i].Denied));
                 }
             }
 
-            return new TrafficWindow(history, bytes, requests, reloading, requests == 0 ? 0 : duration / requests, counts);
+            return new TrafficWindow(Counts, Bytes, Requests, Reloading, Requests == 0 ? 0 : Duration / Requests,
+                counts is null ? [] : counts);
         }
     }
 
@@ -247,6 +289,7 @@ public sealed class TrafficMonitor(TimeProvider time)
     }
 }
 
+internal readonly record struct TrafficSnapshot(DateTimeOffset Now, int InProgress, TrafficMetrics Metrics, IReadOnlyList<TrafficRecord> Requests);
 internal sealed record TrafficCountryCount(string? Country, long Allowed, long Denied);
 internal sealed record TrafficMetrics(TrafficWindow Live, TrafficWindow Hour, TrafficWindow Day);
 internal sealed record TrafficWindow(TrafficCount[] Counts, long Bytes, long Requests, long Reloading, double MeanMilliseconds,
