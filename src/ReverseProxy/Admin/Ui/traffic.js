@@ -72,7 +72,14 @@ export function open(page) {
     website.value = selectedSite;
     country.value = selectedCountry;
   });
-  const pause = h('button', { type: 'button', 'aria-pressed': 'false', onclick: togglePause }, icon('pause'), 'Pause');
+  const pause = h('button', { type: 'button', 'aria-pressed': 'false', onclick: togglePause }, icon('pause'), 'Pause list');
+  const coverage = h('p', { class: 'hint', id: 'request-coverage' });
+  const heading = h('h2', { tabindex: -1, 'aria-describedby': coverage.id }, 'Latest requests');
+  const filterLabel = h('summary');
+  const reset = h('button', { type: 'button', class: 'quiet', onclick: () => {
+    showRequests('all');
+    search.focus();
+  } }, 'Clear filters');
   const skipped = h('p', { class: 'hint', role: 'status', hidden: true });
   const showSkipped = drawWhenChanged(total => {
     skipped.hidden = total === 0;
@@ -85,14 +92,21 @@ export function open(page) {
   let started = state.live.started;
 
   fill(page,
-    h('header', {}, h('h1', {}, title), period),
+    h('header', {}, h('h1', {}, title),
+      h('div', { class: 'request-shortcuts' },
+        h('button', { type: 'button', onclick: () => showRequests('all') }, 'Latest requests'),
+        h('button', { type: 'button', onclick: () => showRequests('failed') }, 'Recent failures')),
+      h('div', { class: 'chart-period' }, h('span', { class: 'hint' }, 'Chart period'), period)),
     steps,
-    h('section', { class: 'activity', 'aria-label': 'Requests' }, chart.legend, chart.picture, metrics, chart.details, countries.element),
+    h('section', { class: 'activity', 'aria-label': 'Requests' }, chart.legend, chart.picture, metrics,
+      h('div', { class: 'chart-details' }, chart.details, countries.element)),
     h('section', { class: 'latest' },
-      h('header', {}, h('h2', {}, 'Latest requests'),
+      h('header', {}, heading,
         h('div', { class: 'toolbar' }, h('div', { class: 'search' }, icon('search'), search), kind, pause,
           h('button', { type: 'button', onclick: showSecurityReport }, 'Security report'))),
-      h('div', { class: 'traffic-filters' }, website, country, reason),
+      h('div', { class: 'request-tools' },
+        h('details', {}, filterLabel, h('div', { class: 'traffic-filters' }, website, country, reason)), reset),
+      coverage,
       skipped,
       h('div', { class: 'table' }, h('table', { class: 'requests' },
         h('thead', {}, h('tr', {},
@@ -100,6 +114,14 @@ export function open(page) {
           h('th', { class: 'server' }, 'Website / server'), h('th', { class: 'number size' }, 'Size'), h('th', { class: 'number took' }, 'Took'))),
         body)),
       nothing));
+
+  function showRequests(value) {
+    for (const control of [search, website, country, reason]) control.value = '';
+    kind.value = value;
+    redraw();
+    heading.focus({ preventScroll: true });
+    heading.scrollIntoView({ block: 'start' });
+  }
 
   function matches(request) {
     if (website.value && siteKey(request.site) !== website.value) return false;
@@ -131,25 +153,37 @@ export function open(page) {
     fill(body, records.filter(matches).slice(0, rowsToShow).map(row));
     newest = records[0]?.id ?? 0;
     started = state.live.started;
-    describeNothing();
+    describeSample();
   }
 
-  function describeNothing() {
+  function describeSample() {
+    const records = paused ?? state.requests;
+    const selected = [website, country, reason].filter(control => control.value);
+    filterLabel.textContent = selected.length
+      ? 'Filters · ' + selected.map(control => control.selectedOptions[0].textContent).join(' · ')
+      : 'Filter by website, country or reason';
+    reset.hidden = !selected.length && !search.value && kind.value === 'all';
+    const range = records.length ? ` · ${formatTime(new Date(records.at(-1).time))}–${formatTime(new Date(records[0].time))}` : '';
+    coverage.textContent = (paused ? 'List paused · ' : '') +
+      `Showing ${formatNumber(body.children.length)} · Filters search ${count(records.length, 'recent request')} received by this tab${range}. The chart period applies only to the chart and country totals.`;
     nothing.hidden = body.children.length > 0;
     if (!nothing.hidden) {
-      const empty = (paused ?? state.requests).length === 0;
+      const empty = records.length === 0;
+      const message = empty ? (paused ? 'Resume the list to see incoming requests.' : 'Incoming requests will appear here.')
+        : kind.value === 'failed' && !records.some(filters.failed)
+          ? `No failures in the ${count(records.length, 'recent request')} received by this tab.`
+          : 'Try another search or clear the filters.';
       fill(nothing, icon(empty ? 'tray' : 'search'), h('h3', {}, empty ? 'No requests yet' : 'No matching requests'),
-        empty ? 'Incoming requests will appear here.' : 'Try another search or change the filter.');
+        h('p', {}, message), !empty && state.config.log.enabled && h('p', { class: 'hint' }, 'Check the CSV traffic logs for earlier requests if logging was enabled.'));
     }
   }
 
   function togglePause() {
     paused = paused ? null : state.requests;
-    fill(pause, paused ? icon('play') : icon('pause'), paused ? 'Continue' : 'Pause');
+    fill(pause, paused ? icon('play') : icon('pause'), paused ? 'Resume list' : 'Pause list');
     pause.setAttribute('aria-pressed', String(Boolean(paused)));
-    if (!paused) {
-      redraw();
-    }
+    if (paused) describeSample();
+    else redraw();
   }
 
   function updateChart() {
@@ -173,6 +207,7 @@ export function open(page) {
     showSkipped(state.skippedRequests);
     const latest = state.requests[0]?.id ?? 0;
     if (paused) {
+      if (state.live.started !== started) togglePause();
       return;
     }
 
@@ -190,7 +225,7 @@ export function open(page) {
     }
 
     newest = latest;
-    describeNothing();
+    describeSample();
   }
 
   redraw();
@@ -205,8 +240,8 @@ function countryTotals() {
     body));
   const empty = h('p', { class: 'hint' }, 'No access decisions in this period.');
   const info = h('p', { class: 'hint' }, 'Allowed includes forwarded requests and redirects. Denied includes blocks and every refused connection. Other outcomes are excluded.');
-  const element = h('div', { class: 'country-totals' },
-    h('header', {}, h('h2', {}, 'Traffic by country'), period), table, info, empty);
+  const element = h('details', { class: 'country-totals' },
+    h('summary', {}, 'Traffic by country ', period), table, info, empty);
   const update = drawWhenChanged(([range, countries]) => {
     period.textContent = `All websites · Last ${range}`;
     table.hidden = info.hidden = countries.length === 0;
@@ -222,21 +257,25 @@ function countryTotals() {
 
 function row(request) {
   const [picture, text] = results[request.result](request);
-  const address = request.wafRule ? 'Request details hidden'
+  const address = wafAction(request) ? 'Request details hidden'
     : request.method === '' ? 'Connection attempt' : `${request.method} ${request.host}${request.path}`;
   const detail = request.denialReason === 'accessRule' || request.blockedByRule ? `By the rule "${request.detail}"` : request.detail;
   const finding = wafFinding(request);
   const size = request.received + request.sent;
+  const transfer = `${count(request.received, 'byte')} received from the client, ${count(request.sent, 'byte')} sent`;
   return h('tr', { 'data-id': request.id },
     h('td', { class: 'time' }, formatTime(new Date(request.time))),
     h('td', { class: 'client', title: request.client }, request.client, h('span', { class: 'detail' }, locationName(request.country))),
-    h('td', { class: 'address', title: address }, address,
+    h('td', { class: 'address' },
+      h('details', {},
+        h('summary', { title: address }, address),
+        h('span', { class: 'detail' }, `Request #${request.id}`, request.method !== '' && ' · ' + transfer)),
       finding && h('span', { class: 'detail' }, finding),
       detail && request.denialReason !== 'waf' && h('span', { class: 'detail' }, detail)),
     h('td', { class: 'result' }, picture === null ? text : h('span', { class: 'with-icon' }, icon(picture), text),
       request.denialReason && request.denialReason !== 'rateLimit' && h('span', { class: 'detail' }, denials[request.denialReason])),
     h('td', { class: 'server', title: request.server }, request.site || '—',
-      request.server && h('span', { class: 'detail' }, request.server.replace(/^http:\/\//, ''))),
-    h('td', { class: 'number size', title: `${count(request.received, 'byte')} received from the client, ${count(request.sent, 'byte')} sent` }, request.method === '' ? '' : formatBytes(size)),
+      request.server && h('span', { class: 'detail' }, request.server)),
+    h('td', { class: 'number size', title: transfer }, request.method === '' ? '' : formatBytes(size)),
     h('td', { class: 'number took' }, request.method === '' ? '' : formatDuration(request.milliseconds)));
 }

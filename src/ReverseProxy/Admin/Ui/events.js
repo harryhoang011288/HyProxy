@@ -8,7 +8,7 @@ const levels = { error: 'Error', warning: 'Warning', info: 'Information' };
 export const title = 'Events';
 
 export function open(page) {
-  const list = h('div', { class: 'table', hidden: true });
+  const list = h('div', { class: 'table event-log', hidden: true });
   const status = h('p', { role: 'status', class: 'answer' }, 'Loading events…');
   const problem = h('p', { role: 'alert', class: 'problem' });
   const retry = h('button', { type: 'button', onclick: () => busy(retry, refresh) }, 'Retry');

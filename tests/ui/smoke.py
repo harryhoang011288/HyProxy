@@ -13,7 +13,9 @@ from urllib.request import urlopen, Request
 
 from playwright.sync_api import sync_playwright, expect
 
+from details_check import check_details
 from events_check import check_events
+from traffic_check import check_sample
 
 
 def ports():
@@ -397,6 +399,7 @@ def check_site_countries(page, settings):
     expect(row).to_contain_text("no known country")
     expect(row).not_to_contain_text("By the rule")
     expect(row).to_contain_text("Site country list")
+    page.locator(".request-tools summary").click()
     page.get_by_label("Website", exact=True).select_option("site:Other")
     page.get_by_label("Country", exact=True).select_option("unknown")
     reason = page.get_by_label("Denial reason", exact=True)
@@ -404,6 +407,7 @@ def check_site_countries(page, settings):
     expect(row).to_have_count(0)
     reason.select_option("siteCountry")
     expect(row).to_be_visible()
+    page.locator(".country-totals summary").click()
     totals = page.get_by_role("table", name="Traffic by country")
     expect(totals.get_by_role("row").filter(has_text="Unknown")).to_be_visible()
     page.get_by_role("radio", name="24 hours").check()
@@ -570,6 +574,7 @@ def check_waf(page, settings):
     kind.select_option("wafDetect")
     rows = page.locator(".requests tbody tr")
     expect(rows).to_have_count(1)
+    rows.locator("summary").click()
     expect(rows).to_contain_text("WAF detection · Query parameter name (queryName)")
     expect(rows).to_contain_text("Request details hidden")
     expect(rows).to_contain_text("Failed (502)")
@@ -579,6 +584,7 @@ def check_waf(page, settings):
     expect(rows).to_contain_text("WAF block · Query parameter name (queryName)")
     expect(rows).not_to_contain_text("private-")
     kind.select_option("all")
+    page.locator(".request-tools summary").click()
     page.get_by_label("Denial reason").select_option("waf")
     expect(rows).to_have_count(1)
     expect(rows).to_contain_text("Blocked")
@@ -964,11 +970,13 @@ def check_dashboard(page):
     expect(period.get_by_role("radio", name="24 hours")).to_be_checked()
     expect(page.get_by_role("img", name="Requests per 900 seconds")).to_be_visible()
 
+    check_sample(page)
+    expect(period.get_by_role("radio", name="10 minutes")).to_be_checked()
     # Use a single synthetic poll so the display check does not rely on a routing race.
     def two_503s(route):
         response = route.fetch()
         data = response.json()
-        common = dict(time=data["now"], method="GET", host="intranet.example", path="/", status=503,
+        common = dict(time=data["now"], method="GET", host="intranet.example", path="/orders/" + "regional-fulfillment/" * 8, status=503,
                       client="127.0.0.1", detail="", site="Intranet", received=0, sent=0, milliseconds=1)
         data["requests"] = [dict(common, id=151, result="reloading", server=""),
                             dict(common, id=152, result="forwarded", server="http://127.0.0.1:1")]
@@ -984,8 +992,11 @@ def check_dashboard(page):
     expect(page.get_by_text("Reload (503)", exact=True)).to_have_count(0)
     expect(page.get_by_text("503 from server", exact=True)).to_be_visible()
     which.select_option("all")
-    page.get_by_role("button", name="Pause").click()
-    page.get_by_role("button", name="Continue").click()
+    page.get_by_role("button", name="Pause list").click()
+    expect(page.locator("#request-coverage")).to_contain_text("List paused")
+    page.get_by_role("button", name="Resume list").click()
+
+    check_details(page)
 
     # Narrow screens use a disclosure to reach the same pages.
     desktop = page.viewport_size
