@@ -25,7 +25,15 @@ const toggle = h('button', {
   onclick: () => toggle.setAttribute('aria-expanded', String(toggle.getAttribute('aria-expanded') !== 'true')),
 }, icon('bars'));
 const menu = h('nav', { id: 'pages', 'aria-label': 'Pages', onclick: event => {
-  if (event.target.closest('a')) toggle.setAttribute('aria-expanded', 'false');
+  const link = event.target.closest('a');
+  if (!link) return;
+  toggle.setAttribute('aria-expanded', 'false');
+  if (link.hash === location.hash) focusPage();
+}, onkeydown: event => {
+  if (event.key === 'Escape' && toggle.getAttribute('aria-expanded') === 'true') {
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.focus();
+  }
 } });
 const version = h('span');
 let updatePage = () => {};
@@ -39,11 +47,8 @@ let ownPort = null;
 const drawNotices = drawWhenChanged(items => fill(notices, items.map(({ level, text, page, section }) => h('li', { class: level },
   icon(level), h('span', {}, text),
   page === 'settings' && section === 'routes'
-    ? h('a', { href: '#settings/routes', onclick: event => {
-      if (currentPage() === 'settings') {
-        event.preventDefault();
-        settings.focusRoutes(); // Keep any in-progress edits on the page.
-      }
+    ? h('a', { href: '#settings/routes', onclick: () => {
+      if (location.hash === '#settings/routes') settings.focusSection('routes');
     } }, 'View route status')
     : page !== '' && page !== currentPage() && h('a', { href: `#${page}` }, `Go to ${pages[page].title}`)))));
 
@@ -71,7 +76,15 @@ function checkPublication() {
   if (ready) savedVersion = null;
 }
 
-function showPage() {
+function focusPage() {
+  const heading = main.querySelector('h1');
+  heading.tabIndex = -1;
+  heading.focus({ preventScroll: true });
+  window.scrollTo(0, 0);
+  heading.scrollIntoView({ block: 'nearest' });
+}
+
+function showPage(navigated = false) {
   if (state.live === null) {
     return;
   }
@@ -83,12 +96,18 @@ function showPage() {
     if (link.hash === `#${name}`) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
+  const section = location.hash.split('/')[1];
+  if (navigated && name === 'settings' && main.querySelector('#jump-to')) {
+    if (!settings.focusSection(section)) focusPage();
+    return;
+  }
   const content = h('div', { class: 'page' });
   updatePage = pages[name].open(content);
   fill(main, follower, notices, content);
   drawNotices([]);
   update();
-  if (location.hash === '#settings/routes') settings.focusRoutes();
+  if (name === 'settings' && settings.focusSection(section)) return;
+  if (navigated) focusPage();
   else window.scrollTo(0, 0);
 }
 
@@ -249,7 +268,7 @@ onSaved(() => {
 }, review => confirmChange('Make sites inaccessible?',
   `No country will pass both trusted lists for ${review.unavailable.join(', ')}. All visitors to these sites will be denied access.`,
   'Save anyway'));
-window.addEventListener('hashchange', showPage);
+window.addEventListener('hashchange', () => showPage(true));
 for (const event of ['pointerdown', 'keydown', 'input', 'wheel']) {
   document.addEventListener(event, noteActivity, { capture: true, passive: true });
 }

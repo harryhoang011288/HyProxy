@@ -232,6 +232,13 @@ input[type="checkbox"], input[type="radio"] { margin: 0.15rem 0 0; width: 1.1rem
 fieldset { border: 0; margin: 0; padding: 0; gap: 0.55rem; }
 legend { padding: 0; margin-bottom: 0.25rem; }
 
+/* Section shortcuts keep their target heading visible on arrival. */
+.section-index { display: flex; align-items: center; min-width: 0; gap: 0.55rem; }
+.section-index label { white-space: nowrap; }
+.section-index select { min-width: 0; max-width: 18rem; text-overflow: ellipsis; }
+.page h2[tabindex] { scroll-margin-top: 1rem; }
+.page :is(h1, h2)[tabindex]:focus-visible { border-radius: 0.25rem; outline-offset: 4px; }
+
 /* Tables and request list */
 .table { overflow-x: auto; margin-inline: calc(-1 * var(--inset-x)); padding-inline: var(--inset-x); }
 table { border-collapse: collapse; width: 100%; font-size: 0.9rem; overflow-wrap: normal; }
@@ -248,7 +255,7 @@ tbody tr:last-child td { border-bottom: none; }
 .latest .empty .icon { width: 2.6rem; height: 2.6rem; margin-bottom: 0.4rem; color: var(--ink-quiet); opacity: 0.65; }
 .latest .empty .lines { stroke-width: 1; }
 .latest .empty h3 { color: var(--ink); }
-.latest > .table, .event-log { container-type: inline-size; }
+.latest > .table, .event-log, .audit-log { container-type: inline-size; }
 .requests { table-layout: fixed; min-width: 55rem; font-variant-numeric: tabular-nums; }
 .requests th.time { width: 5.4rem; }
 .requests th.client { width: 7.8rem; }
@@ -480,13 +487,13 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--
 }
 
 @container (width < 33rem) {
-  .event-log table, .event-log tbody { display: block; }
-  .event-log thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .event-log tr { display: flex; flex-wrap: wrap; gap: 0.35rem 0.75rem; padding-block: 0.9rem; border-top: 1px solid var(--line); }
-  .event-log td { padding: 0; border: 0; font-size: 0.85rem; color: var(--ink-quiet); }
+  :is(.event-log, .audit-log) :is(table, tbody) { display: block; }
+  :is(.event-log, .audit-log) thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  :is(.event-log, .audit-log) tr { display: flex; flex-wrap: wrap; gap: 0.35rem 0.75rem; padding-block: 0.9rem; border-top: 1px solid var(--line); }
+  :is(.event-log, .audit-log) td { padding: 0; border: 0; font-size: 0.85rem; color: var(--ink-quiet); }
   .event-log td.number { margin-left: auto; }
   .event-log td.number:not(:empty)::before { content: "ID "; }
-  .event-log td.wrap { order: 1; flex-basis: 100%; color: var(--ink); font-size: 0.95rem; }
+  .event-log td.wrap, .audit-log td:last-child { order: 1; flex-basis: 100%; color: var(--ink); font-size: 0.95rem; }
 }
 
 @media (max-width: 38rem) {
@@ -583,7 +590,6 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--
 .request-tools details { flex: 1 1 15rem; min-width: 0; }
 .request-tools summary { padding-block: 0.3rem; }
 .request-tools button { font-size: 0.9rem; padding-block: 0.3rem; }
-.latest h2 { scroll-margin-top: 1rem; }
 #request-coverage { max-width: none; font-variant-numeric: tabular-nums; }
 @media (max-width: 38rem) {
   .chart-period, .request-shortcuts { width: 100%; }

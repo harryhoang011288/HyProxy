@@ -8,10 +8,30 @@ import { globalWaf } from './waf-editor.js';
 
 export const title = 'Settings';
 
-export function focusRoutes() {
-  const heading = document.getElementById('route-title');
+// Keep the forms mounted when jumping between sections or following browser history.
+export function focusSection(key) {
+  const heading = document.getElementById('settings-section-' + key)?.querySelector('h2');
+  if (!heading) return false;
+  document.getElementById('jump-to').value = key;
   heading.focus({ preventScroll: true });
-  heading.scrollIntoView({ block: 'center' });
+  heading.scrollIntoView({ block: 'start' });
+  return true;
+}
+
+function index(sections) {
+  const options = Object.entries(sections).map(([key, section]) => {
+    section.id = 'settings-section-' + key;
+    const heading = section.querySelector('h2');
+    heading.tabIndex = -1;
+    return h('option', { value: key }, key === 'history' ? 'Sync and backups' : heading.textContent);
+  });
+  const select = h('select', { id: 'jump-to' }, options);
+  return h('form', { class: 'section-index', onsubmit: event => {
+    event.preventDefault();
+    const target = '#settings/' + select.value;
+    if (location.hash === target) focusSection(select.value);
+    else location.hash = target;
+  } }, h('label', { for: select.id }, 'Jump to'), select, h('button', {}, 'Go'));
 }
 
 export function open(page) {
@@ -23,11 +43,18 @@ export function open(page) {
   const listeners = portForm(ports);
   const logging = logForm();
   const history = configHistory(sync);
-  fill(page, h('header', {}, h('h1', {}, title)), listeners.element,
-    h('section', {}, h('h2', { id: 'route-title', tabindex: -1 }, 'Route status'), routes),
-    firewall.element,
-    h('section', { 'aria-labelledby': 'inspection-title' }, h('h2', { id: 'inspection-title' }, 'WAF inspection health'), inspection),
-    logging.element, passwordForm(), countryDatabase(), about(), history.element);
+  const sections = {
+    ports: listeners.element,
+    routes: h('section', {}, h('h2', {}, 'Route status'), routes),
+    waf: firewall.element,
+    inspection: h('section', { 'aria-labelledby': 'inspection-title' }, h('h2', { id: 'inspection-title' }, 'WAF inspection health'), inspection),
+    log: logging.element,
+    password: passwordForm(),
+    countries: countryDatabase(),
+    file: about(),
+    history: history.element,
+  };
+  fill(page, h('header', {}, h('h1', {}, title), index(sections)), Object.values(sections));
 
   const drawInspection = drawWhenChanged(health => showInspection(inspection, health));
   const drawRoutes = drawWhenChanged(route => {

@@ -17,7 +17,9 @@ from details_check import check_details
 from draft_check import check_draft
 from editing_check import check_editing
 from events_check import check_events
+from navigation_check import check_sections
 from traffic_check import check_sample
+from validation_check import check_validation
 
 
 def ports():
@@ -213,8 +215,8 @@ def check_country_blocks(page, settings):
         page.get_by_role("button", name="Allow", exact=True).click()
         expect(page.get_by_role("button", name=f"Remove {ip}")).to_be_visible()
     before = json.loads(settings.read_text(encoding="utf-8"))
-    advanced = page.get_by_role("button", name="Advanced settings")
-    editor = page.get_by_role("dialog", name="Advanced settings")
+    advanced = page.get_by_role("button", name="Trusted countries")
+    editor = page.get_by_role("dialog", name="Trusted countries")
     required = editor.get_by_role("checkbox", name="Only allow trusted countries", exact=True)
     search = editor.get_by_role("searchbox", name="Find a country")
     us = editor.get_by_role("checkbox", name="United States (US)")
@@ -437,8 +439,8 @@ def check_site_countries(page, settings):
     expect(answer).to_contain_text('The rule "Office only" blocks it.')
 
     # A global edit can close a site's last remaining country. Check both editors warn.
-    advanced = page.get_by_role("button", name="Advanced settings")
-    global_editor = page.get_by_role("dialog", name="Advanced settings")
+    advanced = page.get_by_role("button", name="Trusted countries")
+    global_editor = page.get_by_role("dialog", name="Trusted countries")
     global_required = global_editor.get_by_role("checkbox", name="Only allow trusted countries", exact=True)
     global_save = global_editor.get_by_role("button", name="Save", exact=True)
     advanced.click()
@@ -824,8 +826,8 @@ def check_country_groups(page, settings):
     expect(audit.get_by_text("After · AU", exact=True)).to_be_visible()
 
     access.click()
-    page.get_by_role("button", name="Advanced settings").click()
-    advanced = page.get_by_role("dialog", name="Advanced settings")
+    page.get_by_role("button", name="Trusted countries").click()
+    advanced = page.get_by_role("dialog", name="Trusted countries")
     advanced.get_by_role("checkbox", name="Only allow trusted countries", exact=True).check()
     advanced.get_by_role("checkbox", name="Oceania", exact=True).check()
     save_editor(advanced)
@@ -1007,10 +1009,17 @@ def check_dashboard(page):
     menu = page.get_by_role("button", name="Pages")
     expect(menu).to_have_attribute("aria-expanded", "false")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    menu.click()
-    page.get_by_role("navigation").get_by_role("link", name="Sites").click()
-    expect(page.get_by_role("heading", name="Sites", exact=True)).to_be_visible()
+    menu.press("Enter")
+    sites = page.get_by_role("navigation").get_by_role("link", name="Sites")
+    sites.press("Escape")
+    expect(menu).to_be_focused()
     expect(menu).to_have_attribute("aria-expanded", "false")
+    menu.press("Enter")
+    sites.press("Enter")
+    expect(page.get_by_role("heading", name="Sites", exact=True)).to_be_focused()
+    expect(menu).to_have_attribute("aria-expanded", "false")
+    page.keyboard.press("Tab")
+    expect(page.get_by_role("button", name="Apply access settings")).to_be_focused()
     page.reload()
     expect(page.get_by_role("button", name="Edit Intranet")).to_be_visible()
     page.set_viewport_size(desktop)
@@ -1151,6 +1160,8 @@ def exercise(folder, chromium=None):
             check_route_save(page)
             check_events(page)
             check_draft(page)
+            check_validation(page)
+            check_sections(page)
             page.reload()
             expect(page.get_by_text("60 requests per minute", exact=False)).to_be_visible()
             expect(legacy_warning).to_have_count(0)

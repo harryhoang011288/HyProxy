@@ -14,7 +14,7 @@ export function open(page) {
   const rules = h('ol', { class: 'rules' });
   const addAddress = addressForm();
   const addRule = h('button', { type: 'button', onclick: () => edit() }, 'Add rule');
-  const advanced = h('button', { type: 'button', onclick: () => loadCountries(advanced) }, 'Advanced settings');
+  const advanced = h('button', { type: 'button', onclick: () => loadCountries(advanced) }, 'Trusted countries');
   const countries = h('div', { class: 'stack' });
   const groups = countryGroupsPanel();
   const preview = tryOut();
@@ -92,7 +92,7 @@ async function loadCountries(button) {
     const draft = countrySettings(state.config);
     const restrictedSites = siteLists(state.config);
     const groups = state.config.countryGroups;
-    openEditor('Advanced settings', form => countryPicker(form, draft, catalogue, { restrictedSites, groups }), () => {
+    openEditor('Trusted countries', form => countryPicker(form, draft, catalogue, { restrictedSites, groups }), () => {
       const edited = { ...draft };
       return save(config => Object.assign(config, edited), isSame);
     }, () => '');
