@@ -15,8 +15,19 @@ export const state = {
   skippedRequests: 0,
 };
 
+let whenConfigChanged = () => {};
 let whenSaved = () => {};
 let confirmAccess = async () => false;
+
+// A conflict may replace the model even when the pending edit cannot be retried.
+export function onConfigChanged(action) {
+  whenConfigChanged = action;
+}
+
+function applyConfig(snapshot) {
+  Object.assign(state, snapshot);
+  whenConfigChanged();
+}
 
 export function onSaved(action, confirm = async () => false) {
   whenSaved = action;
@@ -129,7 +140,7 @@ export async function save(change, isSame = () => true) {
       // A poll or another save may already have fetched newer settings.
       if (state.version === basedOn) {
         const fresh = await configRequest('GET', '/api/config');
-        if (!session.aborted && state.version === basedOn) Object.assign(state, fresh);
+        if (!session.aborted && state.version === basedOn) applyConfig(fresh);
       }
       continue;
     }
@@ -151,6 +162,6 @@ function applySaved(session, basedOn, saved) {
   if (state.version !== basedOn && state.version !== saved.version) {
     throw new ApiError(409, { message: 'Saved, but the settings changed again. Reopen this page to review them.' });
   }
-  Object.assign(state, saved);
+  applyConfig(saved);
   whenSaved();
 }

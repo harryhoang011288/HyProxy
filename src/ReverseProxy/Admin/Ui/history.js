@@ -25,12 +25,32 @@ export function configHistory(sync) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  async function replace(operation, description, payload, version) {
+  function checkCurrent(session, version, selected) {
+    if (session.aborted || !element.isConnected || state.version !== version || state.live.sync.role === 'follower') {
+      throw new Error('Settings changed. Review the replacement again.');
+    }
+    if (selected && selected !== file.files[0]) throw new Error('File changed. Review the new file before importing.');
+  }
+
+  // Match the admin request limit, including JSON escaping and the version fields.
+  const maxBytes = 5 * 1024 * 1024;
+  function checkSize(body) {
+    if (new TextEncoder().encode(JSON.stringify(body)).length > maxBytes) {
+      throw new Error('The import request exceeds 5 MiB. Choose a smaller configuration file.');
+    }
+  }
+
+  async function replace(operation, description, payload, version, selected) {
     const session = sessionSignal();
-    const review = await call('POST', `/api/config/${operation}/preview`, { ...payload, basedOn: version });
+    checkCurrent(session, version, selected);
+    const request = { ...payload, basedOn: version };
+    if (selected) checkSize(request);
+    const review = await call('POST', `/api/config/${operation}/preview`, request);
+    checkCurrent(session, version, selected);
     if (!review?.reviewedVersion || ![review.changes, review.settingsChanges, review.warnings, review.unavailable].every(Array.isArray)) {
       throw new Error('The comparison is incomplete. Nothing was replaced.');
     }
+    if (selected) checkSize({ ...request, reviewedVersion: review.reviewedVersion });
     function comparison(title, changes) {
       return changes.length > 0 && h('div', { class: 'access-review' },
         h('h3', {}, title + ' · ' + changes.length),
@@ -48,7 +68,7 @@ export function configHistory(sync) {
       !review.changes.length && !review.settingsChanges.length && h('p', {}, 'No settings changes detected.'));
     const locked = review.unavailable.length > 0;
     if (!await ask('Replace active settings?', content, locked ? 'Replace and deny access' : 'Replace settings')) return;
-    if (session.aborted || state.version !== version) throw new Error('Settings changed. Review the replacement again.');
+    checkCurrent(session, version, selected);
     await replaceConfig(operation, { ...payload, reviewedVersion: review.reviewedVersion }, version);
     toast('Settings replaced.');
     // Rebuild the port and logging forms with the restored values.
@@ -59,8 +79,18 @@ export function configHistory(sync) {
   async function importFile() {
     const selected = file.files[0];
     if (!selected) throw new Error('Choose a JSON file first.');
+    if (selected.size > maxBytes) throw new Error('Choose a configuration file up to 5 MiB.');
+    const session = sessionSignal();
     const version = state.version;
-    await replace('import', 'Import ' + selected.name + '?', { json: await selected.text() }, version);
+    const bytes = await selected.arrayBuffer();
+    checkCurrent(session, version, selected);
+    let json;
+    try {
+      json = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+      throw new Error('Save the configuration file as UTF-8 and try again.');
+    }
+    await replace('import', 'Import ' + selected.name + '?', { json }, version, selected);
   }
 
   async function list() {

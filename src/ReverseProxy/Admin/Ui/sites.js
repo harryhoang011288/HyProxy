@@ -31,7 +31,11 @@ function globalLists(config) {
 export function open(page) {
   const list = h('div', { class: 'page' });
   let preview;
-  const editSite = index => { preview = edit(index); };
+  const editSite = site => {
+    const index = site && state.config.sites.findIndex(current => current.name === site.name);
+    if (index === -1) return toast('Sites changed. Reopen the site from the current list.');
+    preview = edit(index);
+  };
   const apply = h('button', { type: 'button', onclick: () => applyAccess(apply) }, 'Apply access settings');
   const add = h('button', { type: 'button', class: 'primary', onclick: () => editSite() }, 'Add site');
   fill(page,
@@ -44,7 +48,7 @@ export function open(page) {
     fill(list, sites.length === 0 && (follower
       ? h('section', {}, h('h2', {}, 'No sites yet'), h('p', {}, 'Add sites on the publisher.'))
       : firstSteps(true)),
-      sites.map((site, index) => describe(site, listen, globalCountries, activity, () => editSite(index), follower)));
+      sites.map(site => describe(site, listen, globalCountries, activity, () => editSite(site), follower)));
   });
 
   return () => {

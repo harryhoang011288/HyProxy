@@ -28,3 +28,30 @@ def check_rule_targets(page, settings):
     page.reload()
     expect(page.get_by_role("button", name="Edit Renamed", exact=True)).to_be_visible()
     assert json.loads(settings.read_text(encoding="utf-8"))["rules"][0] == {**saved["rules"][0], "name": "Renamed"}
+
+    # A failed live poll must not leave stale row indexes after another editor deletes the first site.
+    navigation.get_by_role("link", name="Sites", exact=True).click()
+    page.get_by_role("button", name="Edit K", exact=True).click()
+    editor = page.get_by_role("dialog", name="Edit K", exact=True)
+    draft = editor.get_by_label("Name", exact=True)
+    draft.fill("My draft")
+    page.route("**/api/live?*", lambda route: route.abort())
+    fresh = {**saved, "sites": saved["sites"][1:], "rules": []}
+
+    def conflict(route):
+        if route.request.method == "PUT":
+            route.fulfill(status=409, json={})
+        else:
+            route.fulfill(json={"config": fresh, "version": "other"})
+
+    page.route("**/api/config", conflict)
+    editor.get_by_role("button", name="Save", exact=True).click()
+    expect(editor.get_by_role("alert")).to_contain_text("changed somewhere else")
+    expect(draft).to_have_value("My draft")
+    page.once("dialog", lambda dialog: dialog.accept())
+    editor.get_by_role("button", name="Cancel", exact=True).click()
+    expect(editor).to_have_count(0)
+    expect(page.get_by_role("button", name="Edit K", exact=True)).to_have_count(0)
+    page.get_by_role("button", name="Edit K", exact=True).click()
+    expect(page.get_by_role("dialog").get_by_label("Name", exact=True)).to_have_value("K")
+    assert json.loads(settings.read_text(encoding="utf-8"))["sites"][0]["name"] == "K"

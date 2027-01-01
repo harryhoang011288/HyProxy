@@ -17,7 +17,7 @@ from assets_check import check_assets
 from audit_check import check_settings_audit
 from details_check import check_details
 from draft_check import check_draft
-from editing_check import check_editing
+from editing_check import check_editing, check_import_selection
 from rule_check import check_rule_targets
 from events_check import check_events
 from navigation_check import check_sections
@@ -1218,6 +1218,7 @@ def check_journey(page, browser, url, password, public, settings):
     with page.expect_event("load"):
         page.get_by_role("button", name="Replace settings").click()
     assert json.loads(settings.read_text(encoding="utf-8")) == saved
+    check_import_selection(page, settings)
     check_busy_port(page, public)
     check_server_tests(page)
     check_shared_rule(page, settings)
