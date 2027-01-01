@@ -53,7 +53,7 @@ internal sealed class ConfigPublisher(ILogger log)
     // Neither a failed change message nor a failed subscriber report can strand the queue.
     private void Notify(ConfigSnapshot before, ConfigSnapshot after, string where)
     {
-        ConfigLog.TryWrite(() => log.LogInformation(AppEvents.ConfigChanged,
+        AppEvents.TryWrite(() => log.LogInformation(AppEvents.ConfigChanged,
             "Settings changed {Where}: {Changes}.", where, Describe(before.Config, after.Config)));
         foreach (var handle in Delegate.EnumerateInvocationList(Changed))
         {
@@ -64,7 +64,7 @@ internal sealed class ConfigPublisher(ILogger log)
             catch (Exception ex)
             {
                 // A failing consumer must not stop other consumers or future reloads.
-                ConfigLog.TryWrite(() => log.LogError(ex, "A component could not apply settings {Version}.", after.Version));
+                AppEvents.TryWrite(() => log.LogError(ex, "A component could not apply settings {Version}.", after.Version));
             }
         }
     }

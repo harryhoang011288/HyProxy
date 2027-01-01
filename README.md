@@ -554,7 +554,7 @@ The proxy writes important events to the Windows *Application* log under the sou
 | --- | --- |
 | 100, 101 | Started, stopped |
 | 110 | A port was opened or switched off |
-| 111 | **A port can't be opened.** The proxy tries again every 10 seconds. |
+| 111 | **A port can't be opened.** The proxy retries every 10 seconds unless it restored the old address on the same port. In that case change the endpoint in *Settings* to retry. |
 | 112 | Another program uses the same port on one of the server's addresses |
 | 113 | The port sharing check failed. HyProxy warns once per outage on each wildcard endpoint. |
 | 114 | The port sharing check succeeded again. Check for shared addresses even after recovery. |
@@ -578,6 +578,8 @@ The proxy writes important events to the Windows *Application* log under the sou
 | 500 | The traffic log can't be written |
 | 501 | Traffic log records dropped because the queue filled, summarized each minute and on shutdown |
 | 502, 503 | Traffic log retention could not finish, cleanup succeeded again |
+
+Listener recovery, CSV retries and shutdown continue if reporting a port or traffic event fails. Check the active ports, traffic log status and loss counters in the dashboard even if no warning reached the Application log.
 
 ### Collect events and test the alert route
 

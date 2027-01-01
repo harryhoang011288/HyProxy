@@ -59,12 +59,12 @@ internal sealed class ConfigFile(AppPaths paths, ILogger log)
 
         if (RecoveryCopyPending)
         {
-            ConfigLog.TryWrite(() => log.LogWarning(AppEvents.RecoveryCopyFailed,
+            AppEvents.TryWrite(() => log.LogWarning(AppEvents.RecoveryCopyFailed,
                 "Could not update config.last-good.json. Check disk space and permissions. Retrying automatically."));
         }
         else
         {
-            ConfigLog.TryWrite(() => log.LogInformation(AppEvents.RecoveryCopyRestored,
+            AppEvents.TryWrite(() => log.LogInformation(AppEvents.RecoveryCopyRestored,
                 "The safety copy config.last-good.json is up to date again."));
         }
     }

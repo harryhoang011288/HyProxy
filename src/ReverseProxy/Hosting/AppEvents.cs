@@ -42,4 +42,17 @@ public static class AppEvents
     public static readonly EventId TrafficDropped = new(501, nameof(TrafficDropped));
     public static readonly EventId RetentionFailed = new(502, nameof(RetentionFailed));
     public static readonly EventId RetentionRecovered = new(503, nameof(RetentionRecovered));
+
+    /// <summary>Guard only diagnostics. A failed provider must not interrupt recovery or cleanup.</summary>
+    internal static void TryWrite(Action write)
+    {
+        try
+        {
+            write();
+        }
+        catch (Exception)
+        {
+            // A formatter or provider can throw. Calling the same logger again risks recursion.
+        }
+    }
 }

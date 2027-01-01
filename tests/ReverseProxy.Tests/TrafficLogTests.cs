@@ -674,6 +674,43 @@ public sealed class TrafficLogTests : IDisposable
         Assert.Single(events, item => item.Id == AppEvents.TrafficDropped.Id);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_failing_event_provider_cannot_interrupt_csv_retries_or_shutdown(bool recover)
+    {
+        File.WriteAllText(_folder.Paths.TrafficLogs, "temporarily unavailable");
+        var failed = EventObserver.Failing(AppEvents.TrafficLogFailed);
+        using var loggers = LoggerFactory.Create(logging => logging.AddProvider(failed));
+        await using var log = new TrafficLog(_folder.Paths, _store, _time, loggers.CreateLogger<TrafficLog>());
+        var held = Record("/held");
+        var next = Record("/next");
+        log.Add(held);
+        log.Add(next);
+        await Eventually.TrueAsync(() => failed.Count == 1 && log.Problem is not null, 3);
+        if (recover)
+        {
+            File.Delete(_folder.Paths.TrafficLogs);
+            // The open retry must happen without a new record or a shutdown signal.
+            await Eventually.TrueAsync(() => log.Problem is null);
+        }
+
+        await log.StopAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(0, log.Dropped);
+        if (recover)
+        {
+            Assert.Equal(0, log.WriteFailures + log.Discarded);
+            Assert.Equal([TrafficLog.Header, TrafficLog.Format(held), TrafficLog.Format(next)],
+                File.ReadAllLines(Path.Combine(_folder.Paths.TrafficLogs, Assert.Single(Files()))));
+        }
+        else
+        {
+            Assert.Equal(2, failed.Count); // Initial failure and shutdown discard warning.
+            Assert.Equal(1, log.WriteFailures);
+            Assert.Equal(1, log.Discarded);
+        }
+    }
+
     [Fact]
     public async Task Shutdown_does_not_retry_each_record_when_the_log_is_unavailable()
     {

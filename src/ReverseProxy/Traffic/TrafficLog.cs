@@ -109,12 +109,14 @@ public sealed class TrafficLog : IAsyncDisposable
         {
             // The writer owns the file. It closes it once any outstanding OS operation returns.
             await _deadline.CancelAsync();
-            _log.LogWarning(AppEvents.TrafficLogFailed, "Traffic log shutdown timed out. Pending records may be missing.");
+            AppEvents.TryWrite(() => _log.LogWarning(AppEvents.TrafficLogFailed,
+                "Traffic log shutdown timed out. Pending records may be missing."));
         }
 
         if (Discarded > 0)
         {
-            _log.LogWarning(AppEvents.TrafficLogFailed, "{Discarded} traffic records discarded during shutdown.", Discarded);
+            AppEvents.TryWrite(() => _log.LogWarning(AppEvents.TrafficLogFailed,
+                "{Discarded} traffic records discarded during shutdown.", Discarded));
         }
     }
 
@@ -245,12 +247,14 @@ public sealed class TrafficLog : IAsyncDisposable
                 {
                     Interlocked.Add(ref _writeFailures, pending);
                     await CloseAsync();
-                    if (Problem is null)
+                    var firstFailure = Problem is null;
+                    Problem = ex.Message;
+                    if (firstFailure)
                     {
-                        _log.LogError(AppEvents.TrafficLogFailed, "The traffic log can't be written: {Problem}", ex.Message);
+                        AppEvents.TryWrite(() => _log.LogError(AppEvents.TrafficLogFailed,
+                            "The traffic log can't be written: {Problem}", ex.Message));
                     }
 
-                    Problem = ex.Message;
                     if (_closing.Task.IsCompleted)
                     {
                         // An open failure left the first record queued. Count it once, then discard the rest.
@@ -328,7 +332,8 @@ public sealed class TrafficLog : IAsyncDisposable
             catch (Exception ex) when (mode == FileMode.Open && ex is IOException or UnauthorizedAccessException)
             {
                 // A locked or read-only part need not stop the entire log. Creation errors must reach the retry loop.
-                _log.LogWarning(AppEvents.TrafficLogFailed, "Cannot open traffic log {File}. Continuing in another part.", name);
+                AppEvents.TryWrite(() => _log.LogWarning(AppEvents.TrafficLogFailed,
+                    "Cannot open traffic log {File}. Continuing in another part.", name));
                 continue;
             }
 
@@ -384,7 +389,8 @@ public sealed class TrafficLog : IAsyncDisposable
         stream.Seek(-1, SeekOrigin.End);
         if (stream.ReadByte() != '\n')
         {
-            _log.LogWarning(AppEvents.TrafficLogFailed, "Traffic log {File} ends with an incomplete line. Continuing in another part.", name);
+            AppEvents.TryWrite(() => _log.LogWarning(AppEvents.TrafficLogFailed,
+                "Traffic log {File} ends with an incomplete line. Continuing in another part.", name));
             return false;
         }
 
@@ -437,7 +443,7 @@ public sealed class TrafficLog : IAsyncDisposable
 
         _retention = next;
         if (previous.Problem == next.Problem) return;
-        try
+        AppEvents.TryWrite(() =>
         {
             if (!next.Problem)
             {
@@ -452,11 +458,7 @@ public sealed class TrafficLog : IAsyncDisposable
                 _log.LogWarning(AppEvents.RetentionFailed, "Could not remove {Count} traffic log files ({Bytes} bytes). Check locks and permissions.",
                     next.BlockedFiles, next.BlockedBytes);
             }
-        }
-        catch (Exception)
-        {
-            // A failed event provider must not interrupt CSV writes. The dashboard still has the status.
-        }
+        });
     }
 
     private (int Files, long Bytes) CheckRetention()

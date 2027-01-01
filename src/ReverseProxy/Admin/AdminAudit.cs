@@ -73,7 +73,7 @@ internal sealed class AdminAudit(AppPaths paths, TimeProvider time, ILogger<Admi
     {
         if (!_failed)
         {
-            ConfigLog.TryWrite(() => log.LogError(AppEvents.AuditFailed,
+            AppEvents.TryWrite(() => log.LogError(AppEvents.AuditFailed,
                 "Could not read or write admin audit history. Error type {Type}.", ex.GetType().Name));
         }
 
