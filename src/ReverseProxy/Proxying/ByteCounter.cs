@@ -79,8 +79,16 @@ internal sealed class ByteCounter
 
         public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
+            var write = inner.WriteAsync(buffer, cancellationToken);
+            if (!write.IsCompletedSuccessfully) return CountAfterWriteAsync(write, buffer.Length);
             Interlocked.Add(ref counter._sent, buffer.Length);
-            return inner.WriteAsync(buffer, cancellationToken);
+            return write;
+        }
+
+        private async ValueTask CountAfterWriteAsync(ValueTask write, int count)
+        {
+            await write;
+            Interlocked.Add(ref counter._sent, count);
         }
 
         public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
@@ -95,8 +103,8 @@ internal sealed class ByteCounter
 
         public override void Write(byte[] buffer, int offset, int count)
         {
-            Interlocked.Add(ref counter._sent, count);
             inner.Write(buffer, offset, count);
+            Interlocked.Add(ref counter._sent, count);
         }
 
         public override void Flush() => inner.Flush();

@@ -420,7 +420,7 @@ List all of them in the site's settings and choose how to share the requests: ea
 
 ## Traffic log
 
-Daily CSV files such as `traffic-2026-12-29.csv` are in `C:\ProgramData\ReverseProxy\logs`. They contain the time, client, request, result, site, server, bytes received and sent, and duration. Files are deleted after 30 days, or earlier if they take up more than 5000 MB together. Both limits are under *Settings*.
+Daily CSV files such as `traffic-2026-12-29.csv` are in `C:\ProgramData\ReverseProxy\logs`. They contain the time, client, request, result, site, server, bytes received and sent, and duration. Bytes sent count completed response stream writes. Cancelled or failed writes add no bytes. The count does not confirm client receipt. Files are deleted after 30 days, or earlier if they take up more than 5000 MB together. Both limits are under *Settings*.
 
 The last two columns are `country` (two-letter code, blank if unknown) and `denial_reason` (`addressList`, `globalCountry`, `siteCountry`, `accessRule`, `rateLimit`, `waf` or blank). On restart HyProxy resumes the highest numbered part for that day, even if retention removed earlier files. A locked part, an incompatible header or an incomplete last line starts a new numbered part. A warning identifies a locked or interrupted part. Existing rows remain unchanged.
 
@@ -562,7 +562,7 @@ The proxy writes important events to the Windows *Application* log under the sou
 | 112 | Another program uses the same port on one of the server's addresses |
 | 113 | The port sharing check failed. HyProxy warns once per outage on each wildcard endpoint. |
 | 114 | The port sharing check succeeded again. Check for shared addresses even after recovery. |
-| 120 | Settings changed. The summary distinguishes added, changed and removed rules even when names repeat. *Order only* means the same entries moved. Rule order can affect access. If a logging provider fails, HyProxy still notifies the listeners and updates routes. Check active ports and route status in *Settings* if the event is missing. |
+| 120 | Settings changed. The summary distinguishes added, changed and removed rules even when names repeat. *Order only* means the same entries moved. When rules are also added, edited or removed, *rule order* flags a change in the relative order of retained rules. The first match decides access. If a logging provider fails, HyProxy still notifies the listeners and updates routes. Check active ports and route status in *Settings* if the event is missing. |
 | 121 | The settings file has a mistake; the last good settings stay in use |
 | 122, 123 | Publisher heartbeat unhealthy, fresh matching heartbeat restored |
 | 124, 125 | Settings synchronization failed, synchronization recovered |
