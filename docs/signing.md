@@ -11,7 +11,7 @@ Choose an approved Authenticode timestamp service compatible with the host's `Se
 ```powershell
 $signer = Read-Host 'Approved signer certificate SHA-256'
 $timestamp = Read-Host 'Approved timestamp server URL'
-$build = & .\.agents\skills\hyproxy-release\scripts\package.ps1 -ReleaseSignerSha256 $signer -TimestampServer $timestamp
+$build = & .\scripts\package.ps1 -ReleaseSignerSha256 $signer -TimestampServer $timestamp
 if ($build.SignaturesVerified -ne 4) { throw 'Signed release required.' }
 $build | Format-List
 ```
