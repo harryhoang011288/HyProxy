@@ -1,36 +1,9 @@
-using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Logging;
 using ReverseProxy.Hosting;
 using ReverseProxy.Waf;
 
 namespace ReverseProxy.Config;
-
-/// <param name="Version">Identifies this exact content, so two people editing at once can't overwrite each other.</param>
-public sealed record ConfigSnapshot(ProxyConfig Config, string Version, ActiveConfig Active)
-{
-    internal static ConfigSnapshot Create(ProxyConfig config) =>
-        new(config, Convert.ToHexStringLower(SHA256.HashData(ConfigJson.Write(config)))[..16], new ActiveConfig(config));
-
-    internal static bool TryRead(byte[] bytes, out ConfigSnapshot snapshot, out string error)
-    {
-        snapshot = null!;
-        if (!ConfigJson.TryRead(bytes, out var config, out error))
-        {
-            return false;
-        }
-
-        var (tidy, problems) = ConfigCheck.Run(config);
-        if (problems.Count > 0)
-        {
-            error = string.Join(" ", problems.Select(problem => $"{problem.Field}: {problem.Message}"));
-            return false;
-        }
-
-        snapshot = Create(tidy);
-        return true;
-    }
-}
 
 /// <summary>Serializes changes from the admin page, local edits and optional synchronization.</summary>
 public sealed class ConfigStore : IDisposable
@@ -181,30 +154,31 @@ public sealed class ConfigStore : IDisposable
                     return new SaveResult(_current, Outdated: false, problems);
                 }
 
-                var after = ConfigSnapshot.Create(tidy);
+                var candidate = new ConfigCandidate(tidy);
                 if (review is not null)
                 {
                     // A restore must still have the exact contents the operator reviewed.
-                    if (review.ReviewedVersion is { } expected && expected != after.Version)
+                    if (review.ReviewedVersion is { } expected && expected != candidate.Version)
                     {
                         return new SaveResult(_current, Outdated: true, []);
                     }
 
                     if (review.Preview || (review.ReviewedVersion is null && review.NeedsConfirmation(_current.Config, tidy)))
                     {
-                        return new SaveResult(_current, false, []) { Proposed = after };
+                        var proposed = candidate.Version == _current.Version ? _current : candidate.Activate();
+                        return new SaveResult(_current, false, []) { Proposed = proposed };
                     }
                 }
 
                 var previous = _current;
                 // Keep the active route generation and per-policy state on a clean, identical save.
                 // A missing or damaged file still needs an explicit repair, even at the same version.
-                if (after.Version == previous.Version && _fileError is null)
+                if (candidate.Version == previous.Version && _fileError is null)
                 {
                     return new SaveResult(previous, false, []);
                 }
 
-                if (!Write(after, where))
+                if (!Write(candidate, where))
                 {
                     Reconcile(_file.Read());
                     return new SaveResult(_current, Outdated: true, []);
@@ -219,14 +193,16 @@ public sealed class ConfigStore : IDisposable
         }
     }
 
-    private bool Write(ConfigSnapshot after, string where)
+    private bool Write(ConfigCandidate candidate, string where)
     {
-        var bytes = ConfigJson.Write(after.Config);
+        // Finish activation before replacing anything. A same-version repair keeps the running policies.
+        var changed = candidate.Version != _current.Version;
+        var after = changed ? candidate.Activate() : _current;
+        var bytes = candidate.Bytes;
 
         // Preserve the working copy separately if the disk is damaged, missing or edited on a follower.
-        var changed = after.Version != _current.Version;
         var saveWorking = changed && (_seen is null || _fileError is not null ||
-            (_sync.IsFollower && (!ConfigSnapshot.TryRead(_seen, out var disk, out _) || disk.Version != _current.Version)));
+            (_sync.IsFollower && (!ConfigCheck.TryRead(_seen, out var disk, out _) || new ConfigCandidate(disk).Version != _current.Version)));
         var working = saveWorking ? ConfigJson.Write(_current.Config) : null;
         if (!_history.BackUpAndReplace(_seen, working, () => _file.Replace(_seen, bytes)))
         {
@@ -310,23 +286,25 @@ public sealed class ConfigStore : IDisposable
             return false;
         }
 
-        if (!ConfigSnapshot.TryRead(bytes, out var snapshot, out var error))
+        if (!ConfigCheck.TryRead(bytes, out var config, out var error))
         {
             _seen = bytes;
             ReportError(error);
             return false;
         }
 
-        var changed = snapshot.Version != _current.Version;
+        var candidate = new ConfigCandidate(config);
+        var changed = candidate.Version != _current.Version;
         var repairing = _fileError is not null;
         if (changed)
         {
+            var snapshot = candidate.Activate();
             _history.Add(ConfigJson.Write(_current.Config));
             Commit(snapshot, "in config.json");
         }
         else if (repairing)
         {
-            _file.RememberAsGood(snapshot.Config);
+            _file.RememberAsGood(config);
         }
 
         _seen = bytes;
@@ -371,12 +349,12 @@ public sealed class ConfigStore : IDisposable
                 return false;
             }
 
-            var after = ConfigSnapshot.Create(tidy);
+            var candidate = new ConfigCandidate(tidy);
             _lastShared = null;
             _seen = local;
-            if (after.Version != _current.Version || !ConfigJson.Write(tidy).AsSpan().SequenceEqual(local))
+            if (candidate.Version != _current.Version || !candidate.Bytes.AsSpan().SequenceEqual(local))
             {
-                if (!Write(after, "by synchronization"))
+                if (!Write(candidate, "by synchronization"))
                 {
                     return false;
                 }

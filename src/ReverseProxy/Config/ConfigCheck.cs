@@ -21,6 +21,21 @@ public sealed partial class ConfigCheck
     {
     }
 
+    /// <summary>Read normalized settings without creating routes, inspectors or other runtime state.</summary>
+    internal static bool TryRead(ReadOnlySpan<byte> bytes, out ProxyConfig tidy, out string error)
+    {
+        if (!ConfigJson.TryRead(bytes, out tidy, out error)) return false;
+        var (config, problems) = Run(tidy);
+        if (problems.Count != 0)
+        {
+            error = string.Join(" ", problems.Select(problem => $"{problem.Field}: {problem.Message}"));
+            return false;
+        }
+
+        tidy = config;
+        return true;
+    }
+
     public static (ProxyConfig Config, IReadOnlyList<ConfigProblem> Problems) Run(ProxyConfig config)
     {
         var check = new ConfigCheck();
