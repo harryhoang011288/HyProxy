@@ -13,6 +13,7 @@ from urllib.request import urlopen, Request
 
 from playwright.sync_api import sync_playwright, expect
 
+from admin_port_check import check_admin_port
 from assets_check import check_assets
 from audit_check import check_settings_audit
 from details_check import check_details
@@ -1306,6 +1307,7 @@ def exercise(folder, scenario, chromium, package):
                 check_rule_targets(page, settings)
             else:
                 check_journey(page, browser, url, password, public, settings)
+                check_admin_port(page, url, admin, password)
             assert not errors, errors
             browser.close()
     finally:

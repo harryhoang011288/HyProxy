@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 globalThis.sessionStorage = { getItem: () => null, removeItem() {}, setItem() {} };
-const { call, isSignedIn, onSignedOut, useKey } = await import('../../src/ReverseProxy/Admin/Ui/api.js');
+const { call, isSignedIn, onSignedOut, revokeSession, useKey } = await import('../../src/ReverseProxy/Admin/Ui/api.js');
 const { forget, onConfigChanged, onSaved, refresh, remember, replaceConfig, save, state } = await import('../../src/ReverseProxy/Admin/Ui/state.js');
 
 test.beforeEach(() => {
@@ -20,6 +20,20 @@ test.afterEach(() => {
   forget();
   onSaved(() => {});
   onSignedOut(() => {});
+});
+
+test('sign-in, polling and sign-out refuse other origins and redirects', async t => {
+  const send = t.mock.method(globalThis, 'fetch', async () => Response.json({}));
+  useKey(null);
+  await call('POST', '/api/sign-in', { name: 'admin', password: 'fixture' });
+  useKey('first');
+  await call('GET', '/api/live');
+  await revokeSession();
+  assert.equal(send.mock.callCount(), 3);
+  for (const { arguments: [, options] } of send.mock.calls) {
+    assert.equal(options.mode, 'same-origin');
+    assert.equal(options.redirect, 'error');
+  }
 });
 
 test('a read-only follower rejects edits before building or sending a draft', async t => {
