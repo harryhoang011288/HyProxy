@@ -87,20 +87,21 @@ internal sealed class AccountApi(AdminPassword password, AdminSessions sessions,
         if (result.Key is not null)
         {
             audit.Record(name, "Signed in");
-            log.LogInformation(AppEvents.SignedIn, "{Name} signed in to the admin page.", name);
+            AppEvents.TryWrite(() => log.LogInformation(AppEvents.SignedIn, "{Name} signed in to the admin page.", name));
             return Results.Ok(new { result.Key, Name = name });
         }
 
         if (result.Wait is { } wait)
         {
-            log.LogWarning(AppEvents.SignInFailed, "Too many attempts to sign in to the admin page.");
+            AppEvents.TryWrite(() => log.LogWarning(AppEvents.SignInFailed, "Too many attempts to sign in to the admin page."));
             return Results.Json(new { Message = $"Too many attempts. Try again in {Math.Ceiling(wait.TotalSeconds)} seconds." },
                 statusCode: StatusCodes.Status429TooManyRequests);
         }
 
         // A mistyped user name may be a password. Do not put it in the audit log.
-        log.LogWarning(AppEvents.SignInFailed, "Somebody tried to sign in to the admin page with a wrong password.");
         audit.Record("—", "Sign-in failed");
+        AppEvents.TryWrite(() => log.LogWarning(AppEvents.SignInFailed,
+            "Somebody tried to sign in to the admin page with a wrong password."));
         return Results.Json(new { Message = "The account name or password is not right." }, statusCode: StatusCodes.Status401Unauthorized);
     }
 
@@ -133,14 +134,17 @@ internal sealed class AccountApi(AdminPassword password, AdminSessions sessions,
             }
 
             audit.Record(name, "Changed own password");
-            log.LogInformation(AppEvents.PasswordChanged, "{Name} changed their password. Other sessions for this account have ended.", name);
-            return Results.Ok(new { Key = sessions.Start(name, replacement.Hash) });
+            var key = sessions.Start(name, replacement.Hash);
+            AppEvents.TryWrite(() => log.LogInformation(AppEvents.PasswordChanged,
+                "{Name} changed their password. Other sessions for this account have ended.", name));
+            return Results.Ok(new { Key = key });
         });
     }
 
     private IResult Add(HttpContext context, CreateRequest request)
     {
-        if (Name(context) != AdminAccounts.Owner)
+        var owner = Name(context);
+        if (owner != AdminAccounts.Owner)
         {
             return OwnerOnly();
         }
@@ -163,15 +167,17 @@ internal sealed class AccountApi(AdminPassword password, AdminSessions sessions,
                 return Results.Conflict(new { Message = "That account name is already in use." });
             }
 
-            audit.Record(Name(context), $"Created administrator {name}");
-            log.LogInformation(AppEvents.AccountChanged, "{Owner} created administrator {Name}.", Name(context), name);
+            audit.Record(owner, $"Created administrator {name}");
+            AppEvents.TryWrite(() => log.LogInformation(AppEvents.AccountChanged,
+                "{Owner} created administrator {Name}.", owner, name));
             return Results.NoContent();
         });
     }
 
     private IResult Remove(HttpContext context, string name)
     {
-        if (Name(context) != AdminAccounts.Owner)
+        var owner = Name(context);
+        if (owner != AdminAccounts.Owner)
         {
             return OwnerOnly();
         }
@@ -189,8 +195,9 @@ internal sealed class AccountApi(AdminPassword password, AdminSessions sessions,
                 return Results.NotFound(new { Message = "No such account." });
             }
 
-            audit.Record(Name(context), $"Removed administrator {name}");
-            log.LogInformation(AppEvents.AccountChanged, "{Owner} removed administrator {Name}.", Name(context), name);
+            audit.Record(owner, $"Removed administrator {name}");
+            AppEvents.TryWrite(() => log.LogInformation(AppEvents.AccountChanged,
+                "{Owner} removed administrator {Name}.", owner, name));
             return Results.NoContent();
         });
     }
@@ -203,7 +210,8 @@ internal sealed class AccountApi(AdminPassword password, AdminSessions sessions,
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
-            log.LogError("Could not read or write admin accounts. {Problem}", ex.Message);
+            AppEvents.TryWrite(() => log.LogError("Could not {Operation} admin accounts. Error type {Type}.",
+                reading ? "read" : "update", ex.GetType().Name));
             var message = reading
                 ? "The account file could not be read. Check Events for details."
                 : "The change could not be saved. Check Events for details.";

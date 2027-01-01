@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using ReverseProxy.Admin;
 using ReverseProxy.Config;
@@ -25,6 +26,131 @@ public sealed class AccountTests
         var session = JsonNode.Parse(await result.Content.ReadAsStringAsync(Token))!;
         Assert.Equal(user.ToLowerInvariant(), (string?)session["name"]);
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", (string?)session["key"]);
+    }
+
+    private static IReadOnlyList<AdminAudit.DisplayEntry> History(TestProxy proxy) =>
+        new AdminAudit(proxy.Server.Paths, TimeProvider.System, NullLogger<AdminAudit>.Instance).History().Items;
+
+    [Fact]
+    public async Task Sign_in_rejection_and_lockout_survive_a_failed_event_provider()
+    {
+        const string submitted = "private-fixture-value";
+        using var success = EventObserver.Failing(AppEvents.SignedIn);
+        using var failure = EventObserver.Failing(AppEvents.SignInFailed);
+        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig(),
+            configureLogging: logging => logging.AddProvider(success).AddProvider(failure));
+        using var browser = Browser(proxy);
+        for (var attempt = 1; attempt <= 5; attempt++)
+        {
+            using var result = await browser.PostAsJsonAsync("/api/sign-in", new { name = submitted, password = First }, Token);
+            Assert.Equal(attempt < 5 ? HttpStatusCode.Unauthorized : HttpStatusCode.TooManyRequests, result.StatusCode);
+        }
+
+        await SignInAsync(browser);
+        using var current = await browser.GetAsync("/api/accounts", Token);
+        Assert.Equal(HttpStatusCode.OK, current.StatusCode);
+        Assert.Equal(5, failure.Count);
+        Assert.Equal(1, success.Count);
+        var history = History(proxy);
+        Assert.Equal("Signed in", history[0].Action);
+        Assert.Equal(5, history.Count);
+        Assert.All(history.Skip(1), item => Assert.Equal(("—", "Sign-in failed"), (item.Name, item.Action)));
+        Assert.DoesNotContain(proxy.Server.Events.Latest, item => item.Message.Contains(submitted) ||
+            item.Message.Contains(First) || item.Message.Contains(TestProxy.Password) ||
+            item.Message.Contains(browser.DefaultRequestHeaders.Authorization!.Parameter!));
+    }
+
+    [Fact]
+    public async Task Account_changes_commit_once_and_revoke_access_despite_a_failed_event_provider()
+    {
+        using var events = EventObserver.Failing(AppEvents.AccountChanged);
+        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig(),
+            configureLogging: logging => logging.AddProvider(events));
+        using var owner = Browser(proxy);
+        using var editor = Browser(proxy);
+        await SignInAsync(owner);
+        var accounts = new AdminAccounts(new AdminPassword(proxy.Server.Paths));
+        using var created = await owner.PostAsJsonAsync("/api/accounts", new { name = "ops", password = First }, Token);
+        Assert.Equal(HttpStatusCode.NoContent, created.StatusCode);
+        Assert.Contains("ops", accounts.Names());
+        await SignInAsync(editor, "ops", First);
+        using var removed = await owner.DeleteAsync("/api/accounts/ops", Token);
+        Assert.Equal(HttpStatusCode.NoContent, removed.StatusCode);
+        Assert.DoesNotContain("ops", accounts.Names());
+        using var expired = await editor.GetAsync("/api/accounts", Token);
+        Assert.Equal(HttpStatusCode.Unauthorized, expired.StatusCode);
+        Assert.Equal(2, events.Count);
+        Assert.Equal(["Removed administrator ops", "Signed in", "Created administrator ops", "Signed in"],
+            History(proxy).Select(item => item.Action));
+        Assert.DoesNotContain(proxy.Server.Events.Latest, item => item.Message.Contains(First));
+    }
+
+    [Fact]
+    public async Task Password_change_returns_a_working_replacement_session_despite_a_failed_event_provider()
+    {
+        using var events = EventObserver.Failing(AppEvents.PasswordChanged);
+        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig(),
+            configureLogging: logging => logging.AddProvider(events));
+        using var owner = Browser(proxy);
+        await SignInAsync(owner);
+        using var result = await owner.PostAsJsonAsync("/api/password", new { current = TestProxy.Password, @new = Second }, Token);
+        Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+        var key = (string)JsonNode.Parse(await result.Content.ReadAsStringAsync(Token))!["key"]!;
+        using var expired = await owner.GetAsync("/api/accounts", Token);
+        Assert.Equal(HttpStatusCode.Unauthorized, expired.StatusCode);
+        owner.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        using var current = await owner.GetAsync("/api/accounts", Token);
+        Assert.Equal(HttpStatusCode.OK, current.StatusCode);
+        Assert.True(new AdminPassword(proxy.Server.Paths).Verify(Second));
+        Assert.Equal(1, events.Count);
+        Assert.Equal(["Changed own password", "Signed in"], History(proxy).Select(item => item.Action));
+        Assert.DoesNotContain(proxy.Server.Events.Latest, item => item.Message.Contains(Second) ||
+            item.Message.Contains(TestProxy.Password) || item.Message.Contains(key));
+    }
+
+    [Fact]
+    public async Task A_damaged_account_file_is_preserved_and_only_the_operation_and_error_type_are_reported()
+    {
+        const string damaged = """{"demo":{"privateMarker":true}}""";
+        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig());
+        using var owner = Browser(proxy);
+        await SignInAsync(owner);
+        var path = Path.Combine(proxy.Folder, "admin-accounts.json");
+        File.WriteAllText(path, damaged);
+        using var read = await owner.GetAsync("/api/accounts", Token);
+        using var write = await owner.PostAsJsonAsync("/api/accounts", new { name = "private-name", password = First }, Token);
+        Assert.Equal(HttpStatusCode.InternalServerError, read.StatusCode);
+        Assert.Equal(HttpStatusCode.InternalServerError, write.StatusCode);
+        Assert.Equal(damaged, File.ReadAllText(path));
+        Assert.Equal("Signed in", Assert.Single(History(proxy)).Action);
+        var messages = proxy.Server.Events.Latest.Select(item => item.Message).ToArray();
+        Assert.Contains("Could not read admin accounts. Error type JsonException.", messages);
+        Assert.Contains("Could not update admin accounts. Error type JsonException.", messages);
+        Assert.DoesNotContain(messages, message => message.Contains("privateMarker") || message.Contains("private-name") ||
+            message.Contains(First) || message.Contains(proxy.Folder));
+    }
+
+    [Fact]
+    public async Task A_failed_password_write_keeps_the_old_session_and_error_response_even_if_logging_fails()
+    {
+        using var errors = EventObserver.Failing(default);
+        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig(), configureLogging: logging =>
+            logging.AddProvider(errors).AddFilter<EventObserver>((category, _) => category == typeof(AccountApi).FullName));
+        using var owner = Browser(proxy);
+        await SignInAsync(owner);
+        var password = new AdminPassword(proxy.Server.Paths);
+        var before = password.Stamp;
+        Directory.CreateDirectory(proxy.Server.Paths.Password + ".new");
+        using var result = await owner.PostAsJsonAsync("/api/password", new { current = TestProxy.Password, @new = Second }, Token);
+        Assert.Equal(HttpStatusCode.InternalServerError, result.StatusCode);
+        Assert.Contains("The change could not be saved.", await result.Content.ReadAsStringAsync(Token));
+        Assert.Equal(1, errors.Count);
+        Assert.Equal(before, password.Stamp);
+        using var current = await owner.GetAsync("/api/accounts", Token);
+        Assert.Equal(HttpStatusCode.OK, current.StatusCode);
+        Assert.Equal("Signed in", Assert.Single(History(proxy)).Action);
+        Assert.DoesNotContain(proxy.Server.Events.Latest, item => item.Id == AppEvents.PasswordChanged.Id ||
+            item.Message.Contains(proxy.Folder) || item.Message.Contains(Second));
     }
 
     [Fact]
