@@ -67,10 +67,11 @@ if ($PSCmdlet.ParameterSetName -eq 'Test') {
         200 = 'ServerDown'; 201 = 'ServerUp'; 210 = 'WindowsSignIn'; 211 = 'RequestLoop'
         300 = 'CertificateMissing'; 301 = 'CertificateExpiring'; 302 = 'CertificateUnusable'
         400 = 'SignedIn'; 401 = 'SignInFailed'; 402 = 'PasswordChanged'; 403 = 'AccountChanged'; 404 = 'AuditFailed'
-        405 = 'SettingsCommitted'; 500 = 'TrafficLogFailed'; 501 = 'TrafficDropped'
+        405 = 'SettingsCommitted'; 406 = 'SettingsExportPrepared'
+        500 = 'TrafficLogFailed'; 501 = 'TrafficDropped'
         502 = 'RetentionFailed'; 503 = 'RetentionRecovered'
     }
-    $information = 100,110,114,120,123,125,127,201,400,402,403,405,503
+    $information = 100,110,114,120,123,125,127,201,400,402,403,405,406,503
     $filter = @{
         LogName = 'Application'
         ProviderName = 'ReverseProxy'

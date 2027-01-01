@@ -1124,6 +1124,21 @@ def check_operator_monitoring(page):
     expect(routes).to_contain_text("Routes ready")
 
 
+def check_settings_audit(page, before, current):
+    navigation = page.get_by_role("navigation")
+    navigation.get_by_role("link", name="Accounts").click()
+    rows = page.locator(".audit-log tbody tr")
+    change = rows.filter(has_text="Saved settings")
+    expect(change).to_have_count(1)
+    expect(change).to_contain_text(f"Version {before} → {current}")
+    expect(change).to_contain_text("Sites (1)")
+    expect(change).not_to_contain_text("East")
+    export = rows.filter(has_text="Prepared settings export")
+    expect(export).to_have_count(1)
+    expect(export.get_by_text(f"Version {current}", exact=True)).to_be_visible()
+    navigation.get_by_role("link", name="Settings").click()
+
+
 def exercise(folder, chromium=None):
     exe = Path(__file__).resolve().parents[2] / "src/ReverseProxy/bin/Release/net10.0/ReverseProxy.dll"
     command = ["dotnet", str(exe), "--data", str(folder)]
@@ -1191,7 +1206,11 @@ def exercise(folder, chromium=None):
                 "address": "http://127.0.0.1:1", "hosts": ["intranet.example"], "sendOriginalHost": True,
                 "path": "/status", "requireSuccess": True, "requestHeaders": {"X-Region": "East"},
             }
-            check_route_save(page)
+            with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith("/api/config")) as commit:
+                check_route_save(page)
+            previous_version = commit.value.request.post_data_json["basedOn"]
+            saved_version = commit.value.json()["version"]
+            assert previous_version != saved_version
             check_events(page)
             check_draft(page)
             check_validation(page)
@@ -1234,6 +1253,7 @@ def exercise(folder, chromium=None):
                 page.get_by_role("button", name="Export JSON").click()
             data = json.loads(download.value.path().read_text(encoding="utf-8"))
             assert data == saved
+            check_settings_audit(page, previous_version, saved_version)
             page.get_by_role("button", name="Show backups").click()
             page.get_by_role("button", name="Restore", exact=True).first.click()
             comparison = page.get_by_role("dialog", name="Replace active settings?")

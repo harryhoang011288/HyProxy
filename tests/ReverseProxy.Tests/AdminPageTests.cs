@@ -185,6 +185,66 @@ public class AdminPageTests
         var live = await GetAsync(browser, "/api/live");
         Assert.Equal("standalone", (string?)live["sync"]!["role"]);
         Assert.Equal(96, live["metrics"]!["day"]!["counts"]!.AsArray().Count);
+
+        var importedVersion = imported["version"]!.GetValue<string>();
+        var items = (await GetAsync(browser, "/api/accounts"))["audit"]!["items"]!.AsArray();
+        Assert.Equal(["Restored settings from a backup", "Imported settings", "Prepared settings export", "Signed in"],
+            items.Select(item => (string?)item!["action"]));
+        Assert.All(items, item => Assert.Equal("admin", (string?)item!["name"]));
+        Assert.Equal($"Version {importedVersion} → {version} · Logging fields (1)", (string?)items[0]!["details"]);
+        Assert.Equal($"Version {version} → {importedVersion} · Logging fields (1)", (string?)items[1]!["details"]);
+        Assert.Equal($"Version {version}", (string?)items[2]!["details"]);
+        Assert.Null(items[3]!["details"]);
+    }
+
+    [Fact]
+    public async Task The_audit_keeps_versions_and_category_counts_without_sensitive_settings_even_after_restart()
+    {
+        var site = TestProxy.Site("portal", "http://127.0.0.1:18080") with { HealthCheck = new() { Enabled = false } };
+        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig(site));
+        using var browser = await SignInAsync(proxy);
+        var before = proxy.Server.Store.Current;
+        var config = before.Config with
+        {
+            Listen = before.Config.Listen with { HttpsPort = null },
+            Log = before.Config.Log with { KeepDays = 14 },
+            AllowedClients = [.. before.Config.AllowedClients, "192.0.2.44"],
+            Rules = [new() { Name = "private-rule", Clients = ["192.0.2.45"], Paths = ["/private-path"] }],
+            Sites = [site with
+            {
+                RequestHeaders = new Dictionary<string, string> { ["X-Office"] = "private-header" },
+                ResponseHeaders = new Dictionary<string, string> { ["X-Reply"] = "private-response" },
+                HealthCheck = site.HealthCheck with { Path = "/status?key=private-query" },
+            }],
+        };
+        using var saved = await browser.PutAsJsonAsync("/api/config", new { config, basedOn = before.Version }, ConfigJson.Options, Token);
+        saved.EnsureSuccessStatusCode();
+        var version = proxy.Server.Store.Current.Version;
+        var exported = await GetAsync(browser, "/api/config/export");
+        var items = (await GetAsync(browser, "/api/accounts"))["audit"]!["items"]!.AsArray();
+        Assert.Equal(["Prepared settings export", "Saved settings", "Signed in"], items.Select(item => (string?)item!["action"]));
+        Assert.Equal($"Version {version}", (string?)items[0]!["details"]);
+        var details = items[1]!["details"]!.GetValue<string>().Split(" · ");
+        Assert.Equal($"Version {before.Version} → {version}", details[0]);
+        Assert.Equal(["Access rules (1)", "Allowed clients (1)", "Listener fields (1)", "Logging fields (1)", "Sites (1)"],
+            details.Skip(1).Order(StringComparer.Ordinal));
+
+        var disk = await File.ReadAllTextAsync(Path.Combine(proxy.Folder, "admin-audit.json"), Token);
+        foreach (var marker in new[] { "private-header", "private-response", "private-query", "private-rule", "private-path", "192.0.2.44", "192.0.2.45" })
+        {
+            Assert.Contains(marker, exported.ToJsonString());
+            Assert.DoesNotContain(marker, items.ToJsonString());
+            Assert.DoesNotContain(marker, disk);
+        }
+
+        // Reopen only the local audit in a separate instance and verify the same API projection.
+        await using var reopened = await TestProxy.StartAsync(TestProxy.LoopbackConfig(),
+            prepare: folder => File.WriteAllText(Path.Combine(folder.FullName, "admin-audit.json"), disk));
+        using var again = await SignInAsync(reopened);
+        var loaded = (await GetAsync(again, "/api/accounts"))["audit"]!["items"]!.AsArray();
+        Assert.Equal("Signed in", (string?)loaded[0]!["action"]);
+        loaded.RemoveAt(0);
+        Assert.True(JsonNode.DeepEquals(items, loaded));
     }
 
     [Theory]
@@ -318,7 +378,7 @@ public class AdminPageTests
     [Fact]
     public async Task Country_audit_tracks_committed_saves_imports_and_restores_and_keeps_older_entries()
     {
-        const string oldAudit = """[{"time":"2025-02-01T08:00:00Z","name":"operator","action":"Earlier action"}]""";
+        const string oldAudit = """[{"time":"2025-02-01T08:00:00Z","name":"operator","action":"Earlier action · Version 1"}]""";
         await using var backend = await TestBackend.StartAsync();
         var site = TestProxy.Site("payroll", backend.Address) with { HealthCheck = new() { Enabled = false } };
         await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig(site),
@@ -378,8 +438,9 @@ public class AdminPageTests
         var audit = (await GetAsync(browser, "/api/accounts"))["audit"]!;
         Assert.Null(audit["problem"]);
         var items = audit["items"]!.AsArray();
-        Assert.Equal(["Restored settings from a backup", "Imported settings", "Saved settings", "Signed in", "Earlier action"],
+        Assert.Equal(["Restored settings from a backup", "Imported settings", "Saved settings", "Signed in", "Earlier action · Version 1"],
             items.Select(item => (string?)item!["action"]));
+        Assert.Null(items[4]!["details"]);
         Assert.Null(items[4]!["countryChanges"]);
         foreach (var (index, from, to) in new[] { (0, "AU", "US"), (1, "US", "AU"), (2, "Group absent", "US") })
         {
@@ -392,7 +453,18 @@ public class AdminPageTests
         }
 
         var disk = await File.ReadAllTextAsync(Path.Combine(proxy.Folder, "admin-audit.json"), Token);
-        Assert.True(JsonNode.DeepEquals(items, JsonNode.Parse(disk)));
+        // Older readers reject unknown keys, so the details live in the existing action field on disk.
+        var expected = items.DeepClone().AsArray();
+        foreach (var item in expected)
+        {
+            var entry = item!.AsObject();
+            if (entry["details"] is { } details)
+            {
+                entry["action"] = $"{entry["action"]} · {details}";
+            }
+            entry.Remove("details");
+        }
+        Assert.True(JsonNode.DeepEquals(expected, JsonNode.Parse(disk)));
         Assert.DoesNotContain("Unrelated rule", disk);
         Assert.DoesNotContain("X-Office", disk);
         Assert.DoesNotContain("private-", disk);
@@ -476,7 +548,7 @@ public class AdminPageTests
             ("sites", "loadBalancing", "leastBusy,firstAvailable"),
         })
         {
-            var config = await GetAsync(browser, "/api/config/export");
+            var config = (await GetAsync(browser, "/api/config"))["config"]!;
             config[section]![0]![field] = value;
             using var save = await browser.PutAsJsonAsync("/api/config", new { config, basedOn }, Token);
             Assert.Equal(HttpStatusCode.BadRequest, save.StatusCode);
