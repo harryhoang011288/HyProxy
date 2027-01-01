@@ -42,8 +42,8 @@ async function readLive(path) {
   return live;
 }
 
-async function configRequest(method, path, body) {
-  const result = await call(method, path, body);
+async function configRequest(method, path, body, signal) {
+  const result = await call(method, path, body, signal);
   if (!result?.version || !result.config) {
     throw new ApiError(200, { message: 'The proxy returned incomplete settings.' });
   }
@@ -101,12 +101,46 @@ export function remember(part) {
   return () => state.config !== null && JSON.stringify(part(state.config)) === before;
 }
 
+// Property order may change when the API serializes a new site. Array order is significant.
+function comparable(value) {
+  return JSON.stringify(value, (_, item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+    return Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]));
+  });
+}
+
+// A lost PUT response does not tell us whether the server saved the settings.
+// Compare a fresh snapshot with the submitted copy, never the current editor fields.
+function put(body, monitor) {
+  const write = signal => configRequest('PUT', '/api/config', body, signal);
+  if (!monitor) return write();
+  return monitor(write, async signal => {
+    const version = state.version;
+    const fresh = await configRequest('GET', '/api/config', undefined, signal);
+    if (state.live?.sync.role === 'follower') {
+      throw new Error('This server is now a follower. Check the settings on the publisher.');
+    }
+    if (state.version !== version && state.version !== fresh.version) {
+      throw new Error('Settings changed while checking. Check again.');
+    }
+    if (fresh.version === body.basedOn) {
+      throw new Error('The previous version is still active. The save may still complete.');
+    }
+    // Be conservative about normalization or intervening edits. A partial match is ambiguous.
+    if ((body.reviewedVersion && fresh.version !== body.reviewedVersion) ||
+        comparable(fresh.config) !== comparable(body.config)) {
+      throw new Error('Settings changed and the saved version differs from this draft. Review the latest settings.');
+    }
+    return fresh;
+  });
+}
+
 /**
  * Saves settings. Live status confirms when the corresponding routes are ready.
  * @param change Gets a copy of the settings and edits it.
  * @param isSame From remember(). If somebody else has changed the same part in the meantime, nothing is saved.
  */
-export async function save(change, isSame = () => true) {
+export async function save(change, isSame = () => true, monitor) {
   const session = sessionSignal();
   for (let firstTry = true; ; firstTry = false) {
     if (state.live?.sync.role === 'follower') throw new Error('Edit these settings on the publisher.');
@@ -119,7 +153,7 @@ export async function save(change, isSame = () => true) {
     change(config);
     let saved;
     try {
-      saved = await configRequest('PUT', '/api/config', { config, basedOn });
+      saved = await put({ config, basedOn }, monitor);
     } catch (error) {
       if (error.status === 422 && error.review?.reviewedVersion && !session.aborted) {
         if (state.version !== basedOn) throw new ApiError(409, { message: 'Settings changed. Reopen the editor before saving.' });
@@ -128,9 +162,9 @@ export async function save(change, isSame = () => true) {
           throw new ApiError(409, { message: 'Settings changed during review. Reopen the editor before saving.' });
         }
         // Never replay a confirmation against a different version or a new draft.
-        const confirmed = await configRequest('PUT', '/api/config', {
+        const confirmed = await put({
           config, basedOn, reviewedVersion: error.review.reviewedVersion,
-        });
+        }, monitor);
         return applySaved(session, basedOn, confirmed);
       }
       if (error.status !== 409 || !firstTry || session.aborted) {

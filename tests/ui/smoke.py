@@ -20,6 +20,7 @@ from details_check import check_details
 from draft_check import check_draft
 from editing_check import check_editing, check_import_selection
 from rule_check import check_rule_targets
+from save_check import check_saves
 from events_check import check_events
 from navigation_check import check_sections
 from traffic_check import check_sample
@@ -256,7 +257,7 @@ def check_country_blocks(page, settings):
     expect(page.locator("dialog.editor form[inert]")).to_have_count(1)
     page.keyboard.press("Escape")
     expect(page.locator("dialog.editor[open]")).to_have_count(1)
-    pending[0].fulfill(status=503, json={"message": "Save temporarily unavailable."})
+    pending[0].fulfill(status=500, json={"notSaved": True, "message": "Save temporarily unavailable."})
     page.unroute("**/api/config", hold_write)
     expect(editor).to_contain_text("Save temporarily unavailable.")
     expect(editor).to_contain_text("1 country selected")
@@ -1306,6 +1307,7 @@ def exercise(folder, scenario, chromium, package):
             if scenario == "audit":
                 check_settings_audit(page, settings)
             elif scenario == "rules":
+                check_saves(page, password)
                 check_rule_targets(page, settings)
             else:
                 check_journey(page, browser, url, password, public, settings)

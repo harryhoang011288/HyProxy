@@ -250,3 +250,67 @@ test('a conflicting change redraws the adopted settings without reporting a succ
   assert.deepEqual(seen, [['new', config.rules]]);
   assert.equal(saved.mock.callCount(), 0);
 });
+
+test('checking a lost editor response reads back the submitted version without another write', async t => {
+  const saved = t.mock.fn();
+  onSaved(saved);
+  const calls = [];
+  let candidate;
+  t.mock.method(globalThis, 'fetch', async (path, { method, body }) => {
+    calls.push(method);
+    if (method === 'PUT') {
+      candidate = Object.fromEntries(Object.entries(JSON.parse(body).config).reverse());
+      throw new Error('lost reply');
+    }
+    return Response.json({ version: 'next', config: candidate });
+  });
+  await save(config => config.log.enabled = true, remember(c => c.log), async (write, check) => {
+    await assert.rejects(write(), { status: 0 });
+    return check();
+  });
+  assert.deepEqual(calls, ['PUT', 'GET']);
+  assert.equal(state.version, 'next');
+  assert.equal(state.config.log.enabled, true);
+  assert.equal(saved.mock.callCount(), 1);
+});
+
+test('read-back cannot confirm the base, another edit, a follower or a superseded response', async t => {
+  onSaved(() => assert.fail('unexpected save'));
+  const original = structuredClone(state.config);
+  const edited = { ...original, log: { enabled: true } };
+  let reply = { version: 'base', config: edited };
+  t.mock.method(globalThis, 'fetch', async (_, { method }) => {
+    assert.equal(method, 'GET');
+    return Response.json(reply);
+  });
+  await assert.rejects(save(config => config.log.enabled = true, remember(c => c.log), async (_, check) => {
+    await assert.rejects(check(), /previous version/);
+    reply = { version: 'other', config: { ...edited, rules: [{ name: 'Other' }] } };
+    await assert.rejects(check(), /differs/);
+    reply = { version: 'next', config: edited };
+    state.live.sync.role = 'follower';
+    await assert.rejects(check(), /follower/);
+    state.live.sync.role = 'standalone';
+    const pending = check();
+    state.version = 'newer';
+    return pending;
+  }), /changed while checking/);
+  assert.equal(state.version, 'newer');
+  assert.deepEqual(state.config, original);
+});
+
+test('an abandoned editor ignores a late write response even within the same session', async t => {
+  onSaved(() => assert.fail('unexpected save'));
+  const reply = Promise.withResolvers();
+  const send = t.mock.method(globalThis, 'fetch', () => reply.promise);
+  await assert.rejects(save(config => config.rules.push({ name: 'Late' }), undefined, write => {
+    const attempt = new AbortController();
+    const pending = write(attempt.signal);
+    attempt.abort();
+    reply.resolve(Response.json({ version: 'late', config: { rules: [{ name: 'Late' }] } }));
+    return pending;
+  }), /closed/);
+  assert.equal(send.mock.callCount(), 1);
+  assert.equal(state.version, 'base');
+  assert.deepEqual(state.config.rules, []);
+});

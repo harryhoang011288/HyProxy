@@ -66,9 +66,9 @@ async function edit(button, originalName) {
       form.field('name', 'Group name', name),
       usedBy.length > 0 && h('p', { class: 'wrap' }, 'Changes apply to ', usedBy.join(', '), '. Renaming updates these selections.'),
       countryList(form, codes, { initial: countries, field: 'countries', title: 'Countries' }, selected => { countries = selected; }),
-    ], () => {
+    ], submit => {
       const updated = { name: name.value.trim(), countries };
-      return save(config => {
+      return submit(config => {
         config.countryGroups ??= [];
         if (group && group.name !== updated.name) {
           // Resolve references against the old names so a case-only rename is atomic too.

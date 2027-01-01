@@ -1,6 +1,6 @@
 import { drawWhenChanged, fill, h, icon } from './dom.js';
 import { lines, number, openEditor, select } from './form.js';
-import { remember, save, state } from './state.js';
+import { remember, state } from './state.js';
 import { siteWafStatus, wafDraft, wafEntries, wafModes, wafStatus } from './waf.js';
 import { advancedWaf } from './waf-advanced.js';
 import { wafProtection } from './waf-protection.js';
@@ -35,7 +35,7 @@ function editGlobal() {
   openEditor('Edit global WAF', form => {
     editor = policyFields(form, wafDraft(state.config.waf));
     return [h('p', { class: 'quiet-text' }, 'This policy applies to every site that inherits the global settings.'), editor.element];
-  }, () => save(config => { config.waf = editor.read(); }, isSame), () => '');
+  }, submit => submit(config => { config.waf = editor.read(); }, isSame), () => '');
 }
 
 export function siteWaf(form, policy, globalPolicy) {
