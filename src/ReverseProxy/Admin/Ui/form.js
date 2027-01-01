@@ -216,7 +216,7 @@ export function openEditor(title, build, onsave, prefix, { local = false } = {})
 }
 
 /** Asks before doing something that can't be undone. Resolves to true or false. */
-export function ask(title, text, action) {
+export function ask(title, text, action, cancel = 'Cancel') {
   return new Promise(resolve => {
     const dialog = h('dialog', {
       class: 'question', 'aria-label': title,
@@ -230,7 +230,7 @@ export function ask(title, text, action) {
         h('div', { class: 'content' }, typeof text === 'string' ? h('p', {}, text) : text),
         h('footer', {},
           h('button', { class: 'danger', value: 'yes' }, action),
-          h('button', { value: 'no', autofocus: true }, 'Cancel'))));
+          h('button', { value: 'no', autofocus: true }, cancel))));
     document.body.append(dialog);
     dialog.showModal();
   });

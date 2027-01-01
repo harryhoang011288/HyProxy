@@ -21,7 +21,18 @@ def check_editing(page, browser, url, password, settings):
     def saved():
         return json.loads(settings.read_text(encoding="utf-8"))["log"]["keepDays"]
 
+    endpoint = "**/api/live?*"
+    follower = False
+
+    def live(route):
+        response = route.fetch()
+        data = response.json()
+        if follower:
+            data["sync"]["role"] = "follower"
+        route.fulfill(response=response, json=data)
+
     original = saved()
+    discard = page.get_by_role("dialog", name="Discard unsaved changes?", exact=True)
     navigate("Settings")
     other = browser.new_page()
     try:
@@ -41,11 +52,35 @@ def check_editing(page, browser, url, password, settings):
         change(14)
         expect(retention(page)).to_have_value("14")
         retention(page).fill("21")
+        navigate("Sites")
+        expect(discard).to_be_visible()
         change(7)
+        # Refresh behind the modal. Staying must keep both the draft and the conflict.
+        expect(page.locator("#settings-section-log .section-conflict")).to_contain_text("Saved 7 · Draft 21")
+        discard.get_by_role("button", name="Stay").click()
+        expect(retention(page)).to_be_focused()
         expect(log(page)).to_contain_text("Saved 7 · Draft 21")
         expect(retention(page)).to_have_value("21")
         save = log(page).get_by_role("button", name="Save")
         expect(save).to_be_disabled()
+        # A hidden conflict on a follower is still unresolved. The old value (14)
+        # now differs from what is saved (7), even after a second live refresh.
+        retention(page).fill("14")
+        follower = True
+        page.route(endpoint, live)
+        try:
+            refresh()
+            expect(retention(page)).to_be_disabled()
+            with page.expect_response(endpoint):
+                refresh()
+            follower = False
+            refresh()
+            expect(retention(page)).to_be_enabled()
+            expect(retention(page)).to_have_value("14")
+            expect(save).to_be_disabled()
+        finally:
+            page.unroute(endpoint, live)
+        retention(page).fill("21")
         log(page).get_by_role("button", name="Keep my draft").click()
         expect(save).to_be_enabled()
         expect(retention(page)).to_have_value("21")
@@ -54,20 +89,15 @@ def check_editing(page, browser, url, password, settings):
         expect(log(page)).to_contain_text(f"Saved {original} · Draft 21")
         log(page).get_by_role("button", name="Use latest values").click()
         expect(retention(page)).to_have_value(str(original))
+        # The other tab saved successfully and can navigate without another decision.
+        other.bring_to_front()
+        other.get_by_role("navigation").get_by_role("link", name="Sites", exact=True).click()
+        expect(other.get_by_role("heading", name="Sites", exact=True)).to_be_focused()
     finally:
         other.close()
 
     # A follower can inspect shared details, check access and manage local accounts.
-    endpoint = "**/api/live?*"
     follower = True
-
-    def live(route):
-        response = route.fetch()
-        data = response.json()
-        if follower:
-            data["sync"]["role"] = "follower"
-        route.fulfill(response=response, json=data)
-
     navigate("Sites")
     page.get_by_role("button", name="Edit Intranet").click()
     editor = page.get_by_role("dialog")
@@ -105,7 +135,22 @@ def check_editing(page, browser, url, password, settings):
         expect(page.get_by_role("button", name="Import JSON")).to_have_count(0)
         expect(page.get_by_role("button", name="Export JSON")).to_be_enabled()
         expect(page.get_by_role("button", name="Change password")).to_be_enabled()
+
+        # A role change makes the draft read-only. Stay focuses its section instead of a disabled field.
+        follower = False
+        refresh()
+        expect(retention(page)).to_be_enabled()
+        retention(page).fill("24")
+        follower = True
+        refresh()
+        expect(retention(page)).to_be_disabled()
         navigate("Accounts")
+        discard.get_by_role("button", name="Stay").click()
+        expect(page.get_by_role("heading", name="Traffic log", exact=True)).to_be_focused()
+        expect(retention(page)).to_have_value("24")
+        expect(retention(page)).to_be_disabled()
+        navigate("Accounts")
+        discard.get_by_role("button", name="Discard", exact=True).click()
         page.get_by_role("button", name="Add account").click()
         expect(editor.get_by_role("button", name="Save")).to_be_enabled()
         page.keyboard.press("Escape")
