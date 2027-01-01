@@ -5,6 +5,25 @@ namespace ReverseProxy.Tests;
 public class RouteStatusAdminTests
 {
     [Fact]
+    public async Task A_stale_recovery_copy_warns_until_the_local_poll_repairs_it()
+    {
+        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig());
+        var server = proxy.Server;
+        var obstruction = Directory.CreateDirectory(server.Paths.LastGoodConfig + ".new");
+        proxy.Change(config => config with { Log = config.Log with { KeepDays = 14 } });
+
+        Notice? Warning() => Notices.Find(server, DateTimeOffset.UtcNow)
+            .SingleOrDefault(notice => notice.Text.Contains("recovery copy"));
+        var warning = Assert.IsType<Notice>(Warning());
+        Assert.Equal(("warning", "settings", "history"), (warning.Level, warning.Page, warning.Section));
+        Assert.Null(server.Store.FileError);
+
+        obstruction.Delete();
+        await Eventually.TrueAsync(() => Warning() is null);
+        Assert.Equal(server.Store.Export(), File.ReadAllBytes(server.Paths.LastGoodConfig));
+    }
+
+    [Fact]
     public async Task Route_notices_distinguish_a_short_update_from_a_stall_or_failure()
     {
         await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig());

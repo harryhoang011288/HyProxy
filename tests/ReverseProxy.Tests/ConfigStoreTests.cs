@@ -68,6 +68,112 @@ public sealed class ConfigStoreTests : IDisposable
     }
 
     [Fact]
+    public void A_failed_safety_copy_catches_up_to_the_latest_save_without_another_commit()
+    {
+        using (var store = Open())
+        {
+            var original = store.Export();
+            var blocked = Directory.CreateDirectory(_folder.Paths.LastGoodConfig + ".new");
+            var changes = new List<ConfigSnapshot>();
+            store.Changed += changes.Add;
+            var first = store.Save(WorkingSettings, store.Current.Version).Current;
+            Assert.True(store.RecoveryCopyPending);
+            store.LookForChanges(); // Extend the retry delay for the first version.
+            var latest = store.Save(first.Config with { Log = new() { KeepDays = 14 } }, first.Version).Current;
+            Assert.Equal(14, latest.Config.Log.KeepDays);
+            Assert.Null(store.FileError);
+            Assert.True(store.RecoveryCopyPending);
+            Assert.Equal(original, File.ReadAllBytes(_folder.Paths.LastGoodConfig));
+            var history = store.History();
+
+            blocked.Delete();
+            store.LookForChanges(); // A new commit resets the delay.
+            Assert.False(store.RecoveryCopyPending);
+            Assert.Equal(store.Export(), File.ReadAllBytes(_folder.Paths.LastGoodConfig));
+            Assert.Single(_events.Latest, item => item.Id == AppEvents.RecoveryCopyFailed.Id);
+            Assert.Single(_events.Latest, item => item.Id == AppEvents.RecoveryCopyRestored.Id);
+
+            // A healthy poll or identical save must not start another write.
+            Directory.CreateDirectory(_folder.Paths.LastGoodConfig + ".new");
+            store.LookForChanges();
+            Assert.Null(store.Save(latest.Config, latest.Version).Previous);
+            Assert.False(store.RecoveryCopyPending);
+            Assert.Same(latest, store.Current);
+            Assert.Equal(history, store.History());
+            Assert.Equal([first, latest], changes);
+        }
+
+        Edit("{broken");
+        using var restarted = Open();
+        Assert.NotNull(restarted.FileError);
+        Assert.Equal(14, restarted.Current.Config.Log.KeepDays);
+        Assert.Equal(WafMode.Block, restarted.Current.Config.Waf!.Mode);
+    }
+
+    [Fact]
+    public void A_failed_startup_copy_retries_with_bounded_backoff_and_never_copies_a_bad_edit()
+    {
+        File.WriteAllBytes(_folder.Paths.Config, ConfigJson.Write(WorkingSettings));
+        var blocked = Directory.CreateDirectory(_folder.Paths.LastGoodConfig + ".new");
+        using var store = Open();
+        Assert.True(store.RecoveryCopyPending);
+        Assert.Null(store.FileError);
+
+        // Retry after 1, 2, 4, 8 and 16 local polls. Further delays stay at 16 polls.
+        for (var i = 0; i < 31; i++) store.LookForChanges();
+        Assert.Equal(AppEvents.RecoveryCopyFailed.Id, Assert.Single(_events.Latest).Id);
+        blocked.Delete();
+        Edit("{broken");
+        for (var i = 0; i < 15; i++) store.LookForChanges();
+        Assert.True(store.RecoveryCopyPending);
+        Assert.False(File.Exists(_folder.Paths.LastGoodConfig));
+        store.LookForChanges();
+        Assert.False(store.RecoveryCopyPending);
+        Assert.Equal(store.Export(), File.ReadAllBytes(_folder.Paths.LastGoodConfig));
+        Assert.NotNull(store.FileError);
+        Assert.Equal("{broken", File.ReadAllText(_folder.Paths.Config));
+        Assert.Empty(store.History());
+    }
+
+    [Fact]
+    public void Publisher_and_follower_repair_their_own_safety_copies_without_another_shared_export()
+    {
+        using var shared = new TestFolder();
+        using var local = new TestFolder();
+        var log = NullLogger<ConfigStore>.Instance;
+        using var primary = new ConfigSync("publisher", shared.Path, log);
+        using var replica = new ConfigSync("follower", shared.Path, log);
+        Edit("""{"listen":{"httpPort":8050}}""");
+        File.WriteAllText(local.Paths.Config, """{"listen":{"httpPort":8060}}""");
+        using var publisher = new ConfigStore(_folder.Paths, log, primary);
+        using var follower = new ConfigStore(local.Paths, log, replica);
+        var sourceBlocked = Directory.CreateDirectory(_folder.Paths.LastGoodConfig + ".new");
+        var edgeBlocked = Directory.CreateDirectory(local.Paths.LastGoodConfig + ".new");
+        publisher.Save(publisher.Current.Config with { Sites = [Site] }, publisher.Current.Version);
+        primary.Check(publisher, CancellationToken.None);
+        replica.Check(follower, CancellationToken.None);
+        Assert.True(publisher.RecoveryCopyPending);
+        Assert.True(follower.RecoveryCopyPending);
+        Assert.Single(follower.Current.Config.Sites);
+        Assert.Equal(8050, publisher.Current.Config.Listen.HttpPort);
+        Assert.Equal(8060, follower.Current.Config.Listen.HttpPort);
+
+        File.Delete(Path.Combine(shared.Path, "hyproxy.settings.json"));
+        replica.Check(follower, CancellationToken.None);
+        Assert.NotNull(follower.SyncStatus.Problem);
+        sourceBlocked.Delete();
+        edgeBlocked.Delete();
+        publisher.LookForChanges();
+        follower.LookForChanges();
+        Assert.False(publisher.RecoveryCopyPending);
+        Assert.False(follower.RecoveryCopyPending);
+        Assert.Equal(publisher.Export(), File.ReadAllBytes(_folder.Paths.LastGoodConfig));
+        Assert.Equal(follower.Export(), File.ReadAllBytes(local.Paths.LastGoodConfig));
+        Assert.Single(publisher.History());
+        Assert.Single(follower.History());
+    }
+
+    [Fact]
     public void A_backup_directory_alone_distinguishes_an_existing_installation_from_a_first_start()
     {
         Directory.CreateDirectory(_folder.Paths.Backups);

@@ -6,6 +6,12 @@ namespace ReverseProxy.Config;
 /// <summary>File operations shared by the store, the installer and the password file.</summary>
 internal sealed class ConfigFile(AppPaths paths, ILogger log)
 {
+    // The local watcher and all writers share the store lock. Only the status is read outside it.
+    private volatile int _retryInterval;
+    private int _pollsRemaining;
+
+    public bool RecoveryCopyPending => _retryInterval != 0;
+
     public static bool HasRecoveryData(AppPaths paths) =>
         File.Exists(paths.LastGoodConfig) || Directory.Exists(paths.Backups);
 
@@ -22,15 +28,49 @@ internal sealed class ConfigFile(AppPaths paths, ILogger log)
         }
     }
 
-    public void RememberAsGood(ProxyConfig config)
+    public void RememberAsGood(ProxyConfig config) => WriteRecoveryCopy(config, retryAfterPolls: 1);
+
+    public void RetryRecoveryCopy(ProxyConfig current)
     {
+        if (RecoveryCopyPending && --_pollsRemaining == 0)
+        {
+            // Back off from one two-second poll to at most sixteen. Never queue a stale snapshot.
+            WriteRecoveryCopy(current, Math.Min(_retryInterval * 2, 16));
+        }
+    }
+
+    private void WriteRecoveryCopy(ProxyConfig config, int retryAfterPolls)
+    {
+        var wasPending = RecoveryCopyPending;
         try
         {
             WriteSafely(paths.LastGoodConfig, ConfigJson.Write(config));
+            _retryInterval = 0;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            log.LogWarning("The safety copy {File} could not be written: {Problem}", paths.LastGoodConfig, ex.Message);
+            _pollsRemaining = _retryInterval = retryAfterPolls;
+        }
+
+        if (wasPending == RecoveryCopyPending)
+        {
+            return;
+        }
+
+        try
+        {
+            if (RecoveryCopyPending)
+            {
+                log.LogWarning(AppEvents.RecoveryCopyFailed, "Could not update config.last-good.json. Check disk space and permissions. Retrying automatically.");
+            }
+            else
+            {
+                log.LogInformation(AppEvents.RecoveryCopyRestored, "The safety copy config.last-good.json is up to date again.");
+            }
+        }
+        catch (Exception)
+        {
+            // A logging provider failure must not interrupt the primary commit or stop retries.
         }
     }
 

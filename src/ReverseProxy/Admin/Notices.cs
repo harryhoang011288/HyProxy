@@ -59,6 +59,11 @@ internal static class Notices
             errors.Add(new Notice("error", $"config.json was changed, but can't be used, so the earlier settings stay in force. {fileError}", ""));
         }
 
+        if (server.Store.RecoveryCopyPending)
+        {
+            warnings.Add(new Notice("warning", "The local recovery copy may be missing or out of date. Check disk space and file permissions. HyProxy will retry automatically.", "settings") { Section = "history" });
+        }
+
         if (server.TrafficLog.Problem is { } logProblem)
         {
             errors.Add(new Notice("error", $"The traffic log can't be written: {logProblem}", "settings"));

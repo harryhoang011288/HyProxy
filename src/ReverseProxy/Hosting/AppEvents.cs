@@ -21,6 +21,8 @@ public static class AppEvents
     public static readonly EventId PublisherRecovered = new(123, nameof(PublisherRecovered));
     public static readonly EventId SyncFailed = new(124, nameof(SyncFailed));
     public static readonly EventId SyncRecovered = new(125, nameof(SyncRecovered));
+    public static readonly EventId RecoveryCopyFailed = new(126, nameof(RecoveryCopyFailed));
+    public static readonly EventId RecoveryCopyRestored = new(127, nameof(RecoveryCopyRestored));
     public static readonly EventId ServerDown = new(200, nameof(ServerDown));
     public static readonly EventId ServerUp = new(201, nameof(ServerUp));
     public static readonly EventId WindowsSignIn = new(210, nameof(WindowsSignIn));
