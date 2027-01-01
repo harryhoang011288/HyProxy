@@ -26,7 +26,7 @@ internal static class SettingsAudit
             before.Log.QueryStrings != after.Log.QueryStrings, before.Log.KeepDays != after.Log.KeepDays,
             before.Log.MaxTotalMegabytes != after.Log.MaxTotalMegabytes));
         Include("Allowed clients", ChangedPositions(before.AllowedClients, after.AllowedClients));
-        Include("Access rules", ChangedPositions(before.Rules, after.Rules));
+        Include("Access rules", RuleChanges.Positions(before.Rules, after.Rules).Count());
         Include("Sites", ChangedPositions(before.Sites, after.Sites));
         Include("Country changes", countries);
         Include("WAF changes", waf);

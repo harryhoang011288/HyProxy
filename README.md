@@ -556,7 +556,7 @@ The proxy writes important events to the Windows *Application* log under the sou
 | 112 | Another program uses the same port on one of the server's addresses |
 | 113 | The port sharing check failed. HyProxy warns once per outage on each wildcard endpoint. |
 | 114 | The port sharing check succeeded again. Check for shared addresses even after recovery. |
-| 120 | Settings changed. If a logging provider fails, HyProxy still notifies the listeners and updates routes. Check active ports and route status in *Settings* if the event is missing. |
+| 120 | Settings changed. The summary distinguishes added, changed and removed rules even when names repeat. *Order only* means the same entries moved. Rule order can affect access. If a logging provider fails, HyProxy still notifies the listeners and updates routes. Check active ports and route status in *Settings* if the event is missing. |
 | 121 | The settings file has a mistake; the last good settings stay in use |
 | 122, 123 | Publisher heartbeat unhealthy, fresh matching heartbeat restored |
 | 124, 125 | Settings synchronization failed, synchronization recovered |

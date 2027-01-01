@@ -74,7 +74,16 @@ internal sealed class ConfigPublisher(ILogger log)
     {
         var changes = new List<string>();
         Compare("site", before.Sites, after.Sites, site => site.Name);
-        Compare("rule", before.Rules, after.Rules, rule => rule.Name);
+        var beforeRules = changes.Count;
+        var rulesDiffer = false;
+        foreach (var (name, added, removed, edited) in RuleChanges.ByName(before.Rules, after.Rules))
+        {
+            rulesDiffer = true;
+            for (var i = 0; i < edited; i++) changes.Add($"rule \"{name}\" changed");
+            for (var i = 0; i < added; i++) changes.Add($"rule \"{name}\" added");
+            for (var i = 0; i < removed; i++) changes.Add($"rule \"{name}\" removed");
+        }
+        var ruleOrder = rulesDiffer && changes.Count == beforeRules;
         Compare("country group", before.CountryGroups, after.CountryGroups, group => group.Name);
         CompareEntries("trusted country groups", before.TrustedCountryGroups, after.TrustedCountryGroups);
         CompareEntries("allowed addresses", before.AllowedClients, after.AllowedClients);
@@ -100,6 +109,7 @@ internal sealed class ConfigPublisher(ILogger log)
             changes.Add("logging");
         }
 
+        if (ruleOrder && changes.Count > 0) changes.Add("rule order");
         return changes.Count > 0 ? string.Join(", ", changes) : "order only";
 
         void CompareEntries(string kind, IReadOnlyList<string> old, IReadOnlyList<string> now)
