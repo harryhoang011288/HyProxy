@@ -61,7 +61,7 @@ for module in sys.argv[1:]:
 from hyproxy_fixtures_v1.loopback import policy
 policy()
 """
-        modules = ['comparison', 'rollout', 'capacity', 'measurement', 'endurance', 'startup', 'regression', 'recovery']
+        modules = ['comparison', 'rollout', 'capacity', 'measurement', 'endurance', 'startup', 'workloads', 'regression', 'recovery']
         with TemporaryDirectory() as folder:
             candidate = shutil.copytree(Path(__file__).resolve().parent, Path(folder) / 'candidate')
             for order in (modules, modules[::-1]):

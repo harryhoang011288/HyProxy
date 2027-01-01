@@ -1,7 +1,7 @@
 """Shared arguments and timing for verified candidate measurements on loopback."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, nullcontext
 from http.client import HTTPConnection
 import os
 from pathlib import Path
@@ -30,7 +30,7 @@ def arguments(description, *, paired=False):
     return args
 
 
-def measure(app, proc, clients, run, on_finished=None):
+def measure(app, proc, clients, run, on_finished=None, *, public=True):
     """Start all connections together and measure until the final client finishes."""
     def begin():
         # Timestamp before releasing any client, after all sockets are connected.
@@ -42,8 +42,10 @@ def measure(app, proc, clients, run, on_finished=None):
     gate = threading.Barrier(clients + 1, action=begin, timeout=60)
 
     def worker(index):
-        with closing(HTTPConnection(LOOP, app.port, timeout=60)) as client:
-            client.connect()
+        # Admin-only trials must not open idle visitor connections.
+        with (closing(HTTPConnection(LOOP, app.port, timeout=60)) if public else nullcontext()) as client:
+            if public:
+                client.connect()
             gate.wait()
             samples = run(client, index)
         return samples, time.perf_counter()

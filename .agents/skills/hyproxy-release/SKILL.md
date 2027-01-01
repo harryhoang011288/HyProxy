@@ -54,6 +54,8 @@ For a [virtual service account pilot](../../../README.md#pilot-a-virtual-service
 
 Before deployment, run [candidate qualification](../../../tests/windows-candidate/README.md) with independent revision, signer, version and final signed package pins. Retain the signed ZIP, identity and measurement digests together. Include all five capacity trials, matched cold and warm 24-client bursts and the [endurance checks](../../../tests/windows-candidate/README.md#windows-endurance-checks) in the staging review. Separate packaged HTTP results from the HTTPS source fixture. Keep unsigned test evidence separate. Rehearse a return to the previous identity with `-Previous` and `-Staging` before the installed recovery drill. A shared numeric version cannot identify either build.
 
+Keep [workload comparisons](../../../tests/windows-candidate/README.md#comparing-individual-workloads) separate from qualification gates. Verify both binary digests and repeat identical builds before proposing timing limits. Retain the first failed result and every rerun alongside the mixed workload and package evidence.
+
 ## Deliver only the requested changes
 
 - For a PR, compare against the remote base and include only the requested files. Check for an existing PR on the branch before creating one. Summarize changes, test outcomes and untested integrations.
