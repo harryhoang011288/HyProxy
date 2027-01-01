@@ -285,7 +285,7 @@ Settings from the earlier preview retain an active trusted list. If the earlier 
 
 **Rules** block or allow requests by client, site, path or server after the address and country checks. They are checked from top to bottom, and the first match decides. Requests that match no rule are allowed. If changing a rule’s *On* setting fails, the dashboard returns to the last confirmed state and checks for a saved change when the response is uncertain. Enter one rule path per line. Commas and semicolons belong to the path. Import and restore previews quote each rule entry so you can distinguish a single path containing a comma from two separate entries.
 
-When editing shared servers, review the listed changes to rule coverage before saving. A rule can still cover one site while losing another that moved to a new server. Cancel and adjust your rules first if the proposed coverage is wrong. If another administrator changes the same settings, reopen the editor to review the latest values.
+When editing shared servers, review the listed changes to rule coverage before saving. A server rule restricted to one site does not apply to other sites sharing that server. Leaving the site list empty applies it across sites. Access previews and live requests use the same order and server restrictions. A rule can still cover one site while losing another that moved to a new server. Cancel and adjust your rules first if the proposed coverage is wrong. If another administrator changes the same settings, reopen the editor to review the latest values.
 
 ## Web application firewall
 
