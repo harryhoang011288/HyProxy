@@ -48,6 +48,9 @@ try {
         if ($check.FilesVerified -ne 6 -or $check.ExecutableSha256 -ne $package.ExecutableSha256) {
             throw 'Extracted test package does not match the rehearsed build.'
         }
+        # Exercise the resources served by the extracted executable, including its MIME types.
+        & python -B tests/ui/smoke.py --scenario assets --package (Join-Path $folder 'ReverseProxy.exe') | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw 'Packaged dashboard verification failed.' }
         try {
             & ./scripts/verify-package.ps1 @inputs -Promotion -ExpectedSignerSha256 ('0' * 64) | Out-Null
             throw 'Promotion accepted the unsigned test package.'

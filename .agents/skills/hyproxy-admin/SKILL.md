@@ -38,6 +38,6 @@ Monitor the Settings page for independent sync and heartbeat errors. Exercise th
 
 ## Test the interaction
 
-Use `AdminPageTests`, `AccountTests` or `AdminSessionTests` for API and authorization changes. Use `tests/ui/site-edit.test.mjs` for edits, activity and races. On Windows, run the `$hyproxy-test` Browser suite to rebuild the embedded Release UI and exercise `tests/ui/smoke.py` in Edge. Extend the changed flow and verify persistence after reload.
+Use `AdminPageTests`, `AccountTests` or `AdminSessionTests` for API and authorization changes. Use `tests/ui/site-edit.test.mjs` for edits, activity and races. On Windows, run the `$hyproxy-test` Browser suite to rebuild the embedded Release UI and exercise `tests/ui/smoke.py` in Edge. Extend the changed flow and verify persistence after reload. Keep save and export audit counts in the [isolated scenario](../../../tests/ui/audit_check.py). Use the [asset check](../../../tests/ui/assets_check.py) for published resource paths, content and MIME types.
 
 For navigation or charts, extend `check_dashboard`. Check keyboard period changes, accessible chart labels, pause and resume, and the Pages menu at 390 px in dark mode. Verify no horizontal overflow, menu collapse after navigation and the correct active page on return to desktop.

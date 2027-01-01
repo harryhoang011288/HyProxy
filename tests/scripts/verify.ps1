@@ -53,7 +53,7 @@ Push-Location -LiteralPath $root
 try {
     if ($Suite -in 'All', 'DotNet', 'LinuxTimeout') { Test-HyProxyDotNet }
     if ($Suite -in 'All', 'JavaScript') {
-        $cases = @(Get-ChildItem -LiteralPath tests/ui -Filter '*.test.mjs' -File)
+        $cases = @(Get-ChildItem -LiteralPath tests/ui -Filter '*.test.mjs' -File -Recurse | Sort-Object FullName)
         if (!$cases.Count) { throw 'No JavaScript tests found.' }
         Invoke-HyProxyCheck node (@('--test') + $cases.FullName)
     }
