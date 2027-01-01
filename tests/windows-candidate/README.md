@@ -2,6 +2,12 @@
 
 Run this check on a disposable Windows x64 machine in a private session with no HyProxy synchronization settings. Use a clean, trusted checkout of the exact revision. Install PowerShell 7.2+, Git, the stable .NET 10.0.4xx SDK from [global.json](../../global.json), Python 3.12 and psutil 7.2.2. Keep TEMP, source, package and output on private fixed drives. No service installation is required.
 
+## Versioned fixtures
+
+The [version 1 package](hyproxy_fixtures_v1/) contains the current loopback runner, cases, comparison inputs and private Windows staging helpers. It starts with the policy, workloads and timing conventions used at `bb73f47`. Candidate scripts import the package directly and run without the historical pilot directory. The pilot remains independently runnable from a sparse checkout.
+
+Run `python -B -m unittest discover -s tests/windows-candidate -p 'test_*.py'` from the repository root. The tests check import isolation and pin the workload inputs. For a change to those inputs, create a new fixture version and measure both binaries with the same version. Keep the recorded source revision with the results. Review fixes to shared behavior such as package staging for both harnesses.
+
 ## Signed candidate
 
 Obtain the full revision, numeric CLI version, Windows product version, final signed archive and executable SHA-256 values, and signing certificate DER SHA-256 from an independent release record. Follow [signing](../../docs/signing.md) first. Keep the signed ZIP and its matching evidence together in the approved release store. Signing changes the digests, so always rerun against the final bytes.
@@ -120,7 +126,7 @@ The two packages must have different executable hashes. Both undergo the same ve
 
 The candidate run creates two additional synthetic reports. Compare them on the same host with the same executable, workload and logging settings.
 
-- `comparison.json` compares Off, basic checks, advanced Detect and advanced Block with CSV logging enabled. Basic restricts methods to GET and POST, URLs to 8 KiB, headers to 32 KiB and bodies to 1 MiB. The two advanced modes add CRS, a 64 KiB inspection budget and the [pilot rules](../windows-pilot/pilot-site.json) with threshold 5. Compare normal and peak traffic, uploads and deliberate marker requests separately. All four sites share a process, so the working set includes earlier workloads. Look at successful throughput and tail latency alongside counts for each outcome. A fast denial can improve aggregate latency while fewer requests succeed. Use the separate cold and reload results from `capacity.json` when planning startup and maintenance.
+- `comparison.json` compares Off, basic checks, advanced Detect and advanced Block with CSV logging enabled. Basic restricts methods to GET and POST, URLs to 8 KiB, headers to 32 KiB and bodies to 1 MiB. The two advanced modes add CRS, a 64 KiB inspection budget and the [version 1 rules](hyproxy_fixtures_v1/pilot-site.json) with threshold 5. Compare normal and peak traffic, uploads and deliberate marker requests separately. All four sites share a process, so the working set includes earlier workloads. Look at successful throughput and tail latency alongside counts for each outcome. A fast denial can improve aggregate latency while fewer requests succeed. Use the separate cold and reload results from `capacity.json` when planning startup and maintenance.
 - `rollout.json` tracks a trial site and an unchanged control through inherited Detect, a site-specific Detect policy, simulated Block and restoration of inheritance. The fixture changes only the trial site's advanced inspection budget from 64 KiB to 96 KiB before trying Block. That choice tests synthetic upload sizes. It provides no recommendation for a live site. Each sample has 38 legitimate requests, including four multipart uploads. The fixture also verifies below-threshold and would-block decisions, basic checks, format errors and over-budget uploads. Keep the original checks and review the memory cost of buffering before raising a limit.
 
 ### Collect site evidence

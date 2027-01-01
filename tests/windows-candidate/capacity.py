@@ -8,8 +8,8 @@ import time
 import psutil
 
 from measurement import arguments, measure
-from loopback import LOOP, Pilot, as_json, headers, require
-from performance import BODY, quantile, rss
+from hyproxy_fixtures_v1.loopback import LOOP, Pilot, as_json, headers, require
+from hyproxy_fixtures_v1.performance import BODY, quantile, rss
 
 SITE = 'Capacity'
 LIMIT = 65536

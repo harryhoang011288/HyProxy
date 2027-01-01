@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 import measurement
 import startup
-from loopback import Pilot
+from hyproxy_fixtures_v1.loopback import Pilot
 
 
 def trial(ready=2):
@@ -66,8 +66,8 @@ class StartupTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(RuntimeError):
                 startup.metrics(bad, trial(), '1.1.0')
 
-    @patch('loopback.time.sleep')
-    @patch('loopback.time.perf_counter', return_value=11.25)
+    @patch('hyproxy_fixtures_v1.loopback.time.sleep')
+    @patch('hyproxy_fixtures_v1.loopback.time.perf_counter', return_value=11.25)
     def test_launch_to_hello_excludes_sign_in_and_requires_the_expected_version(self, clock, sleep):
         pilot = Mock(spec=Pilot, measure_startup=True, launched_at=10, expected_version='1.1.0')
         pilot.proc = Mock()
@@ -87,7 +87,7 @@ class StartupTests(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             Pilot.wait_ready(pilot)
 
-    @patch('loopback.HTTPConnection')
+    @patch('hyproxy_fixtures_v1.loopback.HTTPConnection')
     def test_only_the_timed_hello_uses_a_bounded_connect_and_normal_reply_timeout(self, connection):
         client = connection.return_value
         client.getresponse.return_value.status = 200

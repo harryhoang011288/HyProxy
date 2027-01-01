@@ -6,13 +6,11 @@ from http.client import HTTPConnection
 import os
 from pathlib import Path
 import re
-import sys
 import threading
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'windows-pilot'))
-from loopback import LOOP, require
-from performance import cpu, rss
+from hyproxy_fixtures_v1.loopback import LOOP, require
+from hyproxy_fixtures_v1.performance import cpu, rss
 
 
 def arguments(description, *, paired=False):

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from capacity import LIMIT
 from endurance import matched_bursts
 from measurement import arguments
-from loopback import as_json, require
+from hyproxy_fixtures_v1.loopback import as_json, require
 from recovery import digest
 
 SIDES = ('baseline', 'candidate')

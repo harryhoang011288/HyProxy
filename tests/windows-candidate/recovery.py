@@ -11,13 +11,11 @@ import secrets
 import shutil
 import socket
 import subprocess
-import sys
 import tempfile
 import threading
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'windows-pilot'))
-from loopback import LOOP, Origin, Pilot, as_json, require
+from hyproxy_fixtures_v1.loopback import LOOP, Origin, Pilot, as_json, require
 
 
 def digest(path):

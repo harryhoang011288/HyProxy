@@ -9,7 +9,7 @@ import re
 import sys
 
 import startup
-from loopback import require
+from hyproxy_fixtures_v1.loopback import require
 
 # Increase in percent and in the metric's own units. Require both in the same pair.
 BUDGETS = {

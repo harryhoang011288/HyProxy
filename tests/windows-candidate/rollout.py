@@ -7,8 +7,8 @@ import re
 import time
 
 from measurement import arguments
-from cases import cases, controls
-from loopback import LOOP, Pilot, as_json, headers, policy, require
+from hyproxy_fixtures_v1.cases import cases, controls
+from hyproxy_fixtures_v1.loopback import LOOP, Pilot, as_json, headers, policy, require
 
 SITES = ('Trial', 'Control')
 BASE, TUNED = 65536, 98304
