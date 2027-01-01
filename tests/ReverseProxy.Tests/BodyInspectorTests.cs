@@ -127,12 +127,13 @@ public sealed class BodyInspectorTests
 
     private const int Budget = 64 * 1024;
     private const int Fragment = 14 * 1024;
+    private const int SmallFragment = 4 * 1024;
 
     // Four reads fill 56 KiB. Unbounded MemoryStream growth would reserve 112 KiB on the next write.
-    private sealed class FragmentedBody(byte[] bytes) : MemoryStream(bytes)
+    private sealed class FragmentedBody(byte[] bytes, int fragment = Fragment) : MemoryStream(bytes)
     {
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
-            base.ReadAsync(buffer[..Math.Min(buffer.Length, Fragment)], cancellationToken);
+            base.ReadAsync(buffer[..Math.Min(buffer.Length, fragment)], cancellationToken);
     }
 
     private static async Task<(BodyInspection Block, BodyInspection Detect)> InspectFragmentsAsync(byte[] bytes, int? declared)
@@ -163,6 +164,9 @@ public sealed class BodyInspectorTests
     }
 
     [Theory]
+    [InlineData(16 * 1024 - 1, true)]
+    [InlineData(16 * 1024, false)]
+    [InlineData(16 * 1024 + 1, true)]
     [InlineData(Budget, false)]
     [InlineData(Budget, true)]
     [InlineData(Budget - 37, false)]
@@ -178,6 +182,8 @@ public sealed class BodyInspectorTests
     }
 
     [Theory]
+    [InlineData(Fragment + 1, Fragment + 2)]
+    [InlineData(Fragment + 2, Fragment + 1)]
     [InlineData(Budget - 1, Budget)]
     [InlineData(Budget, Budget - 1)]
     [InlineData(Budget + 1, Budget)]
@@ -190,6 +196,55 @@ public sealed class BodyInspectorTests
         Assert.Equal(length > Budget ? limit : new WafMatch("incompleteBody", 400), detect.Failure);
         Assert.Empty(block.Fields);
         Assert.Empty(detect.Fields);
+    }
+
+    [Theory]
+    [InlineData(2 * SmallFragment + 3)]
+    [InlineData(Budget)]
+    public async Task Fragmented_multipart_replays_survive_a_second_inspection_before_forwarding(int length)
+    {
+        var prefix = "--part\r\nContent-Disposition: form-data; name=\"item\"; filename=\"example.txt\"\r\n\r\n"u8.ToArray();
+        var suffix = "\r\n--part--\r\n"u8.ToArray();
+        var pending = new List<(HttpRequest Request, ByteCounter Counter, byte[] Bytes)>();
+        foreach (var known in new[] { true, false })
+        {
+            var bytes = new byte[length];
+            prefix.CopyTo(bytes, 0);
+            for (var i = prefix.Length; i < length - suffix.Length; i++) bytes[i] = (byte)((i + pending.Count) % 251);
+            suffix.CopyTo(bytes, length - suffix.Length);
+            var context = Request("multipart/form-data; boundary=part", new FragmentedBody(bytes, SmallFragment), known ? length : null);
+            var counter = ByteCounter.Attach(context);
+            var result = await BodyInspector.ReadAsync(context, Budget, 0, 10);
+            Assert.Null(result.Failure);
+            Assert.Equal(new KeyValuePair<string, string>("item", "example.txt"), Assert.Single(result.Fields));
+            Assert.Equal(known ? (long?)length : null, context.Request.ContentLength);
+            Assert.Equal(length, counter.Received);
+            pending.Add((context.Request, counter, bytes));
+        }
+
+        // Returning a shared buffer at the end of inspection could corrupt the first replay.
+        foreach (var (request, counter, bytes) in pending)
+        {
+            using var forwarded = new MemoryStream();
+            await request.Body.CopyToAsync(forwarded, Token);
+            Assert.Equal(bytes, forwarded.ToArray());
+            Assert.Equal(length, counter.Received);
+        }
+    }
+
+    [Theory]
+    [InlineData(2 * SmallFragment + 3, 0, "inspectionLimit")]
+    [InlineData(Budget, 2 * SmallFragment + 3, "bodySize")]
+    [InlineData(Budget, 16 * 1024, "bodySize")]
+    public async Task Fragmented_preflight_stops_at_the_first_excess_byte(int budget, int maxBody, string rule)
+    {
+        var context = Request("text/plain", new FragmentedBody(new byte[Budget], SmallFragment), null);
+        var counter = ByteCounter.Attach(context);
+        var original = context.Request.Body;
+        var result = await BodyInspector.ReadAsync(context, budget, maxBody, 10);
+        Assert.Equal(new WafMatch(rule, 413), result.Failure);
+        Assert.Equal((maxBody == 0 ? budget : maxBody) + 1, counter.Received);
+        Assert.Same(original, context.Request.Body);
     }
 
     [Theory]
@@ -285,6 +340,75 @@ public sealed class BodyInspectorTests
             Assert.Equal("inspectionLimit", result.Failure?.Rule);
             Assert.Empty(result.Fields);
         }
+    }
+
+    private sealed class PausedBody(byte[] bytes) : MemoryStream(bytes)
+    {
+        public TaskCompletionSource Waiting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Position < SmallFragment)
+            {
+                return await base.ReadAsync(buffer[..Math.Min(buffer.Length, SmallFragment - (int)Position)], cancellationToken);
+            }
+
+            Waiting.TrySetResult();
+            await Resume.Task.WaitAsync(cancellationToken);
+            return await base.ReadAsync(buffer, cancellationToken);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Cancellation_during_a_pending_read_keeps_partial_bytes_out_of_replay(bool known)
+    {
+        using var aborted = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        using var source = new PausedBody(new byte[Budget]);
+        var context = Request("text/plain", source, known ? Budget : null);
+        context.RequestAborted = aborted.Token;
+        var counter = ByteCounter.Attach(context);
+        var original = context.Request.Body;
+        var inspection = BodyInspector.ReadAsync(context, Budget, 0, 10).AsTask();
+        await source.Waiting.Task.WaitAsync(TimeSpan.FromSeconds(5), Token);
+        aborted.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => inspection.WaitAsync(TimeSpan.FromSeconds(5), Token));
+        Assert.Same(original, context.Request.Body);
+        Assert.True(source.CanRead);
+        Assert.Equal(SmallFragment, counter.Received);
+    }
+
+    [Fact]
+    public async Task A_late_detection_read_finishes_after_the_backend_reply_and_capture_cleanup()
+    {
+        var bytes = Encoding.UTF8.GetBytes(new string('a', SmallFragment) + "tail");
+        using var source = new PausedBody(bytes);
+        var context = Request("text/plain", source, null);
+        var counter = ByteCounter.Attach(context);
+        var original = context.Request.Body;
+        var forwarded = new byte[bytes.Length];
+        Task<int> pending;
+        try
+        {
+            using var capture = BodyInspector.StartDetection(context, Budget, 0);
+            await context.Request.Body.ReadExactlyAsync(forwarded.AsMemory(0, SmallFragment), Token);
+            pending = context.Request.Body.ReadAsync(forwarded.AsMemory(SmallFragment), Token).AsTask();
+            await source.Waiting.Task.WaitAsync(TimeSpan.FromSeconds(5), Token);
+            var result = await capture.CompleteAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5), Token);
+            Assert.Equal("incompleteBody", result.Failure?.Rule);
+            Assert.Equal(SmallFragment, counter.Received);
+        }
+        finally
+        {
+            source.Resume.TrySetResult();
+        }
+
+        Assert.Same(original, context.Request.Body);
+        Assert.Equal(bytes.Length - SmallFragment, await pending.WaitAsync(TimeSpan.FromSeconds(5), Token));
+        Assert.Equal(bytes, forwarded);
+        Assert.Equal(bytes.Length, counter.Received);
     }
 
     [Fact]
