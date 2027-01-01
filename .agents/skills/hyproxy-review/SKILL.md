@@ -24,7 +24,7 @@ Pick the relevant checks and follow a change from its input to a visible outcome
 - **Concurrent edits** — Delay a live poll while an HTTP 409 refresh removes a site. Reopen a remaining row and check its identity. Change the file while import preview is pending. Confirm the earlier comparison cannot be applied.
 - **Operations** — Follow stop and failure paths in `Hosting/ProxyServer.cs`, `Traffic/TrafficLog.cs` and any affected watcher. Check the pending work, cancellation deadline and error reporting. Inject a provider that throws on the relevant event. Verify same-port rollback and a later move in `PortListenerTests`, queued rows written once after recovery or accounted for at shutdown in `TrafficLogTests`, and port release in `ServiceLifecycleTests`. Check the dashboard state even when the event is missing. Compare packaged paths against both installation and removal scripts.
 
-For workflow changes, compare the affected project skills, prompts and helper commands with `AGENTS.md`, current source, operator documentation, tests and CI. Run `python tests/skills/validate.py` from the repository root for skill changes. Check the behavior and platform assumptions of documented commands separately.
+For workflow changes, compare the affected project skills, prompts and helper commands with `AGENTS.md`, current source, operator documentation, tests and CI. Run the [skill link, validator and wrapper checks](../../../README.md#project-skills) from the repository root for skill changes. Check the behavior and platform assumptions of documented commands separately.
 
 ## Report actionable findings
 

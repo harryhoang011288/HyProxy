@@ -63,6 +63,7 @@ try {
     if ($Suite -in 'All', 'PowerShell', 'Installer') {
         $shell = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File')
         Invoke-HyProxyCheck pwsh ($shell + 'tests/scripts/dotnet-results.tests.ps1')
+        Invoke-HyProxyCheck pwsh ($shell + 'tests/scripts/skill-wrappers.tests.ps1')
         Invoke-HyProxyCheck pwsh ($shell + 'tests/scripts/verify-bundle.tests.ps1')
         $engine = if ($IsWindows) { 'powershell.exe' } else { 'pwsh' }
         foreach ($test in 'verify-package', 'candidate-identity', 'permissions', 'install', 'check-iis-access', 'check-sync-access',

@@ -1,6 +1,7 @@
 """Check repository skill discovery and links without a local Codex installation."""
 import re
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import yaml
 
@@ -13,6 +14,52 @@ def check_references(path, source, known):
     unknown = set(SKILL_REFERENCE.findall(source)) - known
     if unknown:
         raise ValueError(f"Unknown skill references in {path}: {sorted(unknown)}")
+
+
+def prose(source):
+    """Skip fenced code blocks, especially PowerShell comments starting with #."""
+    fence = None
+    for line in source.splitlines():
+        if fence:
+            if re.fullmatch(r" {0,3}" + fence + r"+\s*", line):
+                fence = None
+        elif match := re.match(r" {0,3}(`{3,}|~{3,})", line):
+            fence = match.group(1)
+        else:
+            yield line
+
+
+def heading_ids(source):
+    """GitHub-style fragments for the ATX headings used in this repository."""
+    ids = set()
+    for line in prose(source):
+        if match := re.match(r" {0,3}#{1,6}\s+(.+)", line):
+            title = re.sub(r"\[([^]]+)\]\([^)]+\)", r"\1", match.group(1))
+            title = re.sub(r"\s+#+\s*$", "", title)
+            base = re.sub(r"[^\w -]", "", title.strip().lower()).replace(" ", "-")
+            slug = base
+            i = 0
+            while slug in ids:
+                i += 1
+                slug = f"{base}-{i}"
+            ids.add(slug)
+    return ids
+
+
+def check_links(path, source):
+    headings = {}
+    for target in re.findall(r"\]\(([^)]+)\)", "\n".join(prose(source))):
+        link = urlsplit(target)
+        if link.scheme or link.netloc:
+            continue
+        dest = path.parent / unquote(link.path) if link.path else path
+        if not dest.exists():
+            raise ValueError(f"Missing link target in {path} -> {target}")
+        if link.fragment and dest.suffix.lower() == ".md":
+            if dest not in headings:
+                headings[dest] = heading_ids(dest.read_text(encoding="utf-8"))
+            if unquote(link.fragment) not in headings[dest]:
+                raise ValueError(f"Missing heading in {path} -> {target}")
 
 
 def validate(folder, known):
@@ -36,9 +83,7 @@ def validate(folder, known):
     if f"${folder.name}" not in interface["default_prompt"].split():
         raise ValueError(f"Default prompt must invoke {folder.name}")
 
-    for target in re.findall(r"\]\(([^)#]+)(?:#[^)]*)?\)", source):
-        if "://" not in target and not (folder / target).exists():
-            raise ValueError(f"Missing link target in {path} -> {target}")
+    check_links(path, source)
     print(f"Validated {folder.name}")
 
 
@@ -48,7 +93,10 @@ if __name__ == "__main__":
     actual = {folder.name for folder in SKILLS.iterdir() if folder.is_dir() and folder.name.startswith("hyproxy-")}
     if not actual or actual != listed:
         raise ValueError(f"Skills and AGENTS.md disagree on {sorted(actual ^ listed)}")
-    readme = ROOT / "README.md"
-    check_references(readme, readme.read_text(encoding="utf-8"), actual)
+    for doc in ("AGENTS.md", "README.md", "docs/architecture.md"):
+        path = ROOT / doc
+        source = path.read_text(encoding="utf-8")
+        check_references(path, source, actual)
+        check_links(path, source)
     for skill in sorted(actual):
         validate(SKILLS / skill, actual)
