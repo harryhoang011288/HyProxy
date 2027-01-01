@@ -30,6 +30,7 @@ For `-Suite DotNet`, select classes from `tests/ReverseProxy.Tests`. Omit `-Filt
 | Traffic privacy and denial reporting | `ForwardingTests`, `TrafficLogTests`, `TrafficCountryTests` |
 | Accounts and session expiry | `AdminSessionTests`, `AccountTests` |
 | Dashboard edits, polling and navigation | `-Suite JavaScript` for logic and races, `-Suite Browser` for Edge interactions |
+| Access rule lists | After a Release build, run `python -B tests/ui/smoke.py --scenario rules`. The [rule checks](../../../tests/ui/rule_check.py) count one full conflict snapshot per editable redraw and zero on unchanged polls, empty lists and followers. Check keyboard focus with duplicate rules and a conflicting reorder. For performance changes, compare retained JavaScript heap after garbage collection at 100, 500 and 1,000 rows in the same browser and viewport. Verify row counts and retained memory before setting a timing budget. |
 | Package verification, installation, ACLs, IIS rules or sync share permissions | `-Suite Installer` on Windows or Linux using synthetic packages and mocked host policies |
 | Certificate selection, enrollment, rollback or historical CSV permissions | `-Suite Installer` includes the mock PKI, recovery and ACL tests |
 | Staging access evidence and certificate changes | `CommandLineTests`, `SharedHttpsTests` and the optional IIS Express check in the README |

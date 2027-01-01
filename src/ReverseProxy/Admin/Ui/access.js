@@ -12,6 +12,7 @@ export function open(page) {
   const allowed = h('div', { class: 'table' });
   const refused = h('div');
   const rules = h('ol', { class: 'rules' });
+  const moved = h('span', { role: 'status', 'aria-atomic': 'true' });
   const addAddress = addressForm();
   const addRule = h('button', { type: 'button', onclick: () => edit() }, 'Add rule');
   const advanced = h('button', { type: 'button', onclick: () => loadCountries(advanced) }, 'Trusted countries');
@@ -27,7 +28,7 @@ export function open(page) {
     groups.element, refused,
     h('section', {},
       h('header', {}, h('h2', {}, 'Rules'), addRule),
-      h('p', { class: 'quiet-text' }, 'After the address and country checks, the first matching rule decides. Rules can match a client, site, path or server. Requests that match no rule are allowed.'),
+      h('p', { class: 'quiet-text' }, 'After the address and country checks, the first matching rule decides. Rules can match a client, site, path or server. Requests that match no rule are allowed. ', moved),
       rules),
     preview.element);
 
@@ -61,9 +62,31 @@ export function open(page) {
         h('td', {}, formatTime(new Date(client.last))),
         !follower && h('td', { class: 'number' }, h('button', { type: 'button', 'aria-label': `Allow ${client.address}`, onclick: event => allow(client.address, event.target) }, 'Allow'))))))))));
 
-  const drawRules = drawWhenChanged(([items, follower]) => fill(rules, items.length === 0
-    ? h('li', { class: 'empty' }, 'No rules yet.')
-    : items.map((rule, index) => describe(rule, index, items.length, update, follower))));
+  const drawRules = drawWhenChanged(([items, follower]) => {
+    moved.textContent = '';
+    if (items.length === 0) return fill(rules, h('li', { class: 'empty' }, 'No rules yet.'));
+    // All row actions refer to this exact order. Keep one snapshot for the list.
+    const isSame = follower ? null : remember(config => config.rules);
+    fill(rules, items.map((rule, index) => describe(rule, index, items.length, update, isSame, move)));
+  });
+
+  async function move(button, from, to, isSame) {
+    if (button.hasAttribute('aria-disabled')) return;
+    button.setAttribute('aria-disabled', 'true'); // Keep keyboard focus while waiting.
+    moved.textContent = '';
+    const saved = await saveOrSay(config => config.rules.splice(to, 0, ...config.rules.splice(from, 1)), isSame);
+    button.removeAttribute('aria-disabled');
+    if (!saved || !rules.isConnected || state.live.sync.role === 'follower') return;
+
+    // Names can repeat. Use the committed position, even for two identical rules.
+    const row = rules.children[to];
+    if (document.activeElement === button || document.activeElement === document.body) {
+      const direction = to > from ? 'down' : 'up';
+      const again = row.querySelector(`button:enabled:has(.${direction})`);
+      (again ?? row.querySelector('input')).focus();
+    }
+    moved.textContent = `Moved ${state.config.rules[to].name} to position ${to + 1} of ${state.config.rules.length}.`;
+  }
 
   function update() {
     const follower = state.live.sync.role === 'follower';
@@ -145,18 +168,18 @@ async function removeAddress(address) {
 async function saveOrSay(change, isSame) {
   try {
     await save(change, isSame);
+    return true;
   } catch (error) {
     toast(error.problems?.[0]?.message ?? error.message);
   }
 }
 
-function describe(rule, index, total, update, follower) {
-  const isSame = remember(config => config.rules);
+function describe(rule, index, total, update, isSame, move) {
+  const position = `position ${index + 1} of ${total}`;
   const openRule = () => {
-    if (!isSame()) return toast('Rules changed. Reopen the rule from the current list.');
+    if (isSame && !isSame()) return toast('Rules changed. Reopen the rule from the current list.');
     edit(index);
   };
-  const move = to => saveOrSay(config => config.rules.splice(to, 0, ...config.rules.splice(index, 1)), isSame);
   async function toggle({ target }) {
     const session = sessionSignal();
     const enabled = target.checked;
@@ -188,13 +211,15 @@ function describe(rule, index, total, update, follower) {
     h('span', { class: 'position' }, `${index + 1}.`),
     h('span', { class: 'with-icon action' }, icon(rule.action === 'block' ? 'blocked' : 'ok'), rule.action === 'block' ? 'Block' : 'Allow'),
     h('div', { class: 'what' }, h('h3', {}, rule.name), h('div', { class: 'quiet-text' }, conditions.length === 0 ? 'Everything' : capital(conditions.join('; ')))),
-    follower ? h('div', { class: 'buttons' },
+    !isSame ? h('div', { class: 'buttons' },
       h('span', {}, rule.enabled ? 'On' : 'Off'),
       h('button', { type: 'button', 'aria-label': `View ${rule.name}`, onclick: openRule }, 'View'))
     : h('div', { class: 'buttons' },
-      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: rule.enabled, onchange: toggle }), 'On'),
-      iconButton('up', `Move ${rule.name} up`, () => move(index - 1), index === 0),
-      iconButton('down', `Move ${rule.name} down`, () => move(index + 1), index === total - 1),
+      h('label', { class: 'check' }, h('input', {
+        type: 'checkbox', 'aria-label': `On, ${rule.name}, ${position}`, checked: rule.enabled, onchange: toggle,
+      }), 'On'),
+      iconButton('up', `Move ${rule.name} up, ${position}`, event => move(event.currentTarget, index, index - 1, isSame), index === 0),
+      iconButton('down', `Move ${rule.name} down, ${position}`, event => move(event.currentTarget, index, index + 1, isSame), index === total - 1),
       h('button', { type: 'button', 'aria-label': `Edit ${rule.name}`, onclick: openRule }, 'Edit'),
       h('button', { type: 'button', class: 'quiet', 'aria-label': `Delete ${rule.name}`, onclick: () => remove(rule, index, isSame) }, 'Delete')));
 }

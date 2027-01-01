@@ -160,7 +160,7 @@ def check_rule_paths(page, settings):
 
 def check_rule_toggle(page, settings):
     rule = page.locator(".rules > li").filter(has=page.get_by_role("heading", name="Shared paths"))
-    on = rule.get_by_role("checkbox", name="On", exact=True)
+    on = rule.get_by_role("checkbox", name="On, Shared paths, position 2 of 2", exact=True)
     before = json.loads(settings.read_text(encoding="utf-8"))
 
     def disable():
@@ -1269,6 +1269,8 @@ def exercise(folder, scenario, chromium, package):
         config["sites"] = [{"name": name, "hosts": [f"site{i}.example"], "healthCheck": {"enabled": False},
                             "servers": [{"address": "http://127.0.0.1:1"}]} for i, name in enumerate(("K", "K", "Z"))]
         config["rules"] = [{"name": "Office only", "action": "block", "sites": ["K"]}]
+        config["rules"].extend({"name": "Repeated", "action": "block", "paths": [path]}
+                               for path in ("/one", "/two", "/two"))
     settings = folder / "config.json"
     settings.write_text(json.dumps(config), encoding="utf-8")
     process = subprocess.Popen([*command, *data], env=environment)
