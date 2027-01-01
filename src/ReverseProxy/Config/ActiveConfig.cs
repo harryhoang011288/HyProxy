@@ -6,10 +6,6 @@ using ReverseProxy.Proxying;
 using ReverseProxy.Traffic;
 using ReverseProxy.Waf;
 using Yarp.ReverseProxy.Configuration;
-using Yarp.ReverseProxy.Forwarder;
-using Yarp.ReverseProxy.Health;
-using Yarp.ReverseProxy.LoadBalancing;
-using Yarp.ReverseProxy.SessionAffinity;
 
 namespace ReverseProxy.Config;
 
@@ -46,10 +42,7 @@ internal sealed class CountrySelections
     }
 }
 
-/// <summary>
-/// A checked config, converted to what the proxy needs for each request.
-/// One site becomes one YARP cluster with the site's name, and one route per host name.
-/// </summary>
+/// <summary>A checked config, converted to what the proxy needs for each request.</summary>
 public sealed class ActiveConfig
 {
     private readonly Dictionary<string, SiteConfig> _sites;
@@ -59,7 +52,6 @@ public sealed class ActiveConfig
     private readonly Lazy<IReadOnlyList<string>> _countryWarnings;
     // A restored version has the same content hash but a different routing lifetime.
     internal string Revision { get; } = Guid.NewGuid().ToString("N");
-    private const string RevisionKey = "revision";
 
     public ActiveConfig(ProxyConfig config)
     {
@@ -71,8 +63,7 @@ public sealed class ActiveConfig
         _countryWarnings = new(() => FindCountryWarnings(config));
         Rules = new RuleSet(config.Rules);
         _sites = config.Sites.ToDictionary(site => site.Name, StringComparer.OrdinalIgnoreCase);
-        Routes = [.. config.Sites.SelectMany(site => site.Hosts.Select(host => ToRoute(site, host)))];
-        Clusters = [.. config.Sites.Select(ToCluster)];
+        (Routes, Clusters) = YarpRouteBuilder.Build(config.Sites, Revision);
     }
 
     internal RequestInspector? InspectorFor(SiteConfig site) => site.Waf is null ? _globalInspector : _siteInspectors[site.Name];
@@ -151,7 +142,7 @@ public sealed class ActiveConfig
     }
 
     // The route table and the store are published separately. Never combine an old route with new policies.
-    internal bool Owns(RouteConfig route) => route.Metadata?.GetValueOrDefault(RevisionKey) == Revision;
+    internal bool Owns(RouteConfig route) => YarpRouteBuilder.Owns(route, Revision);
 
     internal SiteConfig? SiteFor(string name, RequestPath path) =>
         FindSite(name) is { } site && new PathPattern(site.Path).Matches(path.Lenient) ? site : null;
@@ -207,79 +198,4 @@ public sealed class ActiveConfig
             : "";
         return new(true, $"{by}{which}. It goes to the site \"{site.Name}\".{firewall}", country);
     }
-
-    private RouteConfig ToRoute(SiteConfig site, string host) => new()
-    {
-        RouteId = $"{site.Name} {host}",
-        ClusterId = site.Name,
-        // The best host name wins before paths are compared. Without this, "*" with the
-        // path /api would beat app.example.com with the path /.
-        Order = new HostPattern(host).Order,
-        Match = new RouteMatch { Path = site.Path == "/" ? "/{**rest}" : site.Path + "/{**rest}" },
-        Metadata = new Dictionary<string, string> { [SiteHostPolicy.HostKey] = host, [RevisionKey] = Revision },
-        Transforms = site.StripPath ? [new Dictionary<string, string> { ["PathRemovePrefix"] = site.Path }] : null,
-    };
-
-    private static ClusterConfig ToCluster(SiteConfig site) => new()
-    {
-        ClusterId = site.Name,
-        Metadata = HealthProbe.Metadata(site),
-        LoadBalancingPolicy = site.LoadBalancing switch
-        {
-            LoadBalancing.LeastBusy => LoadBalancingPolicies.LeastRequests,
-            LoadBalancing.FirstAvailable => FirstAvailablePolicy.PolicyName,
-            _ => LoadBalancingPolicies.RoundRobin,
-        },
-        SessionAffinity = !site.StickySessions ? null : new SessionAffinityConfig
-        {
-            Enabled = true,
-            Policy = SessionAffinityConstants.Policies.HashCookie,
-            FailurePolicy = SessionAffinityConstants.FailurePolicies.Redistribute,
-            AffinityKeyName = CookieName(site.Name),
-        },
-        HealthCheck = new HealthCheckConfig
-        {
-            // If every server looks down, try them anyway: a wrong check page must not take a working site offline.
-            AvailableDestinationsPolicy = HealthCheckConstants.AvailableDestinations.HealthyOrPanic,
-            Active = new ActiveHealthCheckConfig
-            {
-                Enabled = site.HealthCheck.Enabled,
-                Interval = TimeSpan.FromSeconds(site.HealthCheck.IntervalSeconds),
-                Timeout = TimeSpan.FromSeconds(Math.Min(5, site.HealthCheck.IntervalSeconds)),
-                Policy = ServerHealth.PolicyName,
-                Path = site.HealthCheck.Path.Split('?', 2)[0],
-                Query = site.HealthCheck.Path.Split('?', 2) is [_, var query] ? "?" + query : null,
-            },
-            Passive = new PassiveHealthCheckConfig { Enabled = true, Policy = ServerHealth.PolicyName },
-        },
-        HttpClient = new HttpClientConfig
-        {
-            // Older files can request the retired exception. Always use platform certificate validation.
-            DangerousAcceptAnyServerCertificate = false,
-            // Latin-1 maps every byte to one character and back, so unusual header bytes
-            // (file names with accents, for example) pass through unchanged.
-            RequestHeaderEncoding = "latin1",
-            ResponseHeaderEncoding = "latin1",
-        },
-        HttpRequest = new ForwarderRequestConfig
-        {
-            ActivityTimeout = TimeSpan.FromSeconds(site.TimeoutSeconds),
-            Version = HttpVersion.Version20,
-            VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
-        },
-        Destinations = site.Servers.Where(server => server.Enabled).Select((server, i) => (server, i)).ToDictionary(
-            item => item.server.Address,
-            item => new DestinationConfig
-            {
-                Address = item.server.Address,
-                // Health checks ask for the site's own name, as visitors do. IIS needs it to pick the right site.
-                Host = HealthProbe.HostFor(site),
-                Metadata = new Dictionary<string, string> { [FirstAvailablePolicy.PositionKey] = item.i.ToString() },
-            },
-            StringComparer.OrdinalIgnoreCase),
-    };
-
-    /// <summary>Each site needs its own cookie, because a browser sends cookies to every site on the same host name.</summary>
-    private static string CookieName(string site) =>
-        "ProxyServer." + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(site)))[..8];
 }

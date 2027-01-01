@@ -65,8 +65,8 @@ internal static class OperationsReview
             }
 
             var bytes = File.ReadAllBytes(paths.Config);
-            if (!ConfigSnapshot.TryRead(bytes, out var snapshot, out _)) { return Fail("Invalid settings. Run check first."); }
-            var sites = snapshot.Config.Sites.ToDictionary(site => site.Name, StringComparer.OrdinalIgnoreCase);
+            if (!ConfigCheck.TryRead(bytes, out var config, out _)) { return Fail("Invalid settings. Run check first."); }
+            var sites = config.Sites.ToDictionary(site => site.Name, StringComparer.OrdinalIgnoreCase);
             if (sites.Count != plan.Sites.Length || plan.Sites.Any(site => !sites.ContainsKey(site.Name)))
             {
                 return Fail("The plan must cover every configured site exactly once.");
