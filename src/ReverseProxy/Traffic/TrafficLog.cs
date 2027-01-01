@@ -7,6 +7,11 @@ using ReverseProxy.Hosting;
 
 namespace ReverseProxy.Traffic;
 
+internal sealed record RetentionStatus(int BlockedFiles, long BlockedBytes, bool ScanFailed, DateTimeOffset? LastSuccess)
+{
+    public bool Problem => ScanFailed || BlockedFiles > 0;
+}
+
 /// <summary>
 /// Writes every request to a CSV file per day: logs\traffic-2026-12-29.csv. Requests never wait for the
 /// disk. If it can't keep up, lines are left out and counted.
@@ -21,6 +26,8 @@ public sealed class TrafficLog : IAsyncDisposable
     private readonly TimeProvider _time;
     private readonly ILogger _log;
     private readonly long _maxFileBytes;
+    private readonly Action<FileInfo> _deleteFile;
+    private volatile RetentionStatus _retention = new(0, 0, false, null);
     private readonly Channel<TrafficRecord> _queue;
     private readonly Task _writing;
     private readonly TaskCompletionSource _closing = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -38,13 +45,22 @@ public sealed class TrafficLog : IAsyncDisposable
     private long _discarded;
 
     public TrafficLog(AppPaths paths, ConfigStore store, TimeProvider time, ILogger<TrafficLog> log, long maxFileBytes = 50 * 1024 * 1024)
+        : this(paths, store, time, log, static file => file.Delete(), maxFileBytes)
     {
+    }
+
+    internal TrafficLog(AppPaths paths, ConfigStore store, TimeProvider time, ILogger<TrafficLog> log,
+        Action<FileInfo> deleteFile, long maxFileBytes = 50 * 1024 * 1024)
+    {
+        _deleteFile = deleteFile;
         (_paths, _store, _time, _log, _maxFileBytes) = (paths, store, time, log, maxFileBytes);
         _queue = Channel.CreateBounded<TrafficRecord>(
             new BoundedChannelOptions(QueueLength) { SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite },
             _ => Interlocked.Increment(ref _dropped));
         _writing = Task.Run(WriteAsync);
     }
+
+    internal RetentionStatus Retention => _retention;
 
     /// <summary>Why the log can't be written right now, or null.</summary>
     public string? Problem { get => Volatile.Read(ref field); private set => Volatile.Write(ref field, value); }
@@ -403,22 +419,67 @@ public sealed class TrafficLog : IAsyncDisposable
     /// <summary>Deletes files that are too old, and the oldest ones when all files together are too big.</summary>
     private void CleanUp()
     {
+        var previous = _retention;
+        RetentionStatus next;
+        // Only the writer updates these totals. A blocked file must not trigger another scan on every row.
+        _retainedBytes = 0;
         try
         {
-            var folder = new DirectoryInfo(_paths.TrafficLogs);
-            if (!folder.Exists || (folder.Attributes & FileAttributes.ReparsePoint) != 0) return;
-            var files = folder.EnumerateFiles("traffic-*.csv").Where(file =>
-                TryGetPart(file.Name, out _) && (file.Attributes & FileAttributes.ReparsePoint) == 0);
-            DeleteOldFiles(files, _store.Current.Config.Log);
-        }
-        catch (DirectoryNotFoundException)
-        {
-            // A new installation may never have written a log.
+            var (files, bytes) = CheckRetention();
+            next = new(files, bytes, false, files == 0 ? _time.GetUtcNow() : previous.LastSuccess);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _log.LogWarning(AppEvents.TrafficLogFailed, "Could not check traffic log retention: {Problem}", ex.Message);
+            // Incomplete enumeration cannot prove that a previous backlog was removed.
+            _retainedBytes = 0;
+            next = previous with { ScanFailed = true };
         }
+
+        _retention = next;
+        if (previous.Problem == next.Problem) return;
+        try
+        {
+            if (!next.Problem)
+            {
+                _log.LogInformation(AppEvents.RetentionRecovered, "Traffic log retention is working again.");
+            }
+            else if (next.ScanFailed)
+            {
+                _log.LogWarning(AppEvents.RetentionFailed, "Could not check traffic log retention. Check the log folder and permissions.");
+            }
+            else
+            {
+                _log.LogWarning(AppEvents.RetentionFailed, "Could not remove {Count} traffic log files ({Bytes} bytes). Check locks and permissions.",
+                    next.BlockedFiles, next.BlockedBytes);
+            }
+        }
+        catch (Exception)
+        {
+            // A failed event provider must not interrupt CSV writes. The dashboard still has the status.
+        }
+    }
+
+    private (int Files, long Bytes) CheckRetention()
+    {
+        FileAttributes attributes;
+        try
+        {
+            attributes = File.GetAttributes(_paths.TrafficLogs);
+        }
+        catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException)
+        {
+            // A new installation may never have written a log.
+            return (0, 0);
+        }
+
+        if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+        {
+            throw new IOException("Expected a local traffic log directory.");
+        }
+
+        var files = new DirectoryInfo(_paths.TrafficLogs).EnumerateFiles("traffic-*.csv").Where(file =>
+            TryGetPart(file.Name, out _) && (file.Attributes & FileAttributes.ReparsePoint) == 0);
+        return DeleteOldFiles(files, _store.Current.Config.Log);
     }
 
     // Keep the same selection as scripts/review-traffic-logs.ps1, including on case-insensitive filesystems.
@@ -444,33 +505,38 @@ public sealed class TrafficLog : IAsyncDisposable
 
     private static long Budget(LogSettings settings) => settings.MaxTotalMegabytes * 1024L * 1024L;
 
-    private void DeleteOldFiles(IEnumerable<FileInfo> files, LogSettings settings)
+    private (int Files, long Bytes) DeleteOldFiles(IEnumerable<FileInfo> files, LogSettings settings)
     {
         var oldest = _time.GetUtcNow() - TimeSpan.FromDays(settings.KeepDays);
         // Reserve the open file first. Its last-write timestamp can lag on Windows.
         var roomLeft = Budget(settings) - (_file is null ? 0 : _fileBytes);
-        _retainedBytes = 0;
+        var blocked = 0;
+        long bytes = 0;
         foreach (var file in files.OrderByDescending(file => file.LastWriteTimeUtc))
         {
             _deadline.Token.ThrowIfCancellationRequested();
             if (_file?.BaseStream is FileStream open && open.Name.Equals(file.FullName,
                 OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) continue;
-            roomLeft -= file.Length;
+            var length = file.Length;
+            roomLeft -= length;
             if (roomLeft >= 0 && file.LastWriteTimeUtc >= oldest.UtcDateTime)
             {
-                _retainedBytes += file.Length;
+                _retainedBytes += length;
             }
             else
             {
                 try
                 {
-                    file.Delete();
+                    _deleteFile(file);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    // Open in another program; the next round tries again.
+                    blocked++;
+                    bytes += length;
                 }
             }
         }
+
+        return (blocked, bytes);
     }
 }
