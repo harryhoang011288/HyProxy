@@ -1,6 +1,7 @@
 // Forms, the editor at the side, questions and short messages.
 import { h, fill, icon } from './dom.js';
-import { state } from './state.js';
+import { save, state } from './state.js';
+import { readTimeout, sessionSignal } from './api.js';
 
 let ids = 0;
 
@@ -175,10 +176,56 @@ export function updateEditorRole() {
   }
 }
 
+// Keep the submitted fields frozen. These controls live outside the inert form.
+async function monitorSave(dialog, write, readBack) {
+  const attempt = new AbortController();
+  const session = sessionSignal();
+  const status = h('p', { role: 'status', id: `save-status-${++ids}` });
+  const check = h('button', { type: 'button', 'aria-describedby': status.id }, 'Check saved settings');
+  const leave = h('button', { type: 'button', 'aria-describedby': status.id }, 'Leave editor');
+  const panel = h('div', { class: 'save-status' }, status, check, leave);
+  const show = () => {
+    if (panel.isConnected || !dialog.open || session.aborted) return;
+    status.textContent = 'Save unconfirmed. It may still complete. Check the saved settings before trying again.';
+    dialog.append(panel);
+    check.focus();
+  };
+  const timer = setTimeout(show, readTimeout);
+  try {
+    return await new Promise((resolve, reject) => {
+      const stop = () => reject(new Error('Stopped waiting for the save.'));
+      session.addEventListener('abort', stop, { signal: attempt.signal });
+      leave.onclick = () => {
+        if (window.confirm('Leave without confirming the save? It may still complete.')) {
+          dialog.close();
+          stop();
+        }
+      };
+      check.onclick = async () => {
+        status.textContent = 'Checking saved settings…';
+        try {
+          resolve(await busy(check, () => readBack(attempt.signal)));
+        } catch (error) {
+          status.textContent = 'Save unconfirmed. ' + error.message;
+          if (panel.isConnected && document.activeElement === document.body) check.focus();
+        }
+      };
+      write(attempt.signal).then(resolve, error => {
+        if (!error.notSaved && ([0, 200, 204, 408].includes(error.status) || error.status >= 500)) show();
+        else reject(error);
+      });
+    });
+  } finally {
+    clearTimeout(timer);
+    attempt.abort();
+    panel.remove();
+  }
+}
+
 /**
  * Opens an editor at the side of the page.
  * @param build Gets the form and returns its content.
- * @param onsave Saves; if it throws, the editor stays open and shows why.
+ * @param onsave Receives the editor save function. Errors keep the draft open.
  * @param prefix Returns the part of the settings that is edited, such as "sites[2]."
  */
 export function openEditor(title, build, onsave, prefix, { local = false } = {}) {
@@ -186,6 +233,7 @@ export function openEditor(title, build, onsave, prefix, { local = false } = {})
   const saveButton = h('button', { class: 'primary' }, 'Save');
   let typed = false;
   const changed = () => form.hasChanges?.() ?? typed;
+  const submit = (change, isSame) => save(change, isSame, (write, readBack) => monitorSave(dialog, write, readBack));
   const mayClose = () => !saveButton.disabled && (!changed() || window.confirm('Close without saving your changes?'));
   const dialog = h('dialog', { class: local ? 'editor' : 'editor shared-editor', 'aria-label': title, onclose: () => dialog.remove() },
     h('form', {
@@ -194,10 +242,10 @@ export function openEditor(title, build, onsave, prefix, { local = false } = {})
         event.preventDefault();
         if (saveButton.disabled || saveButton.hidden) return;
         form.clear();
-        saving(saveButton, onsave).then(() => {
+        saving(saveButton, () => onsave(submit)).then(() => {
           dialog.close();
         }, error => {
-          if (dialog.isConnected) form.showError(error, prefix());
+          if (dialog.open && dialog.isConnected) form.showError(error, prefix());
         });
       },
     },
@@ -210,6 +258,13 @@ export function openEditor(title, build, onsave, prefix, { local = false } = {})
         h('button', { type: 'button', onclick: () => mayClose() && dialog.close() }, 'Cancel'),
         form.general)));
   dialog.addEventListener('cancel', event => mayClose() || event.preventDefault());
+  if (!local) {
+    const leaving = event => {
+      if (dialog.open && (saveButton.disabled || changed())) event.preventDefault();
+    };
+    window.addEventListener('beforeunload', leaving, { signal: sessionSignal() });
+    dialog.addEventListener('close', () => window.removeEventListener('beforeunload', leaving));
+  }
   document.body.append(dialog);
   updateEditorRole();
   dialog.showModal();

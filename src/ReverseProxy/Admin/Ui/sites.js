@@ -272,7 +272,7 @@ function edit(index) {
         strict.field)),
     ];
     return [h('div', { class: 'fields', oninput: preview.invalidate }, fields), preview.element];
-  }, async () => {
+  }, async submit => {
     if (!isSame()) throw new Error('Sites or access settings changed. Reopen this site before saving.');
     const edited = read();
     const original = originals();
@@ -281,7 +281,7 @@ function edit(index) {
     if (affected.length && !await ask('Update access rules?', affected.join('. '), 'Save changes')) {
       throw new Error('No changes were saved.');
     }
-    await save(apply, isSame);
+    await submit(apply, isSame);
   }, () => `sites[${index ?? state.config.sites.length}].`);
   return preview;
 }

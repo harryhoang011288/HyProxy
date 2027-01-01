@@ -115,9 +115,9 @@ async function loadCountries(button) {
     const draft = countrySettings(state.config);
     const restrictedSites = siteLists(state.config);
     const groups = state.config.countryGroups;
-    openEditor('Trusted countries', form => countryPicker(form, draft, catalogue, { restrictedSites, groups }), () => {
+    openEditor('Trusted countries', form => countryPicker(form, draft, catalogue, { restrictedSites, groups }), submit => {
       const edited = { ...draft };
-      return save(config => Object.assign(config, edited), isSame);
+      return submit(config => Object.assign(config, edited), isSame);
     }, () => '');
   } catch (error) {
     if (button.isConnected) toast(error.message);
@@ -257,6 +257,7 @@ function edit(index) {
       clients: readLines(clients), paths: readLines(paths, '\n'), sites: sites.read(), servers: servers.read(),
     });
 
+    form.trackDraft(read);
     return [
       form.field('name', 'Name', name, 'Appears in the traffic log when the rule blocks something.'),
       h('fieldset', {}, h('legend', {}, 'What it does'),
@@ -268,9 +269,9 @@ function edit(index) {
       form.field('paths', 'Paths', paths, 'One per line. Commas and semicolons are part of the path. /admin covers that folder and everything in it. * stands for anything, as in *.bak'),
       servers.element,
     ];
-  }, () => {
+  }, submit => {
     const edited = read();
-    return save(config => { config.rules[index ?? config.rules.length] = edited; }, isSame);
+    return submit(config => { config.rules[index ?? config.rules.length] = edited; }, isSame);
   }, () => `rules[${index ?? state.config.rules.length}].`);
 }
 

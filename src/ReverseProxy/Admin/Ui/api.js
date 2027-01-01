@@ -16,6 +16,7 @@ export class ApiError extends Error {
     /** What is wrong with the settings, as [{ field, message }]. */
     this.problems = answer?.problems ?? [];
     this.review = answer?.review;
+    this.notSaved = answer?.notSaved === true;
   }
 }
 
@@ -72,7 +73,7 @@ export async function call(method, path, body, pageSignal) {
   const owner = session.signal;
   const signal = method === 'GET'
     ? AbortSignal.any([owner, AbortSignal.timeout(readTimeout), ...(pageSignal ? [pageSignal] : [])])
-    : owner;
+    : pageSignal ? AbortSignal.any([owner, pageSignal]) : owner;
   if (key !== null) {
     headers.Authorization = `Bearer ${key}`;
     if (performance.now() < activityUntil) headers['X-HyProxy-Activity'] = '1';

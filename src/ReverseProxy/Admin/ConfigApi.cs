@@ -81,7 +81,7 @@ internal sealed class ConfigApi(ConfigStore store, AccountApi accounts)
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return Results.Json(new { Message = $"The change could not be saved, so nothing has changed. {ex.Message}" },
+            return Results.Json(new { NotSaved = true, Message = $"The change could not be saved, so nothing has changed. {ex.Message}" },
                 ConfigJson.Options, statusCode: StatusCodes.Status500InternalServerError);
         }
 

@@ -1,7 +1,7 @@
 // Prepare one reviewed change, including any additions to site-specific rules.
 import { h, fill, icon, count } from './dom.js';
 import { ask, busy, openEditor, toast } from './form.js';
-import { remember, save, state } from './state.js';
+import { remember, state } from './state.js';
 import { copySiteRules } from './site-edit.js';
 import { countryCodes, countryLabel, countryPicker, countrySettings, effectiveCountries, getCountries } from './countries.js';
 
@@ -93,7 +93,7 @@ function edit(catalogue) {
       h('p', {}, 'Choose sites and review the changes before replacing their country settings. Global settings still apply.'),
       form.field('source', 'Copy from site', source), targets.field, copy, custom,
     ];
-  }, async () => {
+  }, async submit => {
     if (!unchanged()) throw new Error('Sites or access settings changed. Reopen the access editor.');
     const names = targets.selected();
     if (!names.length) throw new Error('Select at least one site.');
@@ -122,7 +122,7 @@ function edit(catalogue) {
       h('div', { class: 'stack' }, h('h3', {}, 'Access rules'),
         rules.length ? rules.map(text => h('p', {}, text)) : h('p', {}, 'No changes to access rules.')));
     if (!await ask('Review site changes', details, 'Apply changes')) throw new Error('No changes were saved.');
-    await save(current => {
+    await submit(current => {
       current.sites = prepared.sites;
       if (includeRules) current.rules = prepared.rules;
     }, unchanged);
