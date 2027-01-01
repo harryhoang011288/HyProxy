@@ -58,6 +58,22 @@ public sealed class RuleChangeTests
     }
 
     [Fact]
+    public void Changing_logging_does_not_hide_a_change_to_first_match_order()
+    {
+        var block = new RuleConfig { Name = "X" };
+        var allow = block with { Action = RuleAction.Allow };
+        var original = new ProxyConfig { Rules = [block, allow] };
+        var before = ConfigSnapshot.Create(original);
+        var after = ConfigSnapshot.Create(original with { Rules = [allow, block], Log = new() { KeepDays = 14 } });
+        using var events = new EventBuffer(TimeProvider.System);
+        var publisher = new ConfigPublisher(events.CreateLogger("ReverseProxy.Config"));
+        publisher.Enqueue(before, after, "on disk");
+        publisher.Deliver();
+
+        Assert.Equal("Settings changed on disk: logging, rule order.", Assert.Single(events.Latest).Message);
+    }
+
+    [Fact]
     public void An_unrelated_edit_does_not_announce_changes_to_same_named_rules()
     {
         var before = ConfigSnapshot.Create(Settings("/a /b"));

@@ -10,70 +10,49 @@ internal static class RuleChanges
         {
             var oldRule = i < before.Count ? before[i] : null;
             var newRule = i < after.Count ? after[i] : null;
-            if (oldRule is null || newRule is null || !SameRule(oldRule, newRule))
+            if (oldRule is null || newRule is null || !ByValue.Equals(oldRule, newRule))
             {
                 yield return (i, oldRule, newRule);
             }
         }
     }
 
-    // Match moves before edits. Otherwise removing the first of two namesakes can consume
-    // the surviving rule as an edit. Each old occurrence can match at most one new rule.
-    public static IEnumerable<(string Name, string Action)> ByName(
+    // Cancel moves by value before pairing edits by name. A rule may occur more than once.
+    public static IEnumerable<(string Name, int Added, int Removed, int Edited)> ByName(
         IReadOnlyList<RuleConfig> before, IReadOnlyList<RuleConfig> after)
     {
-        var remaining = new Dictionary<string, List<RuleConfig>>();
-        var pending = new List<RuleConfig>();
+        var counts = new Dictionary<RuleConfig, int>(ByValue);
         foreach (var (_, oldRule, newRule) in Positions(before, after))
         {
-            if (oldRule is not null)
-            {
-                if (!remaining.TryGetValue(oldRule.Name, out var group))
-                {
-                    group = [];
-                    remaining.Add(oldRule.Name, group);
-                }
-                group.Add(oldRule);
-            }
-            if (newRule is not null) pending.Add(newRule);
+            if (oldRule is not null) counts[oldRule] = counts.GetValueOrDefault(oldRule) - 1;
+            if (newRule is not null) counts[newRule] = counts.GetValueOrDefault(newRule) + 1;
         }
 
-        var unmatched = new List<string>();
-        foreach (var rule in pending)
+        foreach (var group in counts.GroupBy(pair => pair.Key.Name))
         {
-            if (remaining.TryGetValue(rule.Name, out var group))
-            {
-                var match = group.FindIndex(old => SameRule(old, rule));
-                if (match >= 0)
-                {
-                    group.RemoveAt(match);
-                    continue;
-                }
-            }
-            unmatched.Add(rule.Name);
-        }
-
-        foreach (var name in unmatched)
-        {
-            if (remaining.TryGetValue(name, out var group) && group.Count > 0)
-            {
-                group.RemoveAt(group.Count - 1);
-                yield return (name, "changed");
-            }
-            else
-            {
-                yield return (name, "added");
-            }
-        }
-        foreach (var (name, group) in remaining)
-        {
-            foreach (var _ in group) yield return (name, "removed");
+            var removed = group.Sum(pair => Math.Max(0, -pair.Value));
+            var added = group.Sum(pair => Math.Max(0, pair.Value));
+            var edited = Math.Min(removed, added);
+            yield return (group.Key, added - edited, removed - edited, edited);
         }
     }
 
-    // A single path can itself contain a comma and space. Compare fields before formatting.
-    private static bool SameRule(RuleConfig a, RuleConfig b) =>
-        a.Name == b.Name && a.Enabled == b.Enabled && a.Action == b.Action &&
-        a.Clients.SequenceEqual(b.Clients) && a.Sites.SequenceEqual(b.Sites) &&
-        a.Paths.SequenceEqual(b.Paths) && a.Servers.SequenceEqual(b.Servers);
+    // A single path can contain a comma and space. Compare fields before formatting.
+    private static readonly EqualityComparer<RuleConfig> ByValue = EqualityComparer<RuleConfig>.Create(
+        (a, b) => a == b || a is not null && b is not null &&
+            a.Name == b.Name && a.Enabled == b.Enabled && a.Action == b.Action &&
+            a.Clients.SequenceEqual(b.Clients) && a.Sites.SequenceEqual(b.Sites) &&
+            a.Paths.SequenceEqual(b.Paths) && a.Servers.SequenceEqual(b.Servers),
+        rule =>
+        {
+            var hash = new HashCode();
+            hash.Add(rule.Name);
+            hash.Add(rule.Enabled);
+            hash.Add(rule.Action);
+            foreach (var entry in rule.Clients) hash.Add(entry);
+            foreach (var entry in rule.Sites) hash.Add(entry);
+            foreach (var entry in rule.Paths) hash.Add(entry);
+            foreach (var entry in rule.Servers) hash.Add(entry);
+            return hash.ToHashCode();
+        });
 }
