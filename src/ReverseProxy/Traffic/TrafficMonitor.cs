@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Runtime.InteropServices;
 using ReverseProxy.Access;
 
 namespace ReverseProxy.Traffic;
@@ -210,12 +211,13 @@ public sealed class TrafficMonitor(TimeProvider time)
             for (var i = 0; i < size; i++)
             {
                 var number = oldest + i;
-                var slice = number >= 0 ? _slices[number % size] : default;
-                if (slice.Number != number)
+                if (number < 0 || _slices[number % size].Number != number)
                 {
-                    slice = default;
+                    history[i] = new TrafficCount(number * seconds, 0, 0, 0);
+                    continue;
                 }
 
+                ref readonly var slice = ref _slices[number % size];
                 history[i] = new TrafficCount(number * seconds, slice.Ok, slice.Blocked, slice.Failed, slice.Reloading);
                 bytes += slice.Bytes;
                 requests += slice.Requests;
@@ -223,11 +225,17 @@ public sealed class TrafficMonitor(TimeProvider time)
                 duration += slice.Duration;
                 if (!totals.IsEmpty && slice.Countries is { } countries)
                 {
-                    // Most buckets contain only a small part of the country table.
-                    for (var j = slice.FirstCountry; j <= slice.LastCountry; j++)
+                    // Each entry is two longs. Find the nonempty range in bulk on the
+                    // read side so completions never need to maintain a separate index.
+                    var values = MemoryMarshal.Cast<CountryCounter, long>(countries.AsSpan());
+                    var first = values.IndexOfAnyExcept(0L);
+                    if (first < 0) continue;
+                    var last = values.LastIndexOfAnyExcept(0L) / 2;
+                    for (var j = first / 2; j <= last; j++)
                     {
-                        totals[j].Allowed += countries[j].Allowed;
-                        totals[j].Denied += countries[j].Denied;
+                        ref readonly var country = ref countries[j];
+                        totals[j].Allowed += country.Allowed;
+                        totals[j].Denied += country.Denied;
                     }
                 }
             }
@@ -259,21 +267,11 @@ public sealed class TrafficMonitor(TimeProvider time)
         public long Number, Bytes, Requests;
         public double Duration;
         public int Ok, Blocked, Failed, Reloading;
-        public int FirstCountry, LastCountry;
         public CountryCounter[]? Countries;
 
         public void CountCountry(int index, bool denied)
         {
-            if (Countries is null)
-            {
-                Countries = new CountryCounter[CountryIndexes.Count + 1];
-                FirstCountry = LastCountry = index;
-            }
-            else
-            {
-                FirstCountry = Math.Min(FirstCountry, index);
-                LastCountry = Math.Max(LastCountry, index);
-            }
+            Countries ??= new CountryCounter[CountryIndexes.Count + 1];
             if (denied)
             {
                 Countries[index].Denied++;
