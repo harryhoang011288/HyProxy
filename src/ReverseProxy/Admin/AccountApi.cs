@@ -47,13 +47,13 @@ internal sealed class AccountApi(AdminPassword password, AdminSessions sessions,
         return true;
     }
 
-    public void RecordSettingsChange(HttpContext context, string action, ConfigSnapshot before, ConfigSnapshot after)
+    public void RecordSettingsChange(HttpContext context, string action, ConfigSnapshot before, ConfigSnapshot after, ActionStamp committed)
     {
         var changes = ChangeReview.DescribeCountries(before.Config, after.Config).ToArray();
         var waf = ChangeReview.DescribeWaf(before.Config, after.Config).ToArray();
         var summary = SettingsAudit.Describe(action, before, after, changes.Length, waf.Length);
         var name = Name(context);
-        audit.Record(name, summary, changes.Length > 0 ? changes : null, waf.Length > 0 ? waf : null);
+        audit.Record(name, summary, changes.Length > 0 ? changes : null, waf.Length > 0 ? waf : null, committed);
         AppEvents.TryWrite(() => log.LogInformation(AppEvents.SettingsCommitted,
             "Administrator {Name} completed an action. {Action}.", name, summary));
     }

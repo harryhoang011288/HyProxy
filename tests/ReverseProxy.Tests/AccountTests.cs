@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging.Abstractions;
 using ReverseProxy.Admin;
+using ReverseProxy.Config;
 using ReverseProxy.Hosting;
 
 namespace ReverseProxy.Tests;
@@ -116,6 +117,103 @@ public sealed class AccountTests
         Assert.Single(events, item => item.Id == AppEvents.AuditFailed.Id);
         Assert.Single(events, item => item.Id == AppEvents.SignInFailed.Id);
         Assert.DoesNotContain(events, item => item.Message.Contains(sensitive) || item.Message.Contains(First));
+    }
+
+    [Theory]
+    [InlineData("[unreadable")]
+    [InlineData("[null]")]
+    [InlineData("[{}]")]
+    [InlineData("""[{"time":"2025-02-01T08:00:00Z","name":"operator"}]""")]
+    [InlineData("""[{"time":"2025-02-01T08:00:00Z","action":"Signed in"}]""")]
+    [InlineData("""[{"name":"operator","action":"Signed in"}]""")]
+    [InlineData("""[{"time":"2025-02-01T08:00:00Z","name":"operator","action":"Saved settings","wafChanges":[null]}]""")]
+    [InlineData("""[{"time":"2025-02-01T08:00:00Z","name":"operator","action":"Saved settings","countryChanges":[{}]}]""")]
+    public async Task A_damaged_audit_allows_sign_in_and_saves_without_overwriting_history(string content)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(content);
+        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig(), prepare: folder =>
+            File.WriteAllBytes(Path.Combine(folder.FullName, "admin-audit.json"), bytes));
+        using var browser = Browser(proxy);
+        await SignInAsync(browser);
+
+        async Task CheckHistory()
+        {
+            var audit = (await browser.GetFromJsonAsync<JsonObject>("/api/accounts", Token))!["audit"]!;
+            Assert.NotNull(audit["problem"]);
+            Assert.Empty(audit["items"]!.AsArray());
+            Assert.Equal(bytes, await File.ReadAllBytesAsync(Path.Combine(proxy.Folder, "admin-audit.json"), Token));
+            Assert.Single(proxy.Server.Events.Latest, item => item.Id == AppEvents.AuditFailed.Id);
+        }
+
+        await CheckHistory();
+        var current = proxy.Server.Store.Current;
+        var config = current.Config with { Log = current.Config.Log with { KeepDays = 29 } };
+        using var saved = await browser.PutAsJsonAsync("/api/config", new { config, basedOn = current.Version }, ConfigJson.Options, Token);
+        saved.EnsureSuccessStatusCode();
+        Assert.Equal(29, proxy.Server.Store.Current.Config.Log.KeepDays);
+        await CheckHistory();
+    }
+
+    [Fact]
+    public async Task The_audit_orders_overlapping_saves_by_commit_even_when_the_first_notification_stalls()
+    {
+        var clock = new ManualTime("2026-03-10T12:00:00Z");
+        await using var proxy = await TestProxy.StartAsync(TestProxy.LoopbackConfig(), clock);
+        using var browser = Browser(proxy);
+        await SignInAsync(browser);
+        var store = proxy.Server.Store;
+        var first = store.Current;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        store.Changed += snapshot =>
+        {
+            if (snapshot.Config.Log.KeepDays == 29)
+            {
+                entered.TrySetResult();
+                release.Wait(TimeSpan.FromSeconds(30), Token);
+            }
+        };
+
+        Task<HttpResponseMessage> Save(ConfigSnapshot from, int days)
+        {
+            var config = from.Config with { Log = from.Config.Log with { KeepDays = days } };
+            return browser.PutAsJsonAsync("/api/config", new { config, basedOn = from.Version }, ConfigJson.Options, Token);
+        }
+
+        var firstTime = clock.Now;
+        var earlier = Save(first, 29);
+        ConfigSnapshot middle;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(15), Token);
+            middle = store.Current;
+            clock.Now += TimeSpan.FromMinutes(1);
+            using var export = await browser.GetAsync("/api/config/export", Token);
+            export.EnsureSuccessStatusCode();
+            using var later = await Save(middle, 28).WaitAsync(TimeSpan.FromSeconds(15), Token);
+            later.EnsureSuccessStatusCode();
+            Assert.False(earlier.IsCompleted);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        using var result = await earlier;
+        result.EnsureSuccessStatusCode();
+        var rows = (await browser.GetFromJsonAsync<JsonObject>("/api/accounts", Token))!["audit"]!["items"]!.AsArray();
+        Assert.Equal(["Saved settings", "Prepared settings export", "Saved settings", "Signed in"],
+            rows.Select(row => (string?)row!["action"]));
+        Assert.Equal($"Version {middle.Version} → {store.Current.Version} · Logging fields (1)", (string?)rows[0]!["details"]);
+        Assert.Equal($"Version {middle.Version}", (string?)rows[1]!["details"]);
+        Assert.Equal($"Version {first.Version} → {middle.Version} · Logging fields (1)", (string?)rows[2]!["details"]);
+        Assert.Equal(firstTime, rows[2]!["time"]!.GetValue<DateTimeOffset>());
+
+        var disk = await File.ReadAllTextAsync(Path.Combine(proxy.Folder, "admin-audit.json"), Token);
+        Assert.DoesNotContain("sequence", disk, StringComparison.OrdinalIgnoreCase);
+        var reopened = new AdminAudit(proxy.Server.Paths, clock, NullLogger<AdminAudit>.Instance).History();
+        Assert.Null(reopened.Problem);
+        Assert.Equal(rows.Select(row => (string?)row!["details"]), reopened.Items.Select(item => item.Details));
     }
 
     [Fact]

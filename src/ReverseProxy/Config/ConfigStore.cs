@@ -9,6 +9,7 @@ namespace ReverseProxy.Config;
 public sealed class ConfigStore : IDisposable
 {
     private readonly ILogger _log;
+    private readonly TimeProvider _time = TimeProvider.System;
     private readonly ConfigFile _file;
     private readonly ConfigHistory _history;
     private readonly ConfigPublisher _publisher;
@@ -24,6 +25,11 @@ public sealed class ConfigStore : IDisposable
         : this(paths, log, new ConfigSync(Environment.GetEnvironmentVariable("HYPROXY_SYNC_ROLE"),
             Environment.GetEnvironmentVariable("HYPROXY_SYNC_DIRECTORY"), log))
     {
+    }
+
+    internal ConfigStore(AppPaths paths, ILogger<ConfigStore> log, TimeProvider time) : this(paths, log)
+    {
+        _time = time;
     }
 
     internal ConfigStore(AppPaths paths, ILogger<ConfigStore> log, ConfigSync sync)
@@ -184,7 +190,9 @@ public sealed class ConfigStore : IDisposable
                     return new SaveResult(_current, Outdated: true, []);
                 }
 
-                return new SaveResult(_current, Outdated: false, []) { Previous = previous };
+                // Capture commit order before delivery can let another save finish first.
+                // The admin API formats and writes the audit outside this lock.
+                return new SaveResult(_current, Outdated: false, []) { Previous = previous, Committed = ActionStamp.Capture(_time) };
             }
         }
         finally
@@ -415,4 +423,5 @@ public sealed record SaveResult(ConfigSnapshot Current, bool Outdated, IReadOnly
 {
     internal ConfigSnapshot? Proposed { get; init; }
     internal ConfigSnapshot? Previous { get; init; }
+    internal ActionStamp Committed { get; init; }
 }
