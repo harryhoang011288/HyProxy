@@ -1,5 +1,7 @@
 // Talks to the proxy. The session key stays in this browser tab and is sent along with every request.
 
+// Never send credentials to a new listener, even on a redirect.
+const local = { mode: 'same-origin', redirect: 'error' };
 const storage = 'reverse-proxy-key';
 const accountStorage = 'reverse-proxy-account';
 let key = sessionStorage.getItem(storage);
@@ -54,7 +56,7 @@ export async function revokeSession() {
   if (key === null) return;
   try {
     await fetch('/api/sign-out', {
-      method: 'POST', headers: { Authorization: `Bearer ${key}` },
+      ...local, method: 'POST', headers: { Authorization: `Bearer ${key}` },
       signal: AbortSignal.timeout(5000), keepalive: true,
     });
   } catch {
@@ -84,7 +86,7 @@ export async function call(method, path, body, pageSignal) {
   let response;
   let answer = null;
   try {
-    response = await fetch(path, { method, headers, body: JSON.stringify(body), signal });
+    response = await fetch(path, { ...local, method, headers, body: JSON.stringify(body), signal });
     const text = await response.text();
     answer = text === '' ? null : JSON.parse(text);
   } catch {

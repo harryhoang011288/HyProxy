@@ -46,6 +46,9 @@ let lastUpdate;
 let stale = false;
 let expiry;
 let clearRecovery;
+// A forwarded browser port can differ from the listener on the server.
+let confirmedPort = null;
+const verifyPort = 'Check the ReverseProxy service’s loopback listener and the latest Admin page event 110 on the server.';
 
 function resetUpdates() {
   page?.abort();
@@ -56,6 +59,7 @@ function resetUpdates() {
   clearTimeout(expiry);
   clearTimeout(clearRecovery);
   lastUpdate = undefined;
+  confirmedPort = null;
   stale = false;
   freshness.textContent = '';
 }
@@ -65,7 +69,8 @@ function warnStale(message = 'Live updates are delayed.') {
   stale = true;
   clearTimeout(clearRecovery);
   const when = lastUpdate ? ' Last updated ' + formatTime(lastUpdate) + '.' : '';
-  fill(freshness, icon('warning'), h('span', {}, message + when + ' Trying again…'));
+  const port = confirmedPort === null ? '' : ` Last confirmed admin port ${confirmedPort}.`;
+  fill(freshness, icon('warning'), h('span', {}, message + when + port + ' Trying again… ' + verifyPort));
 }
 
 function checkAge() {
@@ -86,8 +91,6 @@ function markCurrent() {
 let timer;
 let asking = false;
 let askAgain = false;
-/** The port the proxy had for this page when it was opened. */
-let ownPort = null;
 
 /** Says what needs attention, on every page. */
 const drawNotices = drawWhenChanged(items => fill(notices, items.map(({ level, text, page, section }) => h('li', { class: level },
@@ -211,16 +214,17 @@ function update() {
   updatePage();
 }
 
-const adminPort = () => state.live.ports.find(port => port.name === 'Admin page').open;
-
 /** The browser keeps the sign-in for each port separately, so it can't simply go there. */
 function showNewPort(port) {
+  const forwarded = confirmedPort !== Number(location.port || (location.protocol === 'https:' ? 443 : 80));
   resetUpdates();
+  document.title = 'Admin port changed – HyProxy';
   forget();
   const address = `${location.protocol}//${location.hostname}:${port}/`;
   document.body.replaceChildren(h('div', { class: 'sign-in' }, h('section', {},
     h('h1', {}, 'This page has moved'),
-    h('p', {}, 'It is now at ', h('a', { href: address }, address), '. Please sign in there again.'))));
+    !forwarded && h('p', {}, 'On the server, sign in again at ', h('a', { href: address, rel: 'noreferrer' }, address), '.'),
+    h('p', {}, `If you use SSH, forward your local port to port ${port} on the server before signing in again.`))));
 }
 
 /** Asks for news now, and from then on regularly. */
@@ -256,10 +260,7 @@ async function ask() {
       throw error;
     }
 
-    if (error.status === 0 && !first && state.config.listen.adminPort !== ownPort) {
-      // The old port was closed before this page could ask where the new one is.
-      showNewPort(state.config.listen.adminPort);
-    } else if (isSignedIn()) {
+    if (isSignedIn()) {
       if (first && !freshness.isConnected) {
         fill(document.body, h('div', { class: 'sign-in' }, freshness));
       }
@@ -269,13 +270,25 @@ async function ask() {
     return;
   }
 
-  markCurrent();
+  // A saved setting can point at a busy port. Only a fresh, matching listener
+  // report from this session can confirm that the service moved.
+  const admin = state.live.ports?.find(port => port.name === 'Admin page');
+  const open = admin?.open;
+  if (!Number.isInteger(open) || open < 1 || open > 65535) {
+    warnStale('The active admin port is unknown.');
+  } else if (confirmedPort !== null && open !== confirmedPort) {
+    if (!admin.problem && open === admin.wanted && open === state.config.listen.adminPort) {
+      showNewPort(open);
+      return;
+    }
+    warnStale('The admin port change is unconfirmed.');
+  } else {
+    confirmedPort = open;
+    markCurrent();
+  }
   if (first) {
-    ownPort = adminPort();
     document.body.replaceChildren(frame());
     showPage();
-  } else if (adminPort() !== ownPort) {
-    showNewPort(adminPort());
   } else {
     checkPublication();
     update();
@@ -318,7 +331,7 @@ async function showSignIn(message) {
   const brand = h('div', { class: 'brand' }, h('img', { src: 'icon.svg', alt: '' }), h('h1', {}, 'HyProxy'));
   if (hello instanceof Error || !hello.passwordSet) {
     fill(box, brand,
-      hello instanceof Error ? h('p', {}, hello.message) : [
+      hello instanceof Error ? h('p', {}, hello.message + ' ' + verifyPort) : [
         h('p', {}, 'This page has no password yet. To set one, open PowerShell as an administrator in the program\'s folder and run:'),
         h('p', {}, h('code', {}, '.\\ReverseProxy.exe set-password')),
       ],

@@ -540,6 +540,22 @@ ssh -L 9900:localhost:9900 administrator@server01
 
 Then open <http://localhost:9900> on your computer. This also works for Server Core.
 
+### Verify the admin port after a change
+
+A busy port can leave the admin page on its previous port. Under *Settings → Ports*, compare *Active* with *Configured*. If live updates stop, the tab shows the last confirmed port when available and retries its original address. A confirmed move ends the tab session and requires a fresh sign-in.
+
+If the original address stops responding before the change is confirmed, check the service on the server. Match the latest *Admin page* event 110 in the *Application* log to a loopback listener owned by the running service. Event 111 reports a failed attempt. Use PowerShell on the server to list the service's listeners.
+
+```powershell
+$service = Get-CimInstance Win32_Service -Filter "Name='ReverseProxy'"
+if ($service.ProcessId -gt 0) {
+    Get-NetTCPConnection -State Listen -OwningProcess $service.ProcessId |
+        Select-Object LocalAddress, LocalPort
+}
+```
+
+Only enter credentials at the verified admin listener. With SSH, update the server port in the tunnel first and open the local end of that tunnel.
+
 ## If something doesn't work
 
 | Problem | Likely cause |
