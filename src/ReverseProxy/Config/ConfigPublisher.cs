@@ -53,8 +53,14 @@ internal sealed class ConfigPublisher(ILogger log)
     // Neither a failed change message nor a failed subscriber report can strand the queue.
     private void Notify(ConfigSnapshot before, ConfigSnapshot after, string where)
     {
-        AppEvents.TryWrite(() => log.LogInformation(AppEvents.ConfigChanged,
-            "Settings changed {Where}: {Changes}.", where, Describe(before.Config, after.Config)));
+        AppEvents.TryWrite(() =>
+        {
+            if (log.IsEnabled(LogLevel.Information))
+            {
+                log.LogInformation(AppEvents.ConfigChanged,
+                    "Settings changed {Where}: {Changes}.", where, Describe(before.Config, after.Config));
+            }
+        });
         foreach (var handle in Delegate.EnumerateInvocationList(Changed))
         {
             try
@@ -121,22 +127,33 @@ internal sealed class ConfigPublisher(ILogger log)
 
         void Compare<T>(string kind, IReadOnlyList<T> old, IReadOnlyList<T> now, Func<T, string> name)
         {
+            if (old.Count == 0 && now.Count == 0) return;
+            // Site and country group names are unique in validated snapshots. A change
+            // of spelling (including case) still appears as an addition and a removal.
+            var remaining = old.ToDictionary(name, StringComparer.Ordinal);
             foreach (var item in now)
             {
-                var match = old.FirstOrDefault(other => name(other) == name(item));
-                if (match is null)
+                var key = name(item);
+                if (!remaining.Remove(key, out var match))
                 {
-                    changes.Add($"{kind} \"{name(item)}\" added");
+                    changes.Add($"{kind} \"{key}\" added");
                 }
                 else if (!SameJson(match, item))
                 {
-                    changes.Add($"{kind} \"{name(item)}\" changed");
+                    changes.Add($"{kind} \"{key}\" changed");
                 }
             }
 
-            changes.AddRange(old.Where(item => now.All(other => name(other) != name(item))).Select(item => $"{kind} \"{name(item)}\" removed"));
+            if (remaining.Count == 0) return;
+            foreach (var item in old)
+            {
+                var key = name(item);
+                if (remaining.ContainsKey(key)) changes.Add($"{kind} \"{key}\" removed");
+            }
         }
 
-        static bool SameJson<T>(T a, T b) => JsonSerializer.Serialize(a, ConfigJson.Options) == JsonSerializer.Serialize(b, ConfigJson.Options);
+        static bool SameJson<T>(T a, T b) => ReferenceEquals(a, b) ||
+            JsonSerializer.SerializeToUtf8Bytes(a, ConfigJson.Options).AsSpan()
+                .SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(b, ConfigJson.Options));
     }
 }

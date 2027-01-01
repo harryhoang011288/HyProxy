@@ -23,6 +23,7 @@ For `-Suite DotNet`, select classes from `tests/ReverseProxy.Tests`. Omit `-Filt
 | WAF inspection or enforcement | `WafConfigTests`, `WafProtectionTests`, `TemporaryBlocksTests`, `WafReportTests`, `AdvancedWafTests`, `CoreRulesTests`, `BodyInspectorTests`, `WafTests`, `WafUploadTests`, `AdminPageTests` and `tests/ui/waf.test.mjs`. Follow `$hyproxy-waf` to verify mode changes and use the Browser suite for both editors |
 | Trusted countries, groups and database updates | `CountryTests`, `GroupTests`, `CommandLineTests` |
 | Follower compatibility and rollback | `ConfigStoreTests`, `CountryRecoveryTests` |
+| Large settings and change events | `ConfigScaleTests` compares normalized JSON and ordered errors, measures calling-thread allocations for 500 and 1,000 distinct sites and checks enabled and disabled summaries. Use `ConfigStoreTests` for logging failures and subscriber order and `RuleChangeTests` for repeated names. |
 | Configuration comparisons and confirmation | `SettingsComparisonTests`, `AdminPageTests` |
 | Policies changing during requests | `InFlightCountryTests`, `CountryTrafficReloadTests`, `TrafficReloadTests` |
 | Listener moves and service lifetime | `PortTests`, `PortListenerTests`, `ServiceLifecycleTests` and `RuntimeTests` cover sharing checks, port reuse, partial startup and draining |

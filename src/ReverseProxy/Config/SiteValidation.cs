@@ -134,21 +134,55 @@ public sealed partial class ConfigCheck
 
     private void FindDuplicateSites(List<SiteConfig> sites)
     {
+        if (sites.Count < 2) return;
+        var names = new Dictionary<string, List<int>>(sites.Count, StringComparer.OrdinalIgnoreCase);
+        var paths = new Dictionary<string, Dictionary<string, List<int>>>(StringComparer.OrdinalIgnoreCase);
+        var conflicts = new SortedSet<int>();
         for (var i = 0; i < sites.Count; i++)
         {
-            foreach (var earlier in sites.Take(i))
+            var site = sites[i];
+            conflicts.Clear();
+            if (site.Name.Length > 0) Index(names, site.Name, i);
+
+            // CheckSite already canonicalized and deduplicated these hosts. Wildcards only
+            // conflict with the same pattern, even when a more specific name would match it.
+            if (!paths.TryGetValue(site.Path, out var hosts))
             {
-                if (sites[i].Name.Length > 0 && Same(earlier.Name, sites[i].Name))
+                hosts = new(StringComparer.Ordinal);
+                paths.Add(site.Path, hosts);
+            }
+
+            foreach (var host in site.Hosts) Index(hosts, host, i);
+
+            // A pair can match several keys. Report it once in the original site order,
+            // using the first shared host in the earlier site's list.
+            if (conflicts.Count == 0) continue;
+            var currentHosts = site.Hosts.ToHashSet(StringComparer.Ordinal);
+            foreach (var index in conflicts)
+            {
+                var earlier = sites[index];
+                if (site.Name.Length > 0 && Same(earlier.Name, site.Name))
                 {
                     Problem($"sites[{i}].name", $"Another site is already called \"{earlier.Name}\".");
                 }
 
-                var shared = earlier.Hosts.Intersect(sites[i].Hosts).FirstOrDefault();
-                if (shared is not null && Same(earlier.Path, sites[i].Path))
+                if (Same(earlier.Path, site.Path) && earlier.Hosts.FirstOrDefault(currentHosts.Contains) is { } shared)
                 {
                     Problem($"sites[{i}].hosts", $"\"{earlier.Name}\" already uses {shared} with the path {earlier.Path}. Change the host name or the path.");
                 }
             }
+        }
+
+        void Index(Dictionary<string, List<int>> entries, string key, int current)
+        {
+            if (!entries.TryGetValue(key, out var prior))
+            {
+                entries.Add(key, [current]);
+                return;
+            }
+
+            foreach (var index in prior) conflicts.Add(index);
+            prior.Add(current);
         }
     }
 }

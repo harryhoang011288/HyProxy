@@ -730,9 +730,10 @@ public sealed class ConfigStoreTests : IDisposable
     }
 
     [Theory]
-    [InlineData(LogLevel.Information)]
-    [InlineData(LogLevel.Error)]
-    public async Task A_logging_failure_cannot_interrupt_current_queued_or_future_changes(LogLevel failure)
+    [InlineData(LogLevel.Information, false)]
+    [InlineData(LogLevel.Information, true)]
+    [InlineData(LogLevel.Error, false)]
+    public async Task A_logging_failure_cannot_interrupt_current_queued_or_future_changes(LogLevel failure, bool failOnCheck)
     {
         using var resume = new ManualResetEventSlim();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -741,7 +742,7 @@ public sealed class ConfigStoreTests : IDisposable
         {
             entered.SetResult();
             resume.Wait(TimeSpan.FromSeconds(10), token);
-        });
+        }, failOnCheck);
         using var store = new ConfigStore(_folder.Paths, logger);
         SaveResult Change(int days) => store.Save(store.Current.Config with { Log = new() { KeepDays = days } }, store.Current.Version);
         var before = new List<int>();
@@ -790,13 +791,22 @@ public sealed class ConfigStoreTests : IDisposable
         Assert.Equal(21, store.Current.Config.Log.KeepDays);
     }
 
-    private sealed class ThrowOnceLogger(LogLevel failure, Action beforeThrow) : ILogger<ConfigStore>
+    private sealed class ThrowOnceLogger(LogLevel failure, Action beforeThrow, bool failOnCheck = false) : ILogger<ConfigStore>
     {
         private int _failed;
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-        public bool IsEnabled(LogLevel logLevel) => true;
+        public bool IsEnabled(LogLevel logLevel)
+        {
+            if (failOnCheck) TryFail(logLevel);
+            return true;
+        }
 
         public void Log<TState>(LogLevel level, EventId id, TState state, Exception? error, Func<TState, Exception?, string> formatter)
+        {
+            if (!failOnCheck) TryFail(level);
+        }
+
+        private void TryFail(LogLevel level)
         {
             if (level != failure) return;
             if (Interlocked.Exchange(ref _failed, 1) != 0) return;
