@@ -621,7 +621,7 @@ Use your monitoring agent to run the second command every minute. Attach the nod
 
 ### Review each node against an approved plan
 
-As the built-in `admin`, open **Accounts** on each node. Create one local account per operator. Test each sign-in, reserve the built-in account for account management and recovery, and remove departed users. Keep a protected roster outside synchronized settings. In the review plan list all named administrators and omit `admin`. The check compares local enrollment with this roster. It cannot establish who uses an account.
+As the built-in `admin`, open **Accounts** on each node. Create one local account per operator. Test each sign-in, reserve the built-in account for account management and recovery, and remove departed users. Keep a protected roster outside synchronized settings. In the review plan list all named administrators and omit `admin`. The check compares local enrollment with this roster and validates both the built-in and named credential records. It accepts positive historical iteration counts and checks that the encoded salt and hash decode to 16 and 32 bytes respectively. A match cannot establish who controls an account or whether a password works.
 
 Agree the following with each site's owner before rollout. Include every configured site once, including sites temporarily switched off. Record the decision, reviewer and review date with the approved plan.
 
@@ -651,6 +651,12 @@ Review on the node using a trusted executable and protected local paths. Use a d
 .\ReverseProxy.exe review-operations --data C:\ProgramData\ReverseProxy --plan C:\Review\approved.json --traffic C:\Review\sample
 if ($LASTEXITCODE -ne 0) { throw 'Review the node, sample and approved plan before sign-off.' }
 ```
+
+Add `--strict-sample` to reject an ambiguous sample before sign-off. Use a separate directory containing only the original daily files and [numbered parts](#traffic-log). Strict review rejects symbolic links and reparse points on the directory or its entries, subdirectories, noncanonical names, byte-identical files and unexpected nonempty site names. It reports the first problem without printing private values. Compare the original files and collect a fresh sample if necessary. Repeated requests count separately, even across parts. Numbering gaps are allowed because retention can remove earlier parts. An empty site is valid before routing. Unattributed reloads still fail review.
+
+Without this switch the command retains its original `traffic-*.csv` selection and counts matching archives too. Unknown sites on non-reload rows do not fail the comparison. Use only trusted local files in either mode.
+
+If `administratorsMatch` is false, `administratorProblem` identifies the affected check. For `ownerRecord` or `namedRecord`, check the local credential file format and permissions. For `rosterMismatch`, reconcile named accounts with the approved plan. Keep file contents out of reports.
 
 A successful comparison returns JSON and exits 0. Exit 1 indicates drift, an exceeded budget or invalid evidence. Exit 2 indicates incorrect command usage. `planRow` counts sites from 1 in plan order. The report omits names, addresses, request paths and exception text. It compares files on disk. Confirm the running version, active policy and country fingerprint separately. A sample alone cannot establish completeness or which policy was active.
 
