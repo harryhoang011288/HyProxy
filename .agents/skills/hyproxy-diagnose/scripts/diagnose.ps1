@@ -31,21 +31,33 @@ function Get-HyProxyFileState([string]$Name) {
     }
 }
 
+# Match TrafficLog.TryGetPart, including the case and Int32 limit of a numbered part.
+function Test-HyProxyTrafficPart([string]$Name) {
+    if ($Name -cnotmatch '\Atraffic-([0-9]{4}-[0-9]{2}-[0-9]{2})(?:-([2-9]|[1-9][0-9]+))?\.csv\z') { return $false }
+    $date = [datetime]::MinValue
+    $part = 0
+    return (!$Matches[2] -or [int]::TryParse($Matches[2], [ref]$part)) -and
+        [datetime]::TryParseExact($Matches[1], 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture, 'None', [ref]$date)
+}
+
 function Get-HyProxyFolderSummary([string]$Name, [string]$Pattern) {
     try {
         $directory = Get-Item -LiteralPath (Join-Path $DataPath $Name) -Force
-        if ($directory -isnot [System.IO.DirectoryInfo]) { return 'UnexpectedType' }
-        $backups = $Name -eq 'backups'
-        $files = @(Get-ChildItem -LiteralPath $directory.FullName -Filter $Pattern -File -Force:$backups)
-        if ($backups) {
+        if ($directory -isnot [System.IO.DirectoryInfo] -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            return 'UnexpectedType'
+        }
+        $files = @(Get-ChildItem -LiteralPath $directory.FullName -Filter $Pattern -File -Force |
+            Where-Object { !($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
+        if ($Name -eq 'backups') {
             # Match ConfigHistory.List in src/ReverseProxy/Config/ConfigBackup.cs.
             $formats = [string[]]@("'config-'yyyyMMdd-HHmmss-fffffff'.json'", "'config-'yyyyMMdd-HHmmss-fff'.json'")
             $created = [DateTimeOffset]::MinValue
             $files = @($files | Where-Object {
-                !($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
-                    [DateTimeOffset]::TryParseExact($_.Name, $formats, [Globalization.CultureInfo]::InvariantCulture,
-                        [Globalization.DateTimeStyles]::AssumeLocal, [ref]$created)
+                [DateTimeOffset]::TryParseExact($_.Name, $formats, [Globalization.CultureInfo]::InvariantCulture,
+                    [Globalization.DateTimeStyles]::AssumeLocal, [ref]$created)
             })
+        } else {
+            $files = @($files | Where-Object { Test-HyProxyTrafficPart $_.Name })
         }
         $latest = $files | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
         return [pscustomobject]@{

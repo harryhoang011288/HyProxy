@@ -199,7 +199,7 @@ public sealed class TrafficLog : IAsyncDisposable
                 var pending = 0;
                 try
                 {
-                    var previousFile = _file;
+                    var changedPart = false;
                     var budget = Budget(_store.Current.Config.Log);
                     // Leave room for at least one previous part even with a small retention budget.
                     var partLimit = Math.Min(_maxFileBytes, budget / 2);
@@ -215,6 +215,16 @@ public sealed class TrafficLog : IAsyncDisposable
                             // Confirm this part before opening the next, so an open failure affects only the new row.
                             if (pending > 0) break;
                             OpenFileFor(day, bytes, partLimit);
+                            changedPart = true;
+                        }
+                        else if (pending == 0 && !OperatingSystem.IsWindows())
+                        {
+                            // Unix allows an open file to be unlinked or replaced, even by one of the
+                            // same length. Reopen the selected name before dequeuing the next batch.
+                            var part = _filePart;
+                            var length = _fileBytes;
+                            OpenFileFor(_fileDay, bytes, partLimit, recheck: true);
+                            changedPart = part != _filePart || length != _fileBytes;
                         }
 
                         // Single reader, DropWrite. The head is stable until removed. Never replay a possible partial write.
@@ -222,7 +232,7 @@ public sealed class TrafficLog : IAsyncDisposable
                         pending++;
                         await _file!.WriteLineAsync(line.AsMemory(), _deadline.Token);
                         _fileBytes += bytes;
-                        if (_file != previousFile || _fileBytes + _retainedBytes > budget)
+                        if (changedPart || _fileBytes + _retainedBytes > budget)
                         {
                             break;
                         }
@@ -231,7 +241,7 @@ public sealed class TrafficLog : IAsyncDisposable
                     _deadline.Token.ThrowIfCancellationRequested();
                     await _file!.FlushAsync(_deadline.Token);
                     pending = 0;
-                    if (_file != previousFile || _fileBytes + _retainedBytes > budget)
+                    if (changedPart || _fileBytes + _retainedBytes > budget)
                     {
                         CleanUp();
                     }
@@ -290,9 +300,9 @@ public sealed class TrafficLog : IAsyncDisposable
         }
     }
 
-    private void OpenFileFor(DateOnly day, int bytes, long partLimit)
+    private void OpenFileFor(DateOnly day, int bytes, long partLimit, bool recheck = false)
     {
-        var rotating = _file is not null && day == _fileDay;
+        var rotating = !recheck && _file is not null && day == _fileDay;
         _file?.Dispose();
         _file = null;
         var folder = Directory.CreateDirectory(_paths.TrafficLogs);
@@ -303,7 +313,8 @@ public sealed class TrafficLog : IAsyncDisposable
 
         // Retention may leave gaps. Resume the last part on restart and advance directly on rotation.
         var prefix = "traffic-" + day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-        var resume = rotating ? 0 : LastPart(folder, prefix);
+        // Recheck the active part directly. Only a fresh start or a day change needs a directory scan.
+        var resume = recheck ? _filePart : rotating ? 0 : LastPart(folder, prefix);
         var first = rotating ? NextPart(_filePart) : Math.Max(1, resume);
         for (var part = first; ; part = NextPart(part))
         {
@@ -327,7 +338,8 @@ public sealed class TrafficLog : IAsyncDisposable
             FileStream stream;
             try
             {
-                stream = new FileStream(path, mode, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+                // On Windows allow readers but prevent moving, replacing or deleting the open part.
+                stream = new FileStream(path, mode, FileAccess.ReadWrite, FileShare.Read);
             }
             catch (Exception ex) when (mode == FileMode.Open && ex is IOException or UnauthorizedAccessException)
             {
@@ -347,7 +359,9 @@ public sealed class TrafficLog : IAsyncDisposable
 
                 stream.Seek(0, SeekOrigin.End);
                 // The byte order mark tells Excel and Windows PowerShell that the file is UTF-8.
-                _file = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: stream.Length == 0), bufferSize: 64 * 1024);
+                // Keep per-batch Unix buffers off the large object heap.
+                var bufferSize = OperatingSystem.IsWindows() ? 64 * 1024 : 4096;
+                _file = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: stream.Length == 0), bufferSize);
                 _fileBytes = stream.Length;
                 if (_fileBytes == 0)
                 {

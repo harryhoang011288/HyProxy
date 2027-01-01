@@ -13,6 +13,14 @@ $files = @{
     'backups/config-20260230-100000-123.json' = '{}'
     'backups/config-20261010-100000-1234.json' = '{}'
     'logs/traffic-2026-10-10.csv' = 'private-name'
+    'logs/traffic-2024-02-29-2.csv' = 'part'
+    'logs/traffic-2026-10-10-2147483647.csv' = 'last'
+    'logs/traffic-summary.csv' = 'unrelated'
+    'logs/traffic-2026-02-29.csv' = 'invalid date'
+    'logs/Traffic-2026-10-09.CSV' = 'wrong case'
+    'logs/traffic-2026-10-10-1.csv' = 'invalid part'
+    'logs/traffic-2026-10-10-02.csv' = 'invalid part'
+    'logs/traffic-2026-10-10-2147483648.csv' = 'overflow'
     'logs/other.csv' = 'another file'
     'admin-password.json' = 'private-name'
 }
@@ -40,6 +48,10 @@ try {
     $latestBackup = [DateTime]::UtcNow.Date.AddDays(-1)
     [IO.File]::SetLastWriteTimeUtc((Join-Path $data 'backups/config-20261010-100100-1234567.json'), $latestBackup)
     [IO.File]::SetLastWriteTimeUtc((Join-Path $data 'backups/config-20261010-100000-123.json'), $latestBackup.AddDays(-1))
+    $latestPart = $latestBackup.AddDays(-3)
+    [IO.File]::SetLastWriteTimeUtc((Join-Path $data 'logs/traffic-2026-10-10.csv'), $latestPart.AddDays(-1))
+    [IO.File]::SetLastWriteTimeUtc((Join-Path $data 'logs/traffic-2024-02-29-2.csv'), $latestPart)
+    [IO.File]::SetLastWriteTimeUtc((Join-Path $data 'logs/traffic-2026-10-10-2147483647.csv'), $latestPart.AddDays(-2))
     $before = Get-FixtureState
     $status = & $diagnose -DataPath $data
     if ($status.Mode -ne 'Offline' -or $status.Service -ne 'NotQueried' -or
@@ -47,7 +59,7 @@ try {
         throw 'Offline mode included machine data.'
     }
     if ($status.Config -ne 'Present' -or $status.LastGood -ne 'Present' -or
-        $status.TrafficLogs.Count -ne 1 -or !$status.TrafficLogs.LatestUtc) {
+        $status.TrafficLogs.Count -ne 3 -or $status.TrafficLogs.LatestUtc -ne $latestPart.ToString('o')) {
         throw 'Unexpected offline summary.'
     }
     if ($status.Backups.Count -ne 2 -or $status.Backups.LatestUtc -ne $latestBackup.ToString('o')) {
@@ -56,6 +68,20 @@ try {
     # Simulate a link without requiring Windows symlink privileges.
     & {
         function Get-ChildItem($LiteralPath, $Filter, [switch]$File, [switch]$Force) {
+            if ($Filter -eq 'traffic-*.csv') {
+                [pscustomobject]@{
+                    Name = 'traffic-2026-10-10.csv'
+                    Attributes = [IO.FileAttributes]::ReparsePoint
+                    LastWriteTimeUtc = [DateTime]::UtcNow
+                }
+                if ($Force) {
+                    [pscustomobject]@{
+                        Name = 'traffic-2026-10-10-10.csv'
+                        Attributes = [IO.FileAttributes]::Hidden
+                        LastWriteTimeUtc = $latestPart
+                    }
+                }
+            }
             if ($Filter -eq 'config-*.json') {
                 [pscustomobject]@{
                     Name = 'config-20261010-100100-1234567.json'
@@ -67,6 +93,20 @@ try {
         $links = & $diagnose -DataPath $data
         if ($links.Backups.Count -ne 0 -or $links.Backups.LatestUtc) {
             throw 'A reparse point appeared in the backup summary.'
+        }
+        if ($links.TrafficLogs.Count -ne 1 -or $links.TrafficLogs.LatestUtc -ne $latestPart.ToString('o')) {
+            throw 'The log summary must skip links and include hidden parts.'
+        }
+
+        function Get-Item($LiteralPath, [switch]$Force) {
+            $item = Microsoft.PowerShell.Management\Get-Item -LiteralPath $LiteralPath -Force
+            if ($item.Name -eq 'logs') {
+                Add-Member -InputObject $item -NotePropertyName Attributes -NotePropertyValue ([IO.FileAttributes]::ReparsePoint) -Force
+            }
+            $item
+        }
+        if ((& $diagnose -DataPath $data).TrafficLogs -ne 'UnexpectedType') {
+            throw 'A linked log directory must not be enumerated.'
         }
     }
     if (($status | ConvertTo-Json -Depth 4) -match 'private-name|office\.example|HyProxy offline|admin-password') {
