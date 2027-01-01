@@ -20,11 +20,14 @@ export function open(page) {
   const inspection = h('div', { class: 'stack wrap' });
   const sync = h('p', { role: 'status' });
   const firewall = globalWaf();
-  fill(page, h('header', {}, h('h1', {}, title)), portForm(ports),
+  const listeners = portForm(ports);
+  const logging = logForm();
+  const history = configHistory(sync);
+  fill(page, h('header', {}, h('h1', {}, title)), listeners.element,
     h('section', {}, h('h2', { id: 'route-title', tabindex: -1 }, 'Route status'), routes),
     firewall.element,
     h('section', { 'aria-labelledby': 'inspection-title' }, h('h2', { id: 'inspection-title' }, 'WAF inspection health'), inspection),
-    logForm(), passwordForm(), countryDatabase(), about(), configHistory(sync));
+    logging.element, passwordForm(), countryDatabase(), about(), history.element);
 
   const drawInspection = drawWhenChanged(health => showInspection(inspection, health));
   const drawRoutes = drawWhenChanged(route => {
@@ -51,6 +54,9 @@ export function open(page) {
     else drawRoutes(null);
     drawInspection(state.live.inspection);
     firewall.update();
+    listeners.update();
+    logging.update();
+    history.update();
     const { role, problem, countryDatabaseVerified, publisherProblem, publisherHeartbeatUtc } = state.live.sync;
     const labels = {
       standalone: 'This server manages its own settings.',
@@ -86,23 +92,86 @@ function showInspection(panel, health) {
     h('p', {}, `Queue full ${formatNumber(queue.full)} · Wait expired ${formatNumber(queue.expired)} · Cancelled while waiting ${formatNumber(queue.cancelled)}`));
 }
 
-/** A form that saves one part of the settings: "listen" or "log". */
-function section(part, heading, build, read) {
+/** Refresh untouched controls in place. A changed draft needs a decision before it can be saved. */
+function section(part, heading, build, read, write, labels) {
   const form = new Form();
-  let isSame = remember(config => config[part]);
   const button = h('button', { class: 'primary' }, 'Save');
-  return h('section', {}, h('h2', {}, heading), h('form', {
+  const help = h('p', { class: 'quiet-text', hidden: true }, part === 'listen'
+    ? 'Follower ports are local. Stop the service, edit listen in the local file and restart the service.'
+    : 'Change traffic logging on the publisher.');
+  const comparison = h('div', { class: 'stack', role: 'status' });
+  const conflict = h('div', { class: 'stack section-conflict', hidden: true }, comparison,
+    h('div', { class: 'buttons' },
+      h('button', { type: 'button', onclick: () => resolve(true) }, 'Use latest values'),
+      h('button', { type: 'button', onclick: () => resolve(false) }, 'Keep my draft')));
+  const fields = h('fieldset', { class: 'fields' }, build(form), conflict, h('div', { class: 'buttons' }, button));
+  let base = state.config[part];
+  let isSame = remember(config => config[part]);
+  let reviewed;
+
+  function resolve(reload) {
+    if (reviewed !== state.config[part]) {
+      update();
+      return;
+    }
+    adopt(reload);
+    if (!reload) toast('Draft kept. Review your changes before saving.');
+    button.focus();
+  }
+
+  function adopt(reload) {
+    base = state.config[part];
+    isSame = remember(config => config[part]);
+    if (reload) write(base);
+    form.clear();
+    conflict.hidden = true;
+    button.disabled = false;
+  }
+
+  const value = item => item === true ? 'On' : item === false ? 'Off' : item ?? 'Off';
+  const compare = drawWhenChanged(([current, draft]) => {
+    fill(comparison, h('strong', {}, 'Changed elsewhere. Your draft is still here.'),
+      Object.entries(labels).filter(([key]) => current[key] !== draft[key]).map(([key, label]) =>
+        h('p', {}, label, ' · Saved ', h('strong', {}, value(current[key])), ' · Draft ', h('strong', {}, value(draft[key])))));
+  });
+  function update() {
+    const follower = state.live.sync.role === 'follower';
+    fields.disabled = follower;
+    help.hidden = !follower;
+    if (fields.form.inert) return; // Wait for this submission to finish.
+    const draft = read();
+    const equal = saved => !fields.querySelector('input:invalid') && Object.keys(labels).every(key => draft[key] === saved[key]);
+    if (isSame()) {
+      conflict.hidden = true;
+      button.disabled = false;
+    } else if ((conflict.hidden && equal(base)) || equal(state.config[part])) {
+      adopt(true);
+    } else {
+      reviewed = state.config[part];
+      compare([reviewed, draft]);
+      conflict.hidden = follower;
+      button.disabled = true;
+    }
+  }
+
+  const element = h('section', {}, h('h2', {}, heading), help, h('form', {
     class: 'fields',
+    oninput: () => { if (!conflict.hidden) compare([reviewed, read()]); },
     onsubmit: event => {
       event.preventDefault();
+      if (fields.disabled || button.disabled) return;
       form.clear();
       const edited = read();
       saving(button, () => save(config => { config[part] = edited; }, isSame)).then(() => {
-        isSame = remember(config => config[part]);
+        adopt(true);
         if (part === 'listen') toast('Saved. Check the active ports above.');
-      }, error => form.showError(error));
+      }, error => {
+        update();
+        if (conflict.hidden) form.showError(error);
+      });
     },
-  }, build(form), h('div', { class: 'buttons' }, button), form.general));
+  }, fields, form.general));
+  return { element, update };
 }
 
 function portForm(status) {
@@ -121,7 +190,12 @@ function portForm(status) {
   ], () => {
     const port = control => Number.isNaN(control.valueAsNumber) ? null : control.valueAsNumber;
     return { address: address.value, httpPort: port(http), httpsPort: port(https), adminPort: port(admin) ?? 0 };
-  });
+  }, current => {
+    address.value = current.address;
+    http.value = current.httpPort ?? '';
+    https.value = current.httpsPort ?? '';
+    admin.value = current.adminPort;
+  }, { address: 'IP address', httpPort: 'HTTP port', httpsPort: 'HTTPS port', adminPort: 'Admin port' });
 }
 
 function logForm() {
@@ -130,10 +204,10 @@ function logForm() {
   const size = number(log.maxTotalMegabytes, 10, 1000000);
   let enabled;
   let queries;
+  const updateQueries = () => { queries.control.disabled = !enabled.control.checked; };
   return section('log', 'Traffic log', form => {
     enabled = form.check('log.enabled', 'Write every request to a file', log.enabled);
     queries = form.check('log.queryStrings', 'Include query parameter names in CSV files', log.queryStrings, 'Values are omitted. The Traffic page always hides the entire query string.');
-    const updateQueries = () => { queries.control.disabled = !enabled.control.checked; };
     enabled.control.addEventListener('change', updateQueries);
     updateQueries();
     return [
@@ -143,7 +217,13 @@ function logForm() {
         form.field('log.keepDays', 'Keep files for this many days', keep),
         form.field('log.maxTotalMegabytes', 'Use at most this many megabytes', size, 'The oldest files are deleted first.')),
     ];
-  }, () => ({ enabled: enabled.control.checked, queryStrings: queries.control.checked, keepDays: keep.valueAsNumber || 0, maxTotalMegabytes: size.valueAsNumber || 0 }));
+  }, () => ({ enabled: enabled.control.checked, queryStrings: queries.control.checked, keepDays: keep.valueAsNumber || 0, maxTotalMegabytes: size.valueAsNumber || 0 }), current => {
+    enabled.control.checked = current.enabled;
+    queries.control.checked = current.queryStrings;
+    keep.value = current.keepDays;
+    size.value = current.maxTotalMegabytes;
+    updateQueries();
+  }, { enabled: 'Logging', queryStrings: 'Query names', keepDays: 'Retention (days)', maxTotalMegabytes: 'Limit (MB)' });
 }
 
 function passwordForm() {

@@ -166,3 +166,15 @@ test('a late unauthorized response from an ordinary request cannot sign out a ne
   assert.equal(isSignedIn(), true);
   assert.equal(await call('GET', '/api/accounts'), 'Bearer second');
 });
+
+test('becoming a follower during review blocks confirmation and replacement writes', async t => {
+  onSaved(() => assert.fail('unexpected save'), async () => {
+    state.live.sync.role = 'follower';
+    return true;
+  });
+  const send = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ review: { reviewedVersion: 'candidate', unavailable: ['Intranet'] } }, { status: 422 }));
+  await assert.rejects(save(config => { config.trustedCountries = ['AU']; }), { status: 409 });
+  await assert.rejects(replaceConfig('restore', { id: 'latest' }, 'base'), /publisher/);
+  assert.equal(send.mock.callCount(), 1);
+});

@@ -12,6 +12,8 @@ export function open(page) {
   const allowed = h('div', { class: 'table' });
   const refused = h('div');
   const rules = h('ol', { class: 'rules' });
+  const addAddress = addressForm();
+  const addRule = h('button', { type: 'button', onclick: () => edit() }, 'Add rule');
   const advanced = h('button', { type: 'button', onclick: () => loadCountries(advanced) }, 'Advanced settings');
   const countries = h('div', { class: 'stack' });
   const groups = countryGroupsPanel();
@@ -21,10 +23,10 @@ export function open(page) {
     h('section', {},
       h('h2', {}, 'Who may connect'),
       h('p', { class: 'quiet-text' }, 'Only addresses on this list can connect. Country checks and access rules still apply.'),
-      allowed, addressForm(), countries),
+      allowed, addAddress, countries),
     groups.element, refused,
     h('section', {},
-      h('header', {}, h('h2', {}, 'Rules'), h('button', { type: 'button', onclick: () => edit() }, 'Add rule')),
+      h('header', {}, h('h2', {}, 'Rules'), addRule),
       h('p', { class: 'quiet-text' }, 'After the address and country checks, the first matching rule decides. Rules can match a client, site, path or server. Requests that match no rule are allowed.'),
       rules),
     preview.element);
@@ -43,34 +45,36 @@ export function open(page) {
       follower && h('p', { class: 'hint' }, 'Change country settings on the publisher.'));
   });
 
-  const drawAllowed = drawWhenChanged(addresses => fill(allowed, h('table', { class: 'with-buttons' }, h('tbody', {}, addresses.map(address => h('tr', {},
+  const drawAllowed = drawWhenChanged(([addresses, follower]) => fill(allowed, h('table', { class: 'with-buttons' }, h('tbody', {}, addresses.map(address => h('tr', {},
     h('td', { class: 'wrap' }, address),
     h('td', { class: 'quiet-text' }, meaning[address] ?? ''),
-    h('td', { class: 'number' }, h('button', { type: 'button', class: 'quiet', 'aria-label': `Remove ${address}`, onclick: () => removeAddress(address) }, 'Remove'))))))));
+    !follower && h('td', { class: 'number' }, h('button', { type: 'button', class: 'quiet', 'aria-label': `Remove ${address}`, onclick: () => removeAddress(address) }, 'Remove'))))))));
 
-  const drawRefused = drawWhenChanged(clients => fill(refused, clients.length > 0 && h('section', {},
+  const drawRefused = drawWhenChanged(([clients, follower]) => fill(refused, clients.length > 0 && h('section', {},
     h('h2', {}, 'Turned away recently'),
     h('p', { class: 'quiet-text' }, 'These addresses tried to connect but are not in the list above.'),
     h('div', { class: 'table' }, h('table', { class: 'with-buttons' },
-      h('thead', {}, h('tr', {}, h('th', {}, 'Address'), h('th', { class: 'number' }, 'Attempts'), h('th', {}, 'Last attempt'), h('th'))),
+      h('thead', {}, h('tr', {}, h('th', {}, 'Address'), h('th', { class: 'number' }, 'Attempts'), h('th', {}, 'Last attempt'), !follower && h('th'))),
       h('tbody', {}, clients.map(client => h('tr', {},
         h('td', { class: 'wrap' }, client.address),
         h('td', { class: 'number' }, client.attempts),
         h('td', {}, formatTime(new Date(client.last))),
-        h('td', { class: 'number' }, h('button', { type: 'button', 'aria-label': `Allow ${client.address}`, onclick: event => allow(client.address, event.target) }, 'Allow'))))))))));
+        !follower && h('td', { class: 'number' }, h('button', { type: 'button', 'aria-label': `Allow ${client.address}`, onclick: event => allow(client.address, event.target) }, 'Allow'))))))))));
 
-  const drawRules = drawWhenChanged(items => fill(rules, items.length === 0
+  const drawRules = drawWhenChanged(([items, follower]) => fill(rules, items.length === 0
     ? h('li', { class: 'empty' }, 'No rules yet.')
-    : items.map((rule, index) => describe(rule, index, items.length, update))));
+    : items.map((rule, index) => describe(rule, index, items.length, update, follower))));
 
   function update() {
-    drawAllowed(state.config.allowedClients);
+    const follower = state.live.sync.role === 'follower';
+    addAddress.hidden = addRule.hidden = follower;
+    drawAllowed([state.config.allowedClients, follower]);
     const filteredSites = state.config.sites.filter(site => site.requireTrustedCountry).map(site => site.name);
     drawCountries([state.config.requireTrustedCountry, countryCodes(state.config, state.config.countryGroups),
-      state.config.trustedCountryGroups ?? [], filteredSites, state.live.sync.role === 'follower']);
+      state.config.trustedCountryGroups ?? [], filteredSites, follower]);
     groups.update();
-    drawRefused(state.live.refused);
-    drawRules(state.config.rules);
+    drawRefused([state.live.refused, follower]);
+    drawRules([state.config.rules, follower]);
     preview.versionChanged(state.version);
   }
   return update;
@@ -146,7 +150,7 @@ async function saveOrSay(change, isSame) {
   }
 }
 
-function describe(rule, index, total, update) {
+function describe(rule, index, total, update, follower) {
   const isSame = remember(config => config.rules);
   const move = to => saveOrSay(config => config.rules.splice(to, 0, ...config.rules.splice(index, 1)), isSame);
   async function toggle({ target }) {
@@ -180,7 +184,10 @@ function describe(rule, index, total, update) {
     h('span', { class: 'position' }, `${index + 1}.`),
     h('span', { class: 'with-icon action' }, icon(rule.action === 'block' ? 'blocked' : 'ok'), rule.action === 'block' ? 'Block' : 'Allow'),
     h('div', { class: 'what' }, h('h3', {}, rule.name), h('div', { class: 'quiet-text' }, conditions.length === 0 ? 'Everything' : capital(conditions.join('; ')))),
-    h('div', { class: 'buttons' },
+    follower ? h('div', { class: 'buttons' },
+      h('span', {}, rule.enabled ? 'On' : 'Off'),
+      h('button', { type: 'button', 'aria-label': `View ${rule.name}`, onclick: () => edit(index) }, 'View'))
+    : h('div', { class: 'buttons' },
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: rule.enabled, onchange: toggle }), 'On'),
       iconButton('up', `Move ${rule.name} up`, () => move(index - 1), index === 0),
       iconButton('down', `Move ${rule.name} down`, () => move(index + 1), index === total - 1),
@@ -204,7 +211,8 @@ function edit(index) {
   const isSame = remember(config => [config.rules, config.sites]);
   let read;
 
-  openEditor(rule.name === '' ? 'Add rule' : `Edit ${rule.name}`, form => {
+  const action = state.live.sync.role === 'follower' ? 'View' : 'Edit';
+  openEditor(rule.name === '' ? 'Add rule' : `${action} ${rule.name}`, form => {
     const name = h('input', { value: rule.name, maxlength: 60, placeholder: 'No admin pages from outside' });
     const block = h('input', { type: 'radio', name: 'action', checked: rule.action === 'block' });
     const allowInstead = h('input', { type: 'radio', name: 'action', checked: rule.action === 'allow' });

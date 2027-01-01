@@ -137,10 +137,13 @@ main { width: 100%; max-width: 84rem; margin-inline: auto; padding: 2rem clamp(1
 .page > div:empty { display: none; }
 .page > header, section > header { display: flex; flex-wrap: wrap; gap: 0.75rem 1rem; align-items: center; justify-content: space-between; }
 .page > header { margin-bottom: 0.28rem; }
-section, .notices { background: var(--surface); border: 1px solid var(--line); border-radius: 1.2rem; box-shadow: var(--shadow); }
+section, .notices, .follower { background: var(--surface); border: 1px solid var(--line); border-radius: 1.2rem; box-shadow: var(--shadow); }
 section { padding: 1.4rem var(--inset-x); gap: 1rem; }
 .notices { margin: 0; padding: 0; list-style: none; font-size: 0.9rem; }
 .notices:empty { display: none; }
+.follower { padding: 0.9rem var(--inset-x); }
+.follower strong, .editor-role { color: var(--accent-ink); }
+.section-conflict { border-left: 3px solid var(--accent-ink); padding-left: 1rem; }
 .notices li { display: flex; gap: 0.65rem; padding: 0.9rem var(--inset-x); }
 .notices li + li { border-top: 1px solid var(--line); }
 .notices .icon { margin-top: 0.15em; }

@@ -33,25 +33,30 @@ export function open(page) {
   let preview;
   const editSite = index => { preview = edit(index); };
   const apply = h('button', { type: 'button', onclick: () => applyAccess(apply) }, 'Apply access settings');
+  const add = h('button', { type: 'button', class: 'primary', onclick: () => editSite() }, 'Add site');
   fill(page,
-    h('header', {}, h('h1', {}, title), h('div', { class: 'buttons' }, apply,
-      h('button', { type: 'button', class: 'primary', onclick: () => editSite() }, 'Add site'))),
+    h('header', {}, h('h1', {}, title), h('div', { class: 'buttons' }, apply, add)),
     list);
   let activity = new Map();
 
-  const draw = drawWhenChanged(({ sites, listen, globalCountries }) => {
+  const draw = drawWhenChanged(({ sites, listen, globalCountries, follower }) => {
     activity = new Map();
-    fill(list, sites.length === 0 && firstSteps(true),
-      sites.map((site, index) => describe(site, listen, globalCountries, activity, () => editSite(index))));
+    fill(list, sites.length === 0 && (follower
+      ? h('section', {}, h('h2', {}, 'No sites yet'), h('p', {}, 'Add sites on the publisher.'))
+      : firstSteps(true)),
+      sites.map((site, index) => describe(site, listen, globalCountries, activity, () => editSite(index), follower)));
   });
 
   return () => {
-    apply.hidden = !state.config.sites.length || state.live.sync.role === 'follower';
+    const follower = state.live.sync.role === 'follower';
+    add.hidden = follower;
+    apply.hidden = !state.config.sites.length || follower;
     if (preview && !preview.element.isConnected) preview = null;
     preview?.checkVersion();
     const liveSites = state.live.version === state.version ? state.live.sites : [];
     const live = new Map(liveSites.map(site => [site.name, site]));
     draw({
+      follower,
       listen: state.config.listen,
       globalCountries: globalLists(state.config),
       // The number of requests in progress changes all the time, so it is updated on its own below.
@@ -85,7 +90,8 @@ export function firstSteps(onSitesPage = false) {
         h('p', {}, 'Point the site’s host name to this proxy server.'))));
 }
 
-function describe(site, listen, globalCountries, activity, onEdit) {
+function describe(site, listen, globalCountries, activity, onEdit, follower) {
+  const action = follower ? 'View' : 'Edit';
   const allowed = effectiveCountries(site, globalCountries);
   const source = globalCountries.requireTrustedCountry
     ? site.requireTrustedCountry ? 'Global and site lists' : 'Global list'
@@ -101,8 +107,8 @@ function describe(site, listen, globalCountries, activity, onEdit) {
   return h('section', {},
     h('header', {}, h('h2', {}, site.name),
       h('div', { class: 'buttons' },
-        h('button', { type: 'button', onclick: onEdit, 'aria-label': `Edit ${site.name}` }, 'Edit'),
-        h('button', { type: 'button', class: 'quiet', onclick: () => remove(site), 'aria-label': `Delete ${site.name}` }, 'Delete'))),
+        h('button', { type: 'button', onclick: onEdit, 'aria-label': `${action} ${site.name}` }, action),
+        !follower && h('button', { type: 'button', class: 'quiet', onclick: () => remove(site), 'aria-label': `Delete ${site.name}` }, 'Delete'))),
     h('dl', { class: 'facts' },
       h('dt', {}, site.hosts.length === 1 ? 'Address' : 'Addresses'),
       h('dd', {}, site.hosts.map(host => h('div', {}, host === '*' ? 'Any name' : host, site.path === '/' ? '' : site.path))),
@@ -178,7 +184,8 @@ function edit(index) {
   let read;
   let preview;
 
-  openEditor(site.name === '' ? 'Add site' : `Edit ${site.name}`, form => {
+  const action = state.live.sync.role === 'follower' ? 'View' : 'Edit';
+  openEditor(site.name === '' ? 'Add site' : `${action} ${site.name}`, form => {
     const name = h('input', { value: site.name, maxlength: 60, placeholder: 'Intranet' });
     const hosts = lines(site.hosts, 2);
     const servers = serverRows(form, site.servers, () => ({
@@ -236,6 +243,8 @@ function edit(index) {
       healthCheck: { enabled: check.control.checked, path: healthPath.value, intervalSeconds: interval.valueAsNumber || 0, requireSuccess: strict.control.checked },
     });
 
+    // Original server addresses also affect how rules are remapped on save.
+    form.trackDraft(() => [read(), originals()]);
     preview = siteAccessPreview(form, { index, read, originals, isSame, hosts, path });
     const fields = [
       form.field('name', 'Name', name, 'For this page, the rules and the log.'),

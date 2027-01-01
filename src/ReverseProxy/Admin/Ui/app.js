@@ -1,6 +1,6 @@
 // The frame around all pages: signing in, the menu, notices, and asking the proxy for news every two seconds.
 import { h, fill, icon, drawWhenChanged } from './dom.js';
-import { ask as confirmChange, busy, Form, toast } from './form.js';
+import { ask as confirmChange, busy, Form, toast, updateEditorRole } from './form.js';
 import { ApiError, call, currentName, isSignedIn, noteActivity, onSignedOut, revokeSession, sessionSignal, useKey } from './api.js';
 import { forget, onSaved, refresh, state } from './state.js';
 import * as access from './access.js';
@@ -18,6 +18,8 @@ const interval = 2000;
 
 const main = h('main');
 const notices = h('ul', { class: 'notices' });
+const follower = h('div', { class: 'follower', hidden: true, role: 'status' },
+  h('strong', {}, 'Read-only follower'), ' · Edit shared settings on the publisher.');
 const toggle = h('button', {
   type: 'button', class: 'quiet square menu-toggle', 'aria-label': 'Pages', 'aria-controls': 'pages', 'aria-expanded': 'false',
   onclick: () => toggle.setAttribute('aria-expanded', String(toggle.getAttribute('aria-expanded') !== 'true')),
@@ -83,7 +85,7 @@ function showPage() {
   }
   const content = h('div', { class: 'page' });
   updatePage = pages[name].open(content);
-  fill(main, notices, content);
+  fill(main, follower, notices, content);
   drawNotices([]);
   update();
   if (location.hash === '#settings/routes') settings.focusRoutes();
@@ -91,6 +93,8 @@ function showPage() {
 }
 
 function update() {
+  follower.hidden = state.live.sync.role !== 'follower';
+  updateEditorRole();
   drawNotices(state.live.notices);
   updatePage();
 }
