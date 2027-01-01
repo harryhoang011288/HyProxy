@@ -64,6 +64,71 @@ public sealed class TrafficLogTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("delete")]
+    [InlineData("move")]
+    [InlineData("replace")]
+    [InlineData("link")]
+    public async Task Later_batches_never_disappear_into_a_removed_or_replaced_part(string operation)
+    {
+        var path = Path.Combine(_folder.Paths.TrafficLogs, "traffic-2026-03-10.csv");
+        var away = Path.Combine(_folder.Path, "away.csv");
+        var first = Record("/first");
+        var next = Record("/next");
+        await using var log = Open();
+        log.Add(first);
+        await Eventually.TrueAsync(() => File.Exists(path) && ReadWhileOpen(path).Contains("/first,"));
+
+        var original = ReadWhileOpen(path);
+        var replacement = original.Replace("time,", "fake,");
+        if (operation == "replace")
+        {
+            // An equal-length replacement still needs the header check.
+            File.WriteAllText(away, replacement, System.Text.Encoding.UTF8);
+            Assert.Equal(original.Length, replacement.Length);
+        }
+        void ChangePart()
+        {
+            switch (operation)
+            {
+                case "delete": File.Delete(path); break;
+                case "move": File.Move(path, away); break;
+                case "replace": File.Move(away, path, overwrite: true); break;
+                case "link":
+                    File.Move(path, away);
+                    CreateLink(path, away);
+                    break;
+            }
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            // The writer denies delete sharing, including rename and replace.
+            var error = Xunit.Record.Exception(ChangePart);
+            Assert.True(error is IOException or UnauthorizedAccessException);
+        }
+        else
+        {
+            ChangePart();
+        }
+
+        log.Add(next);
+        await log.StopAsync(TestContext.Current.CancellationToken);
+        Assert.Null(log.Problem);
+        Assert.Equal(0, log.Dropped + log.WriteFailures + log.Discarded);
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal([TrafficLog.Header, TrafficLog.Format(first), TrafficLog.Format(next)], File.ReadAllLines(path));
+            return;
+        }
+
+        if (operation is "move" or "link") Assert.Equal(original, File.ReadAllText(away));
+        if (operation == "replace") Assert.Equal(replacement, File.ReadAllText(path));
+        var current = operation is "replace" or "link"
+            ? Path.Combine(_folder.Paths.TrafficLogs, "traffic-2026-03-10-2.csv") : path;
+        Assert.Equal([TrafficLog.Header, TrafficLog.Format(next)], File.ReadAllLines(current));
+    }
+
     [Fact]
     public async Task Each_day_gets_a_file_with_one_line_per_request()
     {
